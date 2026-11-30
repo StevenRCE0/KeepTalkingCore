@@ -824,7 +824,7 @@ extension KeepTalkingClient {
             arguments["path"]?.stringValue
             ?? arguments["file"]?.stringValue
             ?? ""
-        let defaultLimit = Self.skillFileMaxCharacters
+        let defaultLimit = SkillContentLimits.fileCharacters
         let limitFromArguments =
             arguments["max_characters"]?.intValue
             ?? arguments["limit"]?.intValue

@@ -123,18 +123,21 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
 
     func status() -> KeepTalkingTransportStatus {
         guard isAttached else { return .offline }
-        return host.roomStatus(of: topic.topic)
+
+        return reportStatus()
     }
 
     func stats() -> KeepTalkingRuntimeStats {
         guard isAttached else { return .zero }
         var stats = host.roomStats(of: topic.topic)
+        report(stats.status)
         state.withLockedValue { state in
             stats.envelopesSent = state.envelopesSent
             stats.envelopesReceived = state.envelopesReceived
             stats.datagramsSent = state.datagramsSent
             stats.datagramsReceived = state.datagramsReceived
         }
+
         return stats
     }
 
@@ -241,10 +244,16 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         }
     }
 
+    @discardableResult
+    private func reportStatus() -> KeepTalkingTransportStatus {
+        report(host.roomStatus(of: topic.topic))
+    }
+
     /// Reports a status change, and `readyToSend` when the room goes from
-    /// unable to able to send.
-    private func reportStatus() {
-        let status = host.roomStatus(of: topic.topic)
+    /// unable to able to send. Every read of the status lands here, so a
+    /// change no host callback announced is reported by the next read.
+    @discardableResult
+    private func report(_ status: KeepTalkingTransportStatus) -> KeepTalkingTransportStatus {
         let (changed, becameSendable) = state.withLockedValue { state -> (Bool, Bool) in
             let previous = state.lastStatus
             guard previous != status else { return (false, false) }
@@ -253,6 +262,8 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         }
         if changed { emit(.statusChanged(status)) }
         if becameSendable { emit(.readyToSend) }
+
+        return status
     }
 }
 
@@ -298,6 +309,7 @@ private final class SealedBlobReader: KeepTalkingBlobStreamReader, @unchecked Se
             raw.cancel()
             throw KeepTalkingIrohTransportHost.HostError.malformedFrame
         }
+
         return chunk
     }
 

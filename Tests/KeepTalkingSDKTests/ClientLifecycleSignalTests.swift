@@ -221,6 +221,44 @@ struct ClientLifecycleSignalTests {
         #expect(fixture.client.lifecycle.current.phase == .idle)
     }
 
+    @Test("a status change no event announced reaches the lifecycle by the next stats sample")
+    func unannouncedStatusIsSampled() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.client.connect()
+        await fixture.lifecycle.waitForCount(3)
+        let attachment = try #require(fixture.attachment)
+
+        let offline = KeepTalkingTransportStatus(state: .offline, path: nil)
+        attachment.drift(to: offline)
+        await fixture.lifecycle.waitForCount(4)
+        let last = try #require(fixture.lifecycle.snapshot.last)
+        #expect(last.phase == .connected)
+        #expect(last.transport == offline)
+        #expect(last.cause == .transportChanged)
+        fixture.client.disconnect()
+    }
+
+    @Test("refreshing the transport folds the live status at once and announces us")
+    func refreshTransport() async throws {
+        let fixture = try await makeFixture()
+        fixture.client.refreshTransport()
+        await fixture.lifecycle.settle()
+        #expect(fixture.lifecycle.snapshot.count == 1)
+
+        try await fixture.client.connect()
+        await fixture.lifecycle.waitForCount(3)
+        let attachment = try #require(fixture.attachment)
+        let heartbeats = attachment.envelopes.count
+
+        let degraded = KeepTalkingTransportStatus(state: .degraded, path: .relay)
+        attachment.drift(to: degraded)
+        fixture.client.refreshTransport()
+        #expect(fixture.client.lifecycle.current.transport == degraded)
+        #expect(attachment.envelopes.count > heartbeats)
+        #expect(attachment.envelopes.last is KeepTalkingP2PPresencePayload)
+        fixture.client.disconnect()
+    }
+
     @Test("presence follows reachability edges, the liveness sweep, and disconnect")
     func presence() async throws {
         let fixture = try await makeFixture()

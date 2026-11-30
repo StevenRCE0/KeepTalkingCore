@@ -40,7 +40,10 @@ extension KeepTalkingClient {
                 calling this. The ACT agent only receives that selected action,
                 then autonomously discovers its tools, calls the appropriate one
                 with arguments derived from the conversation, and returns a
-                concise summary of the result.
+                concise summary of the result as `act_result`. The raw tool
+                outputs come back as `call_history` only when the ACT agent
+                judged them worth keeping; otherwise ask again with a narrower
+                task if you need specifics the summary left out.
 
                 Resource handles (`KT_<KIND>_<HEX>`) are the single vocabulary for
                 every file. Two kinds exist:
@@ -139,6 +142,43 @@ extension KeepTalkingClient {
                     ]),
                 ]),
                 "required": .array([.string("action_id"), .string("task")]),
+                "additionalProperties": .bool(false),
+            ]
+        )
+    }
+
+    static let finishToolFunctionName = "kt_act_finish"
+
+    static func makeFinishTool() -> KeepTalkingActionToolDefinition {
+        .init(
+            functionName: Self.finishToolFunctionName,
+            actionID: UUID(),
+            ownerNodeID: UUID(),
+            source: .primitive,
+            description: """
+                Finish this task and hand the result back to the agent that delegated it.
+                `summary` is what that agent receives, cut at 4 KB. Its context does not
+                hold your tool calls unless you set `keep_call_history` to true: do that
+                only when it needs the raw tool outputs themselves (exact data, listings,
+                file contents), not when your summary carries what matters.
+                """,
+            parameters: [
+                "type": .string("object"),
+                "properties": .object([
+                    "summary": .object([
+                        "type": .string("string"),
+                        "description": .string(
+                            "A concise, factual 1–3 sentence account of what the tools returned, failures included."
+                        ),
+                    ]),
+                    "keep_call_history": .object([
+                        "type": .string("boolean"),
+                        "description": .string(
+                            "True to also return every tool call of this task (arguments and outputs, each up to 8 KB) to the delegating agent."
+                        ),
+                    ]),
+                ]),
+                "required": .array([.string("summary")]),
                 "additionalProperties": .bool(false),
             ]
         )
@@ -521,8 +561,9 @@ extension KeepTalkingClient {
             Your mission:
             1. Review the action tools available to you.
             2. Call the most appropriate tool with arguments that fulfil the user's task.
-            3. Once you have a result, reply with a concise 1–3 sentence summary of the
-               useful information returned by the tool.
+            3. Once you have a result, call \(Self.finishToolFunctionName) with a concise 1–3
+               sentence summary of the useful information returned by the tool. Set
+               keep_call_history only if the delegating agent needs the raw outputs.
 
             Context: \(contextID)
             Current node: \(selfNodeName)
@@ -544,7 +585,8 @@ extension KeepTalkingClient {
         ]
 
         var summary = ""
-        var successfulOutputs: [String] = []
+        var callHistory: [[String: Any]] = []
+        let finish = NIOLockedValueBox<ACTFinish?>(nil)
         // Resources the delegated action PRODUCED, aggregated across inner steps and
         // surfaced to the MAIN agent in this loop's result — otherwise the ACT
         // summary would swallow them and the orchestrator would never see the
@@ -562,26 +604,35 @@ extension KeepTalkingClient {
             var nativeExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])? = nil
             if actConnector.capabilities.executesToolsNatively {
                 nativeExecutor = { [self] (calls: [AIToolCall]) async throws -> [AIMessage] in
-                    let executions = try await executeAgentToolCalls(
-                        calls,
-                        runtimeCatalog: runtimeCatalog,
-                        promptMessageID: nil,
-                        context: context,
-                        agentTurnID: agentTurnID,
-                        agentIntention: task,
-                        inputHandles: inputHandles,
-                        outputHandles: outputHandles,
-                        assistantPublisher: assistantPublisher,
-                        toolHintPublisher: toolHintPublisher
-                    )
+                    let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
+                    if let last = finishCalls.last {
+                        finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
+                    }
+                    let actionCalls = calls.filter { $0.name != Self.finishToolFunctionName }
+                    let executions =
+                        actionCalls.isEmpty
+                        ? []
+                        : try await executeAgentToolCalls(
+                            actionCalls,
+                            runtimeCatalog: runtimeCatalog,
+                            promptMessageID: nil,
+                            context: context,
+                            agentTurnID: agentTurnID,
+                            agentIntention: task,
+                            inputHandles: inputHandles,
+                            outputHandles: outputHandles,
+                            assistantPublisher: assistantPublisher,
+                            toolHintPublisher: toolHintPublisher
+                        )
                     nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
                     return executions.flatMap(\.messages).filter { $0.role == .tool }
+                        + finishCalls.map { toolMessage(payload: #"{"ok":true}"#, toolCallID: $0.id) }
                 }
             }
 
             let turn = try await actConnector.completeTurn(
                 messages: actTranscript,
-                tools: actionTools,
+                tools: actionTools + [Self.makeFinishTool()],
                 model: actModel,
                 toolChoice: .auto,
                 stage: .planning,
@@ -601,8 +652,15 @@ extension KeepTalkingClient {
             {
                 summary = text
             }
+            if let last = turn.toolCalls.last(where: { $0.name == Self.finishToolFunctionName }) {
+                finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
+            }
+            if let finished = finish.withLockedValue({ $0 }), !finished.summary.isEmpty {
+                summary = finished.summary
+            }
+            let actionCalls = turn.toolCalls.filter { $0.name != Self.finishToolFunctionName }
 
-            guard !turn.toolCalls.isEmpty else {
+            guard !actionCalls.isEmpty else {
                 // No tool calls → done. Publish a final summary row.
                 if !summary.isEmpty {
                     try await publishACTTraceUpdate(
@@ -622,7 +680,7 @@ extension KeepTalkingClient {
                 turn.toolsExecutedNatively
                 ? nativeExecutions.withLockedValue { $0 }
                 : try await executeAgentToolCalls(
-                    turn.toolCalls,
+                    actionCalls,
                     runtimeCatalog: runtimeCatalog,
                     promptMessageID: nil,
                     context: context,
@@ -634,7 +692,7 @@ extension KeepTalkingClient {
                     toolHintPublisher: toolHintPublisher
                 )
             actLog(
-                "action-result action=\(actionID.uuidString.lowercased()) calls=\(turn.toolCalls.map(\.name).joined(separator: ",")) payload=\(actExecutionPreview(executions, source: stub.kind))"
+                "action-result action=\(actionID.uuidString.lowercased()) calls=\(actionCalls.map(\.name).joined(separator: ",")) payload=\(actExecutionPreview(executions, source: stub.kind))"
             )
             for exec in executions {
                 actTranscript.append(contentsOf: exec.messages)
@@ -656,7 +714,7 @@ extension KeepTalkingClient {
             // (actionName, agentTurnID) into the originating tool-call row,
             // so each step appears as additional rows under the parent
             // "Inspecting · <action>" without spawning standalone entries.
-            for (toolCall, exec) in zip(turn.toolCalls, executions) {
+            for (toolCall, exec) in zip(actionCalls, executions) {
                 stepIndex += 1
                 let displayName = publishedToolName(
                     for: toolCall,
@@ -665,9 +723,12 @@ extension KeepTalkingClient {
                     aliasLookup: aliasLookup
                 )
                 let resultText = ACTAgentResultExtractor.text(from: exec.messages) ?? ""
-                if !resultText.isEmpty, !ACTAgentResultExtractor.isError(from: exec.messages) {
-                    successfulOutputs.append(resultText)
-                }
+                callHistory.append([
+                    "tool": displayName,
+                    "arguments": toolCall.argumentsJSON,
+                    "ok": !ACTAgentResultExtractor.isError(from: exec.messages),
+                    "result": resultText,
+                ])
                 let params = ACTAgentResultExtractor.parameters(
                     stepIndex: stepIndex,
                     toolDisplayName: displayName,
@@ -681,7 +742,7 @@ extension KeepTalkingClient {
                 )
             }
 
-            if turn.toolsExecutedNatively {
+            if turn.toolsExecutedNatively || finish.withLockedValue({ $0 }) != nil {
                 // The native loop already answered on top of these results;
                 // another turn would only re-run the same calls.
                 if !summary.isEmpty {
@@ -698,17 +759,20 @@ extension KeepTalkingClient {
         if summary.isEmpty {
             summary = "Action executed successfully. No specific output to report."
         }
+        let keepCallHistory = finish.withLockedValue { $0?.keepCallHistory } ?? false
         actLog(
-            "final-result action=\(actionID.uuidString.lowercased()) successful_calls=\(successfulOutputs.count) summary=\(clipped(summary, maxCharacters: 240))"
+            "final-result action=\(actionID.uuidString.lowercased()) calls=\(callHistory.count) keep_history=\(keepCallHistory) summary=\(clipped(summary, maxCharacters: 240))"
         )
 
         var payload: [String: Any] = [
             "ok": true,
             "action_id": actionID.uuidString.lowercased(),
-            "act_result": summary,
+            "act_result": summary.clipped(
+                toUTF8Bytes: ToolOutputBudget.taskResultBytes,
+                hint: "Ask for something narrower to get the rest."),
         ]
-        if !successfulOutputs.isEmpty {
-            payload["act_output"] = successfulOutputs.joined(separator: "\n\n---\n\n")
+        if keepCallHistory, !callHistory.isEmpty {
+            payload["call_history"] = callHistory
         }
         // Surface produced resources (attachments / outputs) to the main agent in
         // the unified resource-manifest format — the same `produced_resources`
@@ -1442,6 +1506,22 @@ extension KeepTalkingClient {
             ),
             params
         )
+    }
+}
+
+struct ACTFinish: Sendable {
+    var summary: String
+    var keepCallHistory: Bool
+
+    static func parse(_ argumentsJSON: String) -> ACTFinish? {
+        guard let data = argumentsJSON.data(using: .utf8),
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let summary =
+            (json["summary"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let keep = json["keep_call_history"] as? Bool ?? false
+        return ACTFinish(summary: summary, keepCallHistory: keep)
     }
 }
 

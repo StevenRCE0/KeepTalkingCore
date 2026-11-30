@@ -224,35 +224,6 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService,
         try await saveDocument(document)
     }
 
-    public func mintPushWakeHandles(
-        token: String,
-        topic: String,
-        environment: String,
-        scopes: [KeepTalkingPushWakeMintScope]
-    ) async throws -> [KeepTalkingPushWakeHandle] {
-        let payload = KeepTalkingPushWakeMintRequest(
-            token: token,
-            topic: topic,
-            environment: environment,
-            scopes: scopes
-        )
-        let response: KeepTalkingPushWakeMintResponse = try await postJSON(
-            path: "/api/apn/mint",
-            payload: payload
-        )
-        return response.handles
-    }
-
-    public func sendPushWake(
-        handle: KeepTalkingPushWakeHandle,
-        wake: KeepTalkingPushWakeSendRequest.Wake
-    ) async throws -> KeepTalkingPushWakeSendResponse {
-        try await postJSON(
-            path: "/api/apn/send",
-            payload: KeepTalkingPushWakeSendRequest(handle: handle, wake: wake)
-        )
-    }
-
     // Backwards-compat shim.
     public func storeNodeID(_ nodeID: String, for userID: String) async throws {
         try await storeNodeMetadata(

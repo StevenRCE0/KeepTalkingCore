@@ -15,6 +15,9 @@ public struct KeepTalkingResolvedPushWakePreview: Sendable, Hashable {
     public var senderNodeResolution: KeepTalkingAliasResolution?
     /// How the context itself resolves — its name and appearance.
     public var conversation: KeepTalkingAliasResolution?
+    /// Whether the push carried the message whole and this resolve stored it.
+    public var storedMessage: Bool
+    public var imagePreviews: [KeepTalkingPushWakeImagePreview]
 
     public init(
         title: String,
@@ -24,7 +27,9 @@ public struct KeepTalkingResolvedPushWakePreview: Sendable, Hashable {
         sender: KeepTalkingContextMessage.Sender? = nil,
         senderResolution: KeepTalkingAliasResolution? = nil,
         senderNodeResolution: KeepTalkingAliasResolution? = nil,
-        conversation: KeepTalkingAliasResolution? = nil
+        conversation: KeepTalkingAliasResolution? = nil,
+        storedMessage: Bool = false,
+        imagePreviews: [KeepTalkingPushWakeImagePreview] = []
     ) {
         self.title = title
         self.body = body
@@ -34,6 +39,8 @@ public struct KeepTalkingResolvedPushWakePreview: Sendable, Hashable {
         self.senderResolution = senderResolution
         self.senderNodeResolution = senderNodeResolution
         self.conversation = conversation
+        self.storedMessage = storedMessage
+        self.imagePreviews = imagePreviews
     }
 }
 
@@ -74,44 +81,89 @@ public enum KeepTalkingPushWakePreviewResolver {
         }
     }
 
+    /// The context a push came for: the one this device minted the handle
+    /// named by `kt_wake_handle` for.
+    public static func contextID(
+        forWakeHandle handleID: UUID,
+        localNodeID: UUID,
+        on database: any Database
+    ) async throws -> UUID? {
+        try await KeepTalkingNode.find(localNodeID, on: database)?
+            .contextWakeHandles?
+            .first { $0.id == handleID }?
+            .contextID
+    }
+
+    /// Opens a context wake and, when it carries the message whole, stores
+    /// it as a live envelope would. A failed store still yields the preview:
+    /// sync brings the row in later.
     public static func resolve(
         _ envelope: KeepTalkingPushWakeContextEnvelope,
+        in contextID: UUID,
+        localNodeID: UUID,
         on database: any Database,
         keychain: any KeepTalkingKeychainStore
     ) async throws -> KeepTalkingResolvedPushWakePreview? {
         guard
-            let preview = try await open(
+            let payload = try await open(
                 envelope,
-                as: KeepTalkingPushWakeMessagePreview.self,
+                in: contextID,
+                as: KeepTalkingPushWakeContextPayload.self,
                 keychain: keychain
             )
         else {
             return nil
         }
+
+        let sender: KeepTalkingContextMessage.Sender
+        let body: String
+        let messageID: UUID?
+        var storedMessage = false
+        switch payload.track {
+            case .message(let message):
+                guard message.$context.id == contextID, message.type == .message else {
+                    return nil
+                }
+                sender = message.sender
+                body = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                messageID = message.id
+                storedMessage =
+                    (try? await KeepTalkingClient.storeIncomingMessages(
+                        [message],
+                        in: contextID,
+                        localNodeID: localNodeID,
+                        on: database
+                    )) ?? false
+            case .preview(let preview):
+                sender = preview.sender
+                body =
+                    if preview.isTruncated, !preview.content.isEmpty {
+                        preview.content + "…"
+                    } else {
+                        preview.content
+                    }
+                messageID = preview.messageID
+        }
+
         let mappings = try await KeepTalkingMapping.query(on: database)
             .filter(\.$deletedAt == nil)
             .all()
         let lookup = KeepTalkingAliasLookup(mappings: mappings)
-        let senderResolution = lookup.resolve(sender: preview.sender, in: envelope.contextID)
-        let senderLabel = senderResolution.primary()
-        let body =
-            if preview.isTruncated, !preview.content.isEmpty {
-                preview.content + "…"
-            } else {
-                preview.content
-            }
+        let senderResolution = lookup.resolve(sender: sender, in: contextID)
 
         return KeepTalkingResolvedPushWakePreview(
-            title: senderLabel,
+            title: senderResolution.primary(),
             body: body,
-            contextID: envelope.contextID,
-            messageID: preview.messageID,
-            sender: preview.sender,
+            contextID: contextID,
+            messageID: messageID,
+            sender: sender,
             senderResolution: senderResolution,
-            senderNodeResolution: senderNode(of: preview.sender).map {
-                lookup.resolve(.node($0), in: envelope.contextID)
+            senderNodeResolution: senderNode(of: sender).map {
+                lookup.resolve(.node($0), in: contextID)
             },
-            conversation: lookup.resolve(.context(envelope.contextID))
+            conversation: lookup.resolve(.context(contextID)),
+            storedMessage: storedMessage,
+            imagePreviews: payload.imagePreviews ?? []
         )
     }
 
@@ -119,10 +171,12 @@ public enum KeepTalkingPushWakePreviewResolver {
     /// holds no secret for the context.
     public static func revokedMessageIDs(
         _ envelope: KeepTalkingPushWakeContextEnvelope,
+        in contextID: UUID,
         keychain: any KeepTalkingKeychainStore
     ) async throws -> [UUID]? {
         try await open(
             envelope,
+            in: contextID,
             as: KeepTalkingPushWakeRevocation.self,
             keychain: keychain
         )?.messageIDs
@@ -130,12 +184,13 @@ public enum KeepTalkingPushWakePreviewResolver {
 
     private static func open<Payload: Decodable>(
         _ envelope: KeepTalkingPushWakeContextEnvelope,
+        in contextID: UUID,
         as _: Payload.Type,
         keychain: any KeepTalkingKeychainStore
     ) async throws -> Payload? {
         guard
             let secret = try await keychain.get(
-                .groupSecret(contextID: envelope.contextID)
+                .groupSecret(contextID: contextID)
             )
         else {
             return nil

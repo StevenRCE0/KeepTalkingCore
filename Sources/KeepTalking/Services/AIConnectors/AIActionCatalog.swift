@@ -137,8 +137,8 @@ actor KeepTalkingActionCatalogCache {
 extension KeepTalkingClient {
     var skillCatalogContextLoader: KeepTalkingSkillCatalogLoader {
         KeepTalkingSkillCatalogLoader(
-            manifestPreviewMaxCharacters: Self.skillManifestPreviewMaxCharacters,
-            filePreviewMaxCharacters: Self.skillFileMaxCharacters
+            manifestPreviewMaxCharacters: SkillContentLimits.manifestCharacters,
+            filePreviewMaxCharacters: SkillContentLimits.fileCharacters
         )
     }
 

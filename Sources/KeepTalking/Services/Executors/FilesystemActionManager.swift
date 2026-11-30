@@ -47,6 +47,7 @@ public enum FilesystemActionManagerError: LocalizedError {
     case contextRequired
     case blobNotAvailable(String)
     case refusedOverwrite(path: String, existingBytes: Int)
+    case outputTooLarge(KeepTalkingFilesystemOperation, detail: String, hint: String)
 
     public var errorDescription: String? {
         switch self {
@@ -75,6 +76,9 @@ public enum FilesystemActionManagerError: LocalizedError {
                     + "you reached for the wrong tool — use read-file (text) or get-file "
                     + "(binary); neither modifies the file. To write new content, choose a path "
                     + "that does not exist yet."
+            case .outputTooLarge(let op, let detail, let hint):
+                return
+                    "Aborted '\(op.rawValue)': its output passed the \(ToolOutputBudget.toolCallBytes)-byte limit (\(detail)). \(hint)"
         }
     }
 }
@@ -247,6 +251,11 @@ public actor FilesystemActionManager {
             isLocalExecution: isLocalExecution,
             inputFiles: inputFiles
         )
+        let size = result.text.utf8.count
+        guard size <= ToolOutputBudget.toolCallBytes else {
+            throw FilesystemActionManagerError.outputTooLarge(
+                operation, detail: "\(size) bytes", hint: "Narrow the request.")
+        }
         return (
             content: [.text(text: result.text, annotations: nil, _meta: nil)],
             isError: false,
@@ -489,11 +498,23 @@ public actor FilesystemActionManager {
     }
 
     private func listDirectory(at path: String) throws -> String {
-        let items = try FileManager.default.contentsOfDirectory(atPath: path)
-        return items.sorted().joined(separator: "\n")
+        let items = try FileManager.default.contentsOfDirectory(atPath: path).sorted()
+        let listing = items.joined(separator: "\n")
+        guard listing.utf8.count <= ToolOutputBudget.toolCallBytes else {
+            throw FilesystemActionManagerError.outputTooLarge(
+                .ls, detail: "\(items.count) entries",
+                hint: "List a subdirectory, or grep for the names you need.")
+        }
+        return listing
     }
 
     private func readFile(at path: String) throws -> String {
+        let size = fileByteCount(at: path) ?? 0
+        guard size <= ToolOutputBudget.toolCallBytes else {
+            throw FilesystemActionManagerError.outputTooLarge(
+                .readFile, detail: "the file is \(size) bytes",
+                hint: "Use grep to find the lines you need, or get-file to pass the whole file on as a resource.")
+        }
         guard let content = FileManager.default.contents(atPath: path),
             let text = String(data: content, encoding: .utf8)
         else {
@@ -506,34 +527,90 @@ public actor FilesystemActionManager {
 
     private func grepFiles(pattern: String, at path: String) throws -> String {
         let regex = try NSRegularExpression(pattern: pattern)
-        var results: [String] = []
         let fm = FileManager.default
+        let rootURL = URL(fileURLWithPath: path)
 
-        func search(_ filePath: String) {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: filePath, isDirectory: &isDir) else { return }
-            if isDir.boolValue {
-                let children = (try? fm.contentsOfDirectory(atPath: filePath)) ?? []
-                for child in children {
-                    search((filePath as NSString).appendingPathComponent(child))
-                }
-            } else {
-                guard
-                    let data = fm.contents(atPath: filePath),
-                    let text = String(data: data, encoding: .utf8)
-                else { return }
-                let lines = text.components(separatedBy: "\n")
-                for (i, line) in lines.enumerated() {
-                    let range = NSRange(line.startIndex..., in: line)
-                    if regex.firstMatch(in: line, range: range) != nil {
-                        results.append("\(filePath):\(i + 1):\(line)")
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir) else {
+            throw FilesystemActionManagerError.invalidArguments("No file or directory at '\(path)'.")
+        }
+
+        var files: [URL] = []
+        var skippedLarge = 0
+        if isDir.boolValue {
+            let enumerator = fm.enumerator(
+                at: rootURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            )
+            while let url = enumerator?.nextObject() as? URL {
+                let values = try? url.resourceValues(forKeys: [
+                    .isDirectoryKey, .isRegularFileKey, .fileSizeKey,
+                ])
+                if values?.isDirectory == true {
+                    if GrepLimit.skippedDirectories.contains(url.lastPathComponent) {
+                        enumerator?.skipDescendants()
                     }
+                    continue
                 }
+                guard values?.isRegularFile == true else { continue }
+                guard (values?.fileSize ?? 0) <= GrepLimit.fileBytes else {
+                    skippedLarge += 1
+                    continue
+                }
+                files.append(url)
+            }
+        } else {
+            files = [rootURL]
+        }
+
+        var results: [String] = []
+        var outputBytes = 0
+
+        for url in files {
+            guard let data = fm.contents(atPath: url.path) else { continue }
+            if data.count > GrepLimit.fileBytes {
+                skippedLarge += 1
+                continue
+            }
+            guard !data.prefix(8192).contains(0),
+                let text = String(data: data, encoding: .utf8)
+            else { continue }
+            var lineNumber = 0
+            for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                lineNumber += 1
+                let lineString = String(line)
+                let range = NSRange(lineString.startIndex..., in: lineString)
+                guard let match = regex.firstMatch(in: lineString, range: range) else { continue }
+                let entry = "\(url.path):\(lineNumber):\(Self.excerpt(of: lineString, around: match.range))"
+                guard outputBytes + entry.utf8.count <= ToolOutputBudget.toolCallBytes else {
+                    throw FilesystemActionManagerError.outputTooLarge(
+                        .grep, detail: "more than \(results.count) matches",
+                        hint: "Use a more specific pattern or a deeper path.")
+                }
+                results.append(entry)
+                outputBytes += entry.utf8.count + 1
             }
         }
 
-        search(path)
-        return results.isEmpty ? "(no matches)" : results.joined(separator: "\n")
+        var output = results.isEmpty ? "(no matches)" : results.joined(separator: "\n")
+        if skippedLarge > 0 {
+            output += "\n…[skipped \(skippedLarge) file(s) larger than \(GrepLimit.fileBytes / 1_048_576) MB]"
+        }
+        return output
+    }
+
+    private static func excerpt(of line: String, around match: NSRange) -> String {
+        let limit = GrepLimit.lineCharacters
+        guard line.count > limit else { return line }
+        let ns = line as NSString
+        let lead = limit / 3
+        let start = max(0, min(match.location - lead, ns.length - limit))
+        let window = ns.rangeOfComposedCharacterSequences(
+            for: NSRange(location: start, length: min(limit, ns.length - start)))
+        let head = window.location > 0 ? "…" : ""
+        let tail = NSMaxRange(window) < ns.length ? "…" : ""
+        return head + ns.substring(with: window) + tail
     }
 
     /// Throws unless it is safe to replace whatever currently sits at `path`.

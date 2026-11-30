@@ -59,9 +59,6 @@ public actor SkillManager {
     static let getFileToolName = "kt_skill_get_file"
     static let listFilesToolName = "kt_skill_list_files"
     static let shellToolName = "kt_shell"
-    static let manifestMaxCharacters = 20_000
-    static let fileReadMaxCharacters = 30_000
-    static let scriptOutputMaxCharacters = 18_000
 
     /// Set only for the standalone planner manager (`init(aiConnector:)`);
     /// node runtimes pass a connector per `callAction`.

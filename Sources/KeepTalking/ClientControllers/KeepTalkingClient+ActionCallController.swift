@@ -437,6 +437,8 @@ extension KeepTalkingClient {
                     callResult = (content: [], isError: true)
                     #endif
             }
+            let content = callResult.content.clippedText(
+                toUTF8Bytes: ToolOutputBudget.toolCallBytes)
 
             let actionID = request.call.action.uuidString.lowercased()
             let source = {
@@ -459,7 +461,7 @@ extension KeepTalkingClient {
                         return "plugin"
                 }
             }()
-            let rendered = callResult.content.map {
+            let rendered = content.map {
                 renderToolContentForDebug($0)
             }.joined(separator: " | ")
             let loggedContent =
@@ -476,7 +478,7 @@ extension KeepTalkingClient {
                 callerNodeID: request.callerNodeID,
                 targetNodeID: request.targetNodeID,
                 actionID: request.call.action,
-                content: callResult.content,
+                content: content,
                 isError: callResult.isError ?? false,
                 errorMessage: nil,
                 outputTransfers: outputTransfers,

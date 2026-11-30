@@ -3,8 +3,6 @@ import FluentKit
 import Foundation
 
 extension KeepTalkingClient {
-    private static let maxPushWakePreviewCharacters = 160
-
     // MARK: - Outgoing messages
 
     /// Saves a message locally, then schedules and attempts delivery to peers.
@@ -245,13 +243,13 @@ extension KeepTalkingClient {
             return
         }
 
-        if let messagePreview = await pushWakePreview(for: message) {
-            Task { [weak self] in
-                await self?.sendContextWakeNotificationsIfNeeded(
-                    for: persistedContext,
-                    messagePreview: messagePreview
-                )
-            }
+        let carriesAttachments = !savedAttachments.isEmpty
+        Task { [weak self] in
+            await self?.sendContextWakeNotificationsIfNeeded(
+                for: persistedContext,
+                message: message,
+                carriesAttachments: carriesAttachments
+            )
         }
     }
 
@@ -346,22 +344,39 @@ extension KeepTalkingClient {
         // otherwise drop it as a duplicate).
         await replaceContinuationStatesIfNeeded(messages)
 
+        return try await Self.storeIncomingMessages(
+            messages,
+            in: contextID,
+            localNodeID: config.node,
+            on: localStore.database
+        )
+    }
+
+    /// The client-free part of `saveIncomingMessages`, so a process holding
+    /// only the store — the notification service extension — lands a pushed
+    /// message exactly as a live envelope would.
+    public static func storeIncomingMessages(
+        _ messages: [KeepTalkingContextMessage],
+        in contextID: UUID,
+        localNodeID: UUID,
+        on database: any Database
+    ) async throws -> Bool {
         // A tombstoned id stays out for good — otherwise any peer still holding
         // the row would sync it straight back.
-        let deleted = try await deletedMessageIDs(in: contextID)
-        let newMessages = try await filterNewMessages(messages).filter { message in
+        let deleted = Set(try await messageTombstones(in: contextID, on: database).map(\.messageID))
+        let newMessages = try await filterNewMessages(messages, on: database).filter { message in
             message.id.map { !deleted.contains($0) } ?? true
         }
         guard !newMessages.isEmpty else {
             return false
         }
 
-        let persistedContext = try await requireContext(contextID)
+        let persistedContext = try await requireContext(contextID, on: database)
         let resolvedContextID = try persistedContext.requireID()
 
         // Ensure each DISTINCT non-self sender once (was a per-row query+save).
         for sender in Set(newMessages.map(\.sender)) {
-            try await ensureSenderRelation(for: sender)
+            try await ensureSenderRelation(for: sender, localNodeID: localNodeID, on: database)
         }
 
         // Per-row inside one transaction, not a bulk `create`. `filterNewMessages`
@@ -369,7 +384,7 @@ extension KeepTalkingClient {
         // the same id between the check and the write. A bulk insert turns that
         // one collision into a rollback of the entire page; per-row lets the
         // loser skip and keep the rest.
-        try await localStore.database.transaction { db in
+        try await database.transaction { db in
             for message in newMessages {
                 message.$context.id = resolvedContextID
                 message.$context.value = persistedContext
@@ -576,8 +591,9 @@ extension KeepTalkingClient {
         )
     }
 
-    private func filterNewMessages(
-        _ messages: [KeepTalkingContextMessage]
+    private static func filterNewMessages(
+        _ messages: [KeepTalkingContextMessage],
+        on database: any Database
     ) async throws -> [KeepTalkingContextMessage] {
         var seen = Set<UUID>()
         var uniqueMessages: [KeepTalkingContextMessage] = []
@@ -600,7 +616,7 @@ extension KeepTalkingClient {
         }
 
         let existingIDs = Set(
-            try await KeepTalkingContextMessage.query(on: localStore.database)
+            try await KeepTalkingContextMessage.query(on: database)
                 .filter(\.$id ~~ identifiedMessages)
                 .all()
                 .compactMap(\.id)
@@ -649,18 +665,26 @@ extension KeepTalkingClient {
     private func ensureSenderRelation(
         for sender: KeepTalkingContextMessage.Sender
     ) async throws {
-        let node = try await getCurrentNodeInstance()
+        try await Self.ensureSenderRelation(for: sender, localNodeID: config.node, on: localStore.database)
+    }
 
-        guard case .node(let nodeID) = sender, nodeID != config.node else {
+    private static func ensureSenderRelation(
+        for sender: KeepTalkingContextMessage.Sender,
+        localNodeID: UUID,
+        on database: any Database
+    ) async throws {
+        let node = try await KeepTalkingNode.findOrCreate(localNodeID, on: database)
+
+        guard case .node(let nodeID) = sender, nodeID != localNodeID else {
             return
         }
 
-        try await KeepTalkingNode.findOrCreate(nodeID, on: localStore.database)
+        try await KeepTalkingNode.findOrCreate(nodeID, on: database)
         try await KeepTalkingNodeRelation.firstOrCreate(
             from: try node.requireID(),
             to: nodeID,
             initial: .pending,
-            on: localStore.database
+            on: database
         )
     }
 
@@ -982,31 +1006,6 @@ extension KeepTalkingClient {
 
     func loadGroupChatSecret(for contextID: UUID) async throws -> Data? {
         try await keychain.get(.groupSecret(contextID: contextID))
-    }
-
-    private func pushWakePreview(
-        for message: KeepTalkingContextMessage
-    ) async -> KeepTalkingPushWakeMessagePreview? {
-        let rawContent = message.content.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard !rawContent.isEmpty else {
-            return nil
-        }
-
-        let previewText = String(
-            rawContent.prefix(Self.maxPushWakePreviewCharacters)
-        )
-        guard !previewText.isEmpty else {
-            return nil
-        }
-
-        return KeepTalkingPushWakeMessagePreview(
-            sender: message.sender,
-            content: previewText,
-            isTruncated: rawContent.count > previewText.count,
-            messageID: message.id
-        )
     }
 
     /// Replacing sync for continuation messages: when a non-pending state arrives

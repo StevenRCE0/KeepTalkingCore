@@ -620,6 +620,8 @@ extension KeepTalkingClient {
     public func announceCurrentNode() async throws {
         let node = try await getCurrentNodeInstance()
         try await node.save(on: localStore.database)
+        // Wake handles go only to trusted nodes, in the sealed status.
+        node.contextWakeHandles = nil
         try sendEnvelope(node)
     }
 
@@ -684,14 +686,14 @@ extension KeepTalkingClient {
             debug("dropped stale node status node=\(status.node.id?.uuidString.lowercased() ?? "unknown")")
             return
         }
-        try await mergeDiscoveredNode(status.node)
+        try await mergeDiscoveredNode(status.node, sealed: sealed)
 
         let advertisedActions = deduplicatedAndSortedActions(
             status.nodeRelations.flatMap(\.actions)
         )
 
         try await mergeNodeActions(advertisedActions)
-        try await mergeIncomingActionAuthorisations(from: status)
+        try await mergeIncomingActionAuthorisations(from: status, sealed: sealed)
         if sealed, let alias = status.alias, let sender = status.node.id {
             try await receiveGlobalAlias(alias, from: sender)
         }
@@ -701,8 +703,12 @@ extension KeepTalkingClient {
         )
     }
 
+    /// Wake routes are taken only from a `sealed` status: each handle is a
+    /// capability to push to the sender's device. An unsealed one keeps the
+    /// routes the links had.
     private func mergeIncomingActionAuthorisations(
-        from status: KeepTalkingNodeStatus
+        from status: KeepTalkingNodeStatus,
+        sealed: Bool
     ) async throws {
         guard let remoteNodeID = status.node.id, remoteNodeID != config.node
         else {
@@ -780,6 +786,10 @@ extension KeepTalkingClient {
                 .query(on: database)
                 .filter(\.$relation.$id ~~ relationIDs)
                 .all()
+            let keptWakeRoutes = Dictionary(
+                existingLinks.compactMap { link in link.wakeHandles.map { (link.$action.id, $0) } },
+                uniquingKeysWith: { first, _ in first }
+            )
             for link in existingLinks {
                 switch link.approvingContext {
                     case .contexts(let contexts):
@@ -819,7 +829,7 @@ extension KeepTalkingClient {
                     approvingContext: .contexts([statusContext]),
                     permission: advertised.grantScope
                 )
-                link.wakeHandles = wakeRouteSnapshot[actionID]
+                link.wakeHandles = sealed ? wakeRouteSnapshot[actionID] : keptWakeRoutes[actionID]
                 try await link.create(on: database)
             }
         }
@@ -917,7 +927,9 @@ extension KeepTalkingClient {
         _ = try await ensureLocalIdentityRelation()
     }
 
-    func mergeDiscoveredNode(_ incoming: KeepTalkingNode) async throws {
+    /// Wake handles are taken only from a `sealed` status, whose sender is
+    /// who it says: a plain node record could carry anyone's id.
+    func mergeDiscoveredNode(_ incoming: KeepTalkingNode, sealed: Bool = false) async throws {
         guard let incomingNodeID = incoming.id else {
             return
         }
@@ -927,7 +939,9 @@ extension KeepTalkingClient {
 
         let node = try await KeepTalkingNode.findOrCreate(incomingNodeID, on: localStore.database)
         node.lastSeenAt = max(node.lastSeenAt, incoming.lastSeenAt)
-        node.contextWakeHandles = incoming.contextWakeHandles
+        if sealed {
+            node.contextWakeHandles = incoming.contextWakeHandles
+        }
         try await node.save(on: localStore.database)
     }
 

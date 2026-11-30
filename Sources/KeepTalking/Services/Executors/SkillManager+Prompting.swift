@@ -156,7 +156,7 @@ extension SkillManager {
             - \(Self.getFileToolName): Read a PLAIN-TEXT (UTF-8) file from the skill directory or an accessible directory. Binary files (PDF, images, .docx) are not readable this way — use \(Self.shellToolName) with a tool that extracts their text.
 
             ## Output handling
-            stdout returned by \(Self.shellToolName) is TRUNCATED to ~\(Self.scriptOutputMaxCharacters) characters.
+            stdout returned by \(Self.shellToolName) is TRUNCATED to ~\(SkillContentLimits.scriptOutputCharacters) characters.
             When a command produces content meant for a `write` slot — a full transcript,
             generated text, processed data — redirect stdout directly to the write-slot
             path so the full content is captured regardless of length:

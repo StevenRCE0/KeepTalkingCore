@@ -297,15 +297,12 @@ extension KeepTalkingIrohTransportHost {
     private func resolveSFU(_ endpoint: Endpoint) async throws -> String {
         if let configured = configuration.sfuEndpointID, !configured.isEmpty { return configured }
         if let cached = state.withLockedValue({ $0.sfu.resolvedID }) { return cached }
-        guard let base = URL(string: configuration.relayURL) else {
-            throw HostError.sfuInfo("bad relay URL \(configuration.relayURL)")
+        let info: KeepTalkingSFUInfo
+        do {
+            info = try await KeepTalkingSFUInfo.fetch(relayURL: configuration.relayURL)
+        } catch {
+            throw HostError.sfuInfo(error.localizedDescription)
         }
-        let url = base.appendingPathComponent("kt").appendingPathComponent("sfu")
-        let (data, response) = try await URLSession.shared.data(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw HostError.sfuInfo("\(url) answered \((response as? HTTPURLResponse)?.statusCode ?? -1)")
-        }
-        let info = try JSONDecoder().decode(SFUInfo.self, from: data)
         guard info.alpn.map({ Data($0.utf8) }) == KeepTalkingIrohSFUFrame.alpn else {
             let ours = String(decoding: KeepTalkingIrohSFUFrame.alpn, as: UTF8.self)
             throw HostError.sfuInfo("the SFU speaks \(info.alpn ?? "an unnamed protocol"), this build \(ours)")
@@ -316,19 +313,8 @@ extension KeepTalkingIrohTransportHost {
             )
         }
         state.withLockedValue { $0.sfu.resolvedID = info.sfu }
-        log("SFU id \(info.sfu.prefix(10)) from \(url.host() ?? "relay")")
+        log("SFU id \(info.sfu.prefix(10)) from \(URL(string: configuration.relayURL)?.host() ?? "relay")")
         return info.sfu
-    }
-
-    private struct SFUInfo: Decodable {
-        let sfu: String
-        let alpn: String?
-        let qadPort: UInt16?
-
-        enum CodingKeys: String, CodingKey {
-            case sfu, alpn
-            case qadPort = "qad_port"
-        }
     }
 
     // MARK: - Frames

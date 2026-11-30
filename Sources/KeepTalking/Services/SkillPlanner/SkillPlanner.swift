@@ -42,7 +42,6 @@ public actor KeepTalkingSkillPlanner {
     static let finalizeTool = "kt_finalize"
 
     static let maxTurns = 20
-    static let manifestMaxCharacters = 20_000
 
     static let primitiveActionList: String = {
         KeepTalkingPrimitiveBundle.availablePrimitiveActions

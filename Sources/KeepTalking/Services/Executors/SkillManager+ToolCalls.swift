@@ -161,7 +161,7 @@ extension SkillManager {
             ?? String(decoding: data, as: UTF8.self)
         let maxCharacters =
             arguments["max_characters"]?.intValue
-            ?? Self.fileReadMaxCharacters
+            ?? SkillContentLimits.fileCharacters
         return clipped(
             decoded,
             maxCharacters: max(512, maxCharacters)
@@ -265,7 +265,7 @@ extension SkillManager {
     /// the output cap), logs the `[ACT]` trace, and renders the canonical
     /// `command/exit_code/stdout/stderr` block the outer chat parses into rows.
     ///
-    /// When stdout exceeds `scriptOutputMaxCharacters` and a workspace directory
+    /// When stdout exceeds `SkillContentLimits.scriptOutputCharacters` and a workspace directory
     /// is available, the full sanitized output is saved to
     /// `$KT_WORKSPACE/_kt_stdout_overflow.txt` so the inner agent (or a
     /// post-loop auto-populate step) can access the un-truncated content. The
@@ -283,14 +283,14 @@ extension SkillManager {
         let sanitizedStdout = sanitizeAgentVisiblePaths(
             execution.stdout, manifest: manifest, skillDirectory: skillDirectory,
             workspaceDirectory: workspaceDirectory)
-        let stdoutOverflowed = sanitizedStdout.count > Self.scriptOutputMaxCharacters
+        let stdoutOverflowed = sanitizedStdout.count > SkillContentLimits.scriptOutputCharacters
         let stdout: String
         if stdoutOverflowed, let workspaceDirectory {
             let overflowURL = workspaceDirectory.appendingPathComponent(
                 Self.stdoutOverflowFilename)
             try? sanitizedStdout.write(to: overflowURL, atomically: true, encoding: .utf8)
             stdout =
-                clipped(sanitizedStdout, maxCharacters: Self.scriptOutputMaxCharacters)
+                clipped(sanitizedStdout, maxCharacters: SkillContentLimits.scriptOutputCharacters)
                 + "\n[Full output (\(sanitizedStdout.count) chars) saved to "
                 + "$KT_WORKSPACE/\(Self.stdoutOverflowFilename) — use kt_shell to read, "
                 + "process, or copy it to a write slot]"
@@ -298,13 +298,13 @@ extension SkillManager {
                 "[ACT/overflow] stdout \(sanitizedStdout.count) chars → saved to "
                     + "\(overflowURL.lastPathComponent)")
         } else {
-            stdout = clipped(sanitizedStdout, maxCharacters: Self.scriptOutputMaxCharacters)
+            stdout = clipped(sanitizedStdout, maxCharacters: SkillContentLimits.scriptOutputCharacters)
         }
         let stderr = clipped(
             sanitizeAgentVisiblePaths(
                 execution.stderr, manifest: manifest, skillDirectory: skillDirectory,
                 workspaceDirectory: workspaceDirectory),
-            maxCharacters: Self.scriptOutputMaxCharacters
+            maxCharacters: SkillContentLimits.scriptOutputCharacters
         )
 
         onLog?("[ACT] command='\(joinedCommand)' exit=\(execution.exitCode)")

@@ -44,7 +44,7 @@ extension SkillManager {
         }
         let manifestText = clipped(
             substituted,
-            maxCharacters: Self.manifestMaxCharacters
+            maxCharacters: SkillContentLimits.manifestCharacters
         )
         let metadata = parseManifestMetadata(substituted)
 

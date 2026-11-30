@@ -54,8 +54,6 @@ extension KeepTalkingClient {
     static func maxAINativeSourceBytes(forMIMEType mimeType: String) -> Int {
         mimeType.hasPrefix("image/") ? maxAINativeImageSourceBytes : maxAINativeAttachmentBytes
     }
-    static let skillManifestPreviewMaxCharacters = 20_000
-    static let skillFileMaxCharacters = 30_000
 
     // MARK: - Queued entry point
 

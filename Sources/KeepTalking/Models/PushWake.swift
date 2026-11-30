@@ -5,25 +5,28 @@ public enum KeepTalkingPushWakePurpose: String, Codable, Sendable, Hashable {
     case actionAuthorisation = "action_authorisation"
 }
 
+/// A handle the SFU minted for this device. `opaqueValue` is what peers send
+/// wakes through: `<provider>:<base64 sealed handle>`, e.g. `apns:…`, so the
+/// handle says which push service reaches the device. The scope fields are
+/// this device's own bookkeeping, published so peers pick the right handle,
+/// and never shown to the SFU. Every push names `id` as `kt_wake_handle`.
 public struct KeepTalkingPushWakeHandle: Codable, Sendable, Hashable {
+    public static let idUserInfoKey = "kt_wake_handle"
+
     public var id: UUID
     public var purpose: KeepTalkingPushWakePurpose
     public var contextID: UUID?
     public var relationID: UUID?
     public var actionID: UUID?
     public var opaqueValue: String
-    public var topic: String
-    public var environment: String
 
     public init(
-        id: UUID = UUID.v7(),
+        id: UUID,
         purpose: KeepTalkingPushWakePurpose,
         contextID: UUID? = nil,
         relationID: UUID? = nil,
         actionID: UUID? = nil,
-        opaqueValue: String,
-        topic: String,
-        environment: String
+        opaqueValue: String
     ) {
         self.id = id
         self.purpose = purpose
@@ -31,8 +34,35 @@ public struct KeepTalkingPushWakeHandle: Codable, Sendable, Hashable {
         self.relationID = relationID
         self.actionID = actionID
         self.opaqueValue = opaqueValue
-        self.topic = topic
-        self.environment = environment
+    }
+
+    init(id: UUID, scope: KeepTalkingPushWakeMintScope, provider: KeepTalkingPushProvider, sealed: Data) {
+        self.init(
+            id: id,
+            purpose: scope.purpose,
+            contextID: scope.contextID,
+            relationID: scope.relationID,
+            actionID: scope.actionID,
+            opaqueValue: "\(provider.rawValue):\(sealed.base64EncodedString())"
+        )
+    }
+
+    /// The push service that reaches the device, read off the prefix.
+    public var provider: KeepTalkingPushProvider? {
+        opaqueValue.split(separator: ":", maxSplits: 1).first.flatMap { KeepTalkingPushProvider(rawValue: String($0)) }
+    }
+
+    /// The sealed handle the SFU opens; nil without a known provider prefix.
+    var sealedHandle: Data? {
+        let parts = opaqueValue.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, provider != nil else { return nil }
+        return Data(base64Encoded: String(parts[1]))
+    }
+
+    public static func id(from userInfo: [AnyHashable: Any]) -> UUID? {
+        (userInfo[idUserInfoKey] as? String).flatMap {
+            UUID.init(uuidString: $0)
+        }
     }
 }
 
@@ -70,6 +100,25 @@ public struct KeepTalkingPushWakeMessagePreview: Codable, Sendable, Hashable {
     }
 }
 
+/// What a context wake seals. `.message` is the row exactly as the transport
+/// carries it, sent only when it fits whole: receivers skip ids they hold, so
+/// a trimmed row would never heal.
+public struct KeepTalkingPushWakeContextPayload: Codable, Sendable {
+    public enum Track: Codable, Sendable {
+        case message(KeepTalkingContextMessage)
+        case preview(KeepTalkingPushWakeMessagePreview)
+    }
+
+    public var track: Track
+    public var imagePreviews: [KeepTalkingPushWakeImagePreview]?
+}
+
+public struct KeepTalkingPushWakeImagePreview: Codable, Sendable, Hashable {
+    public var attachmentID: UUID
+    public var mimeType: String
+    public var data: Data
+}
+
 /// Takes back the notifications a context wake raised for deleted messages.
 /// Sealed with the group secret, like a preview, so the relay never sees
 /// which messages went.
@@ -81,17 +130,11 @@ public struct KeepTalkingPushWakeRevocation: Codable, Sendable, Hashable {
     }
 }
 
+/// What a context wake carries, sealed with the context's group secret. It
+/// doesn't name the context: the device finds it from the handle the push
+/// came through (see ``KeepTalkingPushWakePreviewResolver/contextID(forWakeHandle:localNodeID:on:)``).
 public struct KeepTalkingPushWakeContextEnvelope: Codable, Sendable, Hashable {
-    public var contextID: UUID
     public var ciphertext: String
-
-    public init(
-        contextID: UUID,
-        ciphertext: String
-    ) {
-        self.contextID = contextID
-        self.ciphertext = ciphertext
-    }
 
     public static func decode(
         from userInfo: [AnyHashable: Any]
@@ -181,58 +224,59 @@ public struct KeepTalkingPushWakeMintScope: Codable, Sendable, Hashable {
     }
 }
 
-public struct KeepTalkingPushWakeMintRequest: Codable, Sendable {
-    public var token: String
-    public var topic: String
-    public var environment: String
-    public var scopes: [KeepTalkingPushWakeMintScope]
+/// Where a push reaches a device: the provider, and the device's address
+/// there. The wake service seals it into a handle and never shows it to
+/// peers.
+public enum KeepTalkingPushAddress: Sendable, Hashable {
+    case apns(environment: KeepTalkingAPNsEnvironment, bundleID: String, token: Data)
 
-    public init(
-        token: String,
-        topic: String,
-        environment: String,
-        scopes: [KeepTalkingPushWakeMintScope]
-    ) {
-        self.token = token
-        self.topic = topic
-        self.environment = environment
-        self.scopes = scopes
+    public var provider: KeepTalkingPushProvider {
+        switch self {
+            case .apns: .apns
+        }
     }
 }
 
-public struct KeepTalkingPushWakeMintResponse: Codable, Sendable {
-    public var handles: [KeepTalkingPushWakeHandle]
-
-    public init(handles: [KeepTalkingPushWakeHandle]) {
-        self.handles = handles
-    }
+/// A push service a wake service may offer. Each is optional on the
+/// service's side.
+public enum KeepTalkingPushProvider: String, Sendable, Hashable {
+    case apns
 }
 
-public struct KeepTalkingPushWakeSendRequest: Codable, Sendable {
-    /// What the push carries. `.context` and `.revocation` ride a
-    /// `.contextMessage` handle, `.action` an `.actionAuthorisation` one.
-    public enum Wake: Codable, Sendable {
-        case context(envelope: KeepTalkingPushWakeContextEnvelope)
-        case action(envelope: KeepTalkingAsymmetricCipherEnvelope)
-        /// Sent as a silent background push.
-        case revocation(envelope: KeepTalkingPushWakeContextEnvelope)
-    }
-
-    public var handle: KeepTalkingPushWakeHandle
-    public var wake: Wake
-
-    public init(handle: KeepTalkingPushWakeHandle, wake: Wake) {
-        self.handle = handle
-        self.wake = wake
-    }
+public enum KeepTalkingAPNsEnvironment: UInt8, Sendable, Hashable {
+    case development = 0
+    case production = 1
 }
 
-public struct KeepTalkingPushWakeSendResponse: Codable, Sendable {
-    public var accepted: Bool
-    public var messageID: String?
+enum KeepTalkingPushWakeKind: UInt8, Sendable {
+    case context = 1
+    case action = 2
+    case revocation = 3
+}
 
-    public init(accepted: Bool, messageID: String? = nil) {
-        self.accepted = accepted
-        self.messageID = messageID
+/// The wake service's answer to a send: 200 when the provider accepted the
+/// push, its own status otherwise (410: the device is gone).
+struct KeepTalkingPushWakeOutcome: Sendable, Hashable {
+    var status: UInt16
+    var reason: String
+
+    var isAccepted: Bool { status == 200 }
+}
+
+public enum KeepTalkingPushWakeError: LocalizedError, Equatable {
+    /// The wake service offers no such provider: none configured at all, or
+    /// not this one. `nil` when it didn't say which.
+    case providerNotConfigured(KeepTalkingPushProvider?)
+    case badHandle
+    case refused(status: UInt16, reason: String)
+
+    public var errorDescription: String? {
+        switch self {
+            case .providerNotConfigured(let provider?):
+                "The wake service has no \(provider.rawValue) provider configured."
+            case .providerNotConfigured(nil): "The wake service has no provider configured for this handle."
+            case .badHandle: "The wake handle isn't one this service minted."
+            case .refused(let status, let reason): "The wake service refused: \(status) \(reason)"
+        }
     }
 }

@@ -88,12 +88,14 @@ extension KeepTalkingFilesystemOperation {
     public var toolDescription: String {
         switch self {
             case .ls:
-                return "List the contents of a directory."
+                return
+                    "List the contents of a directory. Aborts if the listing passes 8 KB; list a subdirectory instead."
             case .readFile:
                 return
-                    "Read the text content of a PLAIN-TEXT (UTF-8) file. Binary files — PDF, images, .docx, archives, etc. — are NOT readable this way; use get-file to pull their bytes instead."
+                    "Read the text content of a PLAIN-TEXT (UTF-8) file. Binary files — PDF, images, .docx, archives, etc. — are NOT readable this way; use get-file to pull their bytes instead. Files over 8 KB are refused: grep for the lines you need, or use get-file."
             case .grep:
-                return "Search file trees recursively with a regex pattern."
+                return
+                    "Search file trees recursively with a regex pattern. Skips hidden directories and node_modules unless `path` points inside one, and always skips binary files and files over 4 MB. Long lines are shown around the match, and the search aborts once its output passes 8 KB, so make the pattern specific."
             case .sed:
                 return
                     "Replace text in a file with a regular expression. Multiline patterns and replacements are supported."

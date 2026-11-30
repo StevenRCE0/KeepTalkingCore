@@ -84,6 +84,7 @@ extension KeepTalkingIrohTransportHost {
         await endpoint.networkChange()
         bell?.yield()
         keepMeshLinks(now: clock.now)
+        notifyAllContexts { $0.routeMayHaveChanged() }
     }
 }
 #endif

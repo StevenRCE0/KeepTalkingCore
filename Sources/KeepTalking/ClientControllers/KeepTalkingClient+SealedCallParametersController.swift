@@ -63,8 +63,11 @@ extension KeepTalkingClient {
         for peerNodeID: UUID?
     ) async -> Data? {
         guard !parameters.isEmpty else { return nil }
+        let clipped = parameters.mapValues {
+            $0.clipped(toUTF8Bytes: ToolOutputBudget.contextBytes, hint: "The full output went to the agent only.")
+        }
         do {
-            let encoded = try JSONEncoder().encode(parameters)
+            let encoded = try JSONEncoder().encode(clipped)
             let envelope = try await encryptAsymmetricPayload(
                 encoded,
                 recipientNodeID: peerNodeID ?? config.node,

@@ -245,6 +245,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// The process-wide transport this client attaches its context to.
     let transport: KeepTalkingTransport
     let kvService: (any KeepTalkingKVService)?
+    let wakeService: KeepTalkingWakeService?
     public let localStore: any KeepTalkingLocalStore
     public let keychain: any KeepTalkingKeychainStore
     let livenessState: KeepTalkingContextLivenessState
@@ -412,6 +413,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
     ///                client; `.unavailable` (the default) suits a client
     ///                that only reads the store and never connects.
     ///   - kvService: Optional KV backend used for node discovery and metadata.
+    ///   - wakeService: Optional push wake service peers' devices are woken
+    ///                  through. Without one the client sends no pushes.
     ///   - stdioTransportLauncher: Optional stdio transport launcher used for
     ///     MCP stdio actions.
     ///   - skillScriptExecutor: Optional skill script executor used for skill
@@ -432,6 +435,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         config: KeepTalkingConfig,
         transport: KeepTalkingTransport = .unavailable,
         kvService: (any KeepTalkingKVService)? = nil,
+        wakeService: KeepTalkingWakeService? = nil,
         stdioTransportLauncher: (any MCPStdioTransportLaunching)? =
             DefaultMCPStdioTransportLauncher.current,
         skillScriptExecutor: (any SkillScriptExecuting)? =
@@ -446,6 +450,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         self.transport = transport
         self.config = config
         self.kvService = kvService
+        self.wakeService = wakeService
         self.localStore = localStore
         self.keychain = keychain
         self.logon = logon
@@ -722,6 +727,13 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// shared transport's job, never a client's.
     public func transportStatus() -> KeepTalkingTransportStatus {
         connection.transportStatus()
+    }
+
+    /// Call when the app returns to the foreground: folds the room's live
+    /// status into `lifecycle` and announces this node to the room. Does
+    /// nothing unless connected.
+    public func refreshTransport() {
+        connection.refreshTransport()
     }
 
     func isConnectionActive(_ generation: UInt64) -> Bool {

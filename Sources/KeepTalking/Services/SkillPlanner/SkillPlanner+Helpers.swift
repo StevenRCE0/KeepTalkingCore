@@ -21,7 +21,7 @@ extension KeepTalkingSkillPlanner {
             throw KeepTalkingSkillPlannerError.missingManifest(url)
         }
         let raw = try String(contentsOf: url, encoding: .utf8)
-        return String(bundle.applying(to: raw).prefix(Self.manifestMaxCharacters))
+        return String(bundle.applying(to: raw).prefix(SkillContentLimits.manifestCharacters))
     }
 
     func buildFileIndex(for directory: URL) -> [String: [String]] {

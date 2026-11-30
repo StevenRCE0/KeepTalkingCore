@@ -319,6 +319,15 @@ final class KeepTalkingClientConnection: Sendable {
         }
     }
 
+    /// Re-reads the room after the process was suspended, when its status
+    /// may have moved with no event to say so, and announces us so peers
+    /// that aged us out echo back now rather than at the next heartbeat.
+    func refreshTransport() {
+        guard let attachment = state.withLockedValue({ $0.isConnected ? $0.attachment : nil }) else { return }
+        noteTransportStatus(attachment.status())
+        sendPresenceHeartbeat()
+    }
+
     // MARK: - Connect / disconnect
 
     /// Attaches the context to the process-wide transport and persists local
@@ -487,7 +496,9 @@ final class KeepTalkingClientConnection: Sendable {
 
     private func makeStatsSamplerTask(generation: UInt64) -> Task<Void, Never> {
         makeRepeatingTask(generation: generation, every: Self.statsSampleSeconds) {
-            $0.transportStats.send(ifChanged: $0.runtimeStats())
+            let stats = $0.runtimeStats()
+            $0.transportStats.send(ifChanged: stats)
+            $0.noteTransportStatus(stats.status)
         }
     }
 

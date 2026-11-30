@@ -65,6 +65,12 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
         events(.statusChanged(status))
     }
 
+    /// Moves the room's status without reporting it, as a change no host
+    /// callback announced.
+    func drift(to status: KeepTalkingTransportStatus) {
+        lock.withLock { currentStatus = status }
+    }
+
     func detach() {
         lock.withLock { detaches += 1 }
     }
