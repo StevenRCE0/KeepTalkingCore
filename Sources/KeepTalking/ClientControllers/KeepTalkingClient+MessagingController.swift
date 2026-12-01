@@ -543,27 +543,32 @@ extension KeepTalkingClient {
 
     // MARK: - Orphan attachment buffering
 
+    private static let maxOrphanAttachmentsPerParent = 64
+
     /// Park an attachment DTO whose parent message hasn't arrived yet, keyed by
     /// `parentMessageID`. Deduplicates by attachment id so a redelivery doesn't
-    /// stack duplicates.
+    /// stack duplicates, and caps both per-parent count and parent-key cache size.
     private func bufferOrphanAttachment(
         _ attachment: KeepTalkingContextAttachmentDTO
     ) {
         guard let parentMessageID = attachment.parentMessageID else { return }
-        orphanAttachmentLock.lock()
-        defer { orphanAttachmentLock.unlock() }
-        var parked = orphanAttachmentsByParentMessageID[parentMessageID] ?? []
-        guard !parked.contains(where: { $0.id == attachment.id }) else { return }
-        parked.append(attachment)
-        orphanAttachmentsByParentMessageID[parentMessageID] = parked
+        orphanAttachments.withLockedValue { map in
+            var parked = map[parentMessageID] ?? []
+            guard !parked.contains(where: { $0.id == attachment.id }) else { return }
+            if parked.count >= Self.maxOrphanAttachmentsPerParent {
+                parked.removeFirst(parked.count - Self.maxOrphanAttachmentsPerParent + 1)
+            }
+            parked.append(attachment)
+            map.set(parked, forKey: parentMessageID)
+        }
     }
 
     /// Drop parked attachment DTOs whose parent message was just deleted.
     func discardOrphanAttachments(forParentMessageIDs parentMessageIDs: [UUID]) {
-        orphanAttachmentLock.lock()
-        defer { orphanAttachmentLock.unlock() }
-        for parentMessageID in parentMessageIDs {
-            orphanAttachmentsByParentMessageID.removeValue(forKey: parentMessageID)
+        orphanAttachments.withLockedValue { map in
+            for parentMessageID in parentMessageIDs {
+                map.removeValue(forKey: parentMessageID)
+            }
         }
     }
 
@@ -573,13 +578,9 @@ extension KeepTalkingClient {
     private func flushOrphanAttachments(
         forParentMessageID parentMessageID: UUID
     ) async throws {
-        let parked: [KeepTalkingContextAttachmentDTO] = {
-            orphanAttachmentLock.lock()
-            defer { orphanAttachmentLock.unlock() }
-            return
-                orphanAttachmentsByParentMessageID
-                .removeValue(forKey: parentMessageID) ?? []
-        }()
+        let parked = orphanAttachments.withLockedValue {
+            $0.removeValue(forKey: parentMessageID) ?? []
+        }
         guard !parked.isEmpty else { return }
 
         let savedAttachments = try await saveIncomingAttachments(parked)

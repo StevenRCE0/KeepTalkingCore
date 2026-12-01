@@ -1,39 +1,35 @@
 import AIProxy
 import Foundation
 import MCP
+import NIOConcurrencyHelpers
 
 /// Captures the structured output of every script the inner skill agent
 /// runs so the outer chat can surface real `command/stdout/stderr` fields
 /// instead of only the inner LLM's prose summary. Reference type so the
 /// inner loop can append from inside `async` calls without `inout`.
-final class SkillScriptTraceCollector: @unchecked Sendable {
-    struct Entry {
+final class SkillScriptTraceCollector: Sendable {
+    struct Entry: Sendable {
         let toolName: String
         let result: String
     }
 
-    private var entries: [Entry] = []
-    private let lock = NSLock()
+    private let entries = NIOLockedValueBox<[Entry]>([])
 
     func append(toolName: String, structuredResult: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        entries.append(Entry(toolName: toolName, result: structuredResult))
+        entries.withLockedValue {
+            $0.append(Entry(toolName: toolName, result: structuredResult))
+        }
     }
 
     func snapshot() -> [Entry] {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries
+        entries.withLockedValue { $0 }
     }
 
     /// Last script trace formatted as the canonical script result block
     /// (`command:\n…\nexit_code: N\nstdout:\n…\nstderr:\n…`). Returns
     /// nil when no script ran.
     func lastResultBlock() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return entries.last?.result
+        entries.withLockedValue { $0.last?.result }
     }
 }
 
@@ -41,18 +37,7 @@ extension SkillManager {
     func assistantMessage(
         from turn: AITurnResult
     ) -> AIMessage? {
-        let text = turn.assistantText?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasText = (text?.isEmpty == false)
-        let toolCalls = turn.toolCalls.isEmpty ? nil : turn.toolCalls
-        if !hasText, toolCalls == nil {
-            return nil
-        }
-        return AIMessage(
-            role: .assistant,
-            content: hasText ? .text(text!) : nil,
-            toolCalls: toolCalls ?? []
-        )
+        turn.asAssistantMessage()
     }
 
     func executeSkillToolCalls(
@@ -127,17 +112,8 @@ extension SkillManager {
     }
 
     func decodeToolArguments(_ raw: String) throws -> [String: Value] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return [:]
-        }
-        guard let data = trimmed.data(using: .utf8) else {
-            throw SkillManagerError.invalidToolArguments(raw)
-        }
-        do {
-            return try JSONDecoder().decode([String: Value].self, from: data)
-        } catch {
-            throw SkillManagerError.invalidToolArguments(raw)
+        try ToolArgumentDecoding.decodeJSONObject(raw) {
+            SkillManagerError.invalidToolArguments($0)
         }
     }
 
@@ -379,9 +355,7 @@ extension SkillManager {
     }
 
     func normalizedSkillToolArguments(_ arguments: [String: Value]) -> [String: Value] {
-        if let nested = arguments["arguments"]?.objectValue { return nested }
-        if let nested = arguments["params"]?.objectValue { return nested }
-        return arguments
+        ToolArgumentDecoding.unwrappingNestedArguments(arguments)
     }
 
     /// Resolves a directory label prefix (e.g. "input_dir/file.m4v") to the real path
@@ -420,15 +394,11 @@ extension SkillManager {
 
         // Verify the directory is within an allowed path (skill dir, a parameter
         // dir, or the staged-attachments dir).
-        let resolvedPath = dirURL.resolvingSymlinksInPath().path
         let allowedRoots =
-            [skillDirectory?.resolvingSymlinksInPath().path].compactMap { $0 }
-            + parameters.values.filter { $0.hasPrefix("/") }
-            + [attachmentsDir?.resolvingSymlinksInPath().path].compactMap { $0 }
-        let isAllowed = allowedRoots.contains { root in
-            resolvedPath == root || resolvedPath.hasPrefix(root + "/")
-        }
-        guard isAllowed else {
+            [skillDirectory].compactMap { $0 }
+            + parameters.values.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+            + [attachmentsDir].compactMap { $0 }
+        guard PathContainment.resolvedURL(dirURL, containedIn: allowedRoots) != nil else {
             return "Error: directory '\(directory)' is outside allowed paths."
         }
 
@@ -476,29 +446,16 @@ extension SkillManager {
             }
             candidate = skillDirectory.appendingPathComponent(trimmed)
         }
-        let resolved = candidate.resolvingSymlinksInPath()
-        let resolvedPath = resolved.path
-
-        // Check skill directory
-        if let skillDir = skillDirectory?.resolvingSymlinksInPath() {
-            let rootPath = skillDir.path
-            if resolvedPath == rootPath || resolvedPath.hasPrefix(rootPath + "/") {
-                return resolved
+        let rootURLs =
+            [skillDirectory].compactMap { $0 }
+            + allowedRoots.filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) }
+        if !rootURLs.isEmpty {
+            guard let resolved = PathContainment.resolvedURL(candidate, containedIn: rootURLs) else {
+                throw SkillManagerError.invalidSkillPath(trimmed)
             }
+            return resolved
         }
-
-        // Check parameter directories
-        for root in allowedRoots where !root.isEmpty {
-            if resolvedPath == root || resolvedPath.hasPrefix(root + "/") {
-                return resolved
-            }
-        }
-
-        // If no allowed root matched
-        if skillDirectory != nil || !allowedRoots.isEmpty {
-            throw SkillManagerError.invalidSkillPath(trimmed)
-        }
-        return resolved
+        return PathContainment.canonicalURL(candidate)
     }
 
 }

@@ -29,13 +29,7 @@ public struct AIAgentCheckpoint: Codable, Sendable, Equatable {
     }
 }
 
-/// `@unchecked Sendable`: the orchestrator's closures are only ever invoked
-/// from inside one `run(...)` await chain — including the native-execution
-/// executor it hands a connector, which the connector calls while `run` is
-/// suspended on that same turn — so nothing observes `dependencies`
-/// concurrently. The annotation lets that executor capture `self` without
-/// forcing every host-supplied resolver closure to become `@Sendable`.
-public struct AIOrchestrator: @unchecked Sendable {
+public struct AIOrchestrator: Sendable {
     public typealias ToolCall = AIToolCall
     public typealias Message = AIMessage
     /// Runs the model's tool calls inside a connector's own loop and returns
@@ -45,7 +39,7 @@ public struct AIOrchestrator: @unchecked Sendable {
         @Sendable ([ToolCall]) async throws -> [Message]
 
     public typealias TurnRunner =
-        (
+        @Sendable (
             [Message],
             [KeepTalkingActionToolDefinition],
             String,
@@ -55,7 +49,7 @@ public struct AIOrchestrator: @unchecked Sendable {
             NativeToolExecutor?
         ) async throws -> AITurnResult
     public typealias AssistantMessageBuilder =
-        (AITurnResult) -> Message?
+        @Sendable (AITurnResult) -> Message?
     public struct ToolExecution: Sendable {
         public let toolCall: ToolCall
         public let messages: [Message]
@@ -70,7 +64,7 @@ public struct AIOrchestrator: @unchecked Sendable {
     }
     public typealias ToolExecutor = @Sendable ([ToolCall]) async throws -> [ToolExecution]
     public typealias ToolTranscriptAdapter =
-        ([ToolExecution]) async throws -> [Message]
+        @Sendable ([ToolExecution]) async throws -> [Message]
     /// Publishes a message into the conversation. The third element names the
     /// SPEAKER: nil is this assistant itself, a name is a collaborating agent
     /// (an ACP sub-agent narrating its own work) speaking as itself. One
@@ -83,7 +77,7 @@ public struct AIOrchestrator: @unchecked Sendable {
     public typealias AgentTurnPublisher =
         @Sendable (String, KeepTalkingContextMessage.MessageType, UUID) async throws ->
         Void
-    public typealias ToolNameResolver = (ToolCall) -> String
+    public typealias ToolNameResolver = @Sendable (ToolCall) -> String
 
     /// Publishes a tool-hint row along with the call's parameters **in the
     /// clear**.
@@ -125,7 +119,7 @@ public struct AIOrchestrator: @unchecked Sendable {
         }
     }
 
-    public typealias ToolHintResolver = (ToolCall, AIStage) -> ToolHintContext?
+    public typealias ToolHintResolver = @Sendable (ToolCall, AIStage) -> ToolHintContext?
 
     public struct ACTAgent: Sendable {
         public typealias CanHandle = @Sendable (ToolCall) -> Bool
@@ -162,7 +156,7 @@ public struct AIOrchestrator: @unchecked Sendable {
     /// Receives `(attempt, maxAttempts, error)` so callers can surface progress in the UI.
     public typealias ToolRetryObserver = @Sendable (Int, Int, any Error) async -> Void
 
-    public struct Dependencies {
+    public struct Dependencies: Sendable {
         public let aiConnector: any AIConnector
         public let turnRunner: TurnRunner
         public let assistantMessageBuilder: AssistantMessageBuilder
@@ -275,6 +269,7 @@ public struct AIOrchestrator: @unchecked Sendable {
             var nativeExecutor: NativeToolExecutor? = nil
             if dependencies.aiConnector.capabilities.executesToolsNatively {
                 nativeExecutor = { [self, model] (calls: [ToolCall]) async throws -> [Message] in
+                    try Task.checkCancellation()
                     try await publishToolHint(for: calls)
                     let executions = try await executeWithRetry(
                         toolCalls: calls,
@@ -441,27 +436,31 @@ public struct AIOrchestrator: @unchecked Sendable {
         model: String,
         maxRetries: Int
     ) async throws -> [ToolExecution] {
-        var lastError: (any Error)?
-        for attempt in 1...(maxRetries + 1) {
+        let retries = max(0, maxRetries)
+        for attempt in 1...(retries + 1) {
+            try Task.checkCancellation()
             do {
                 return try await executeToolCalls(
                     toolCalls,
                     model: model
                 )
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                lastError = error
-                if attempt <= maxRetries {
-                    await dependencies.toolRetryObserver?(attempt, maxRetries, error)
+                if attempt > retries {
+                    throw error
                 }
+                await dependencies.toolRetryObserver?(attempt, retries, error)
             }
         }
-        throw lastError!
+        throw CancellationError()
     }
 
     private func executeToolCalls(
         _ toolCalls: [ToolCall],
         model: String
     ) async throws -> [ToolExecution] {
+        try Task.checkCancellation()
         guard let actAgent = dependencies.actAgent else {
             return try await dependencies.toolExecutor(toolCalls)
         }
@@ -617,31 +616,7 @@ public struct AIOrchestrator: @unchecked Sendable {
     /// behind a chevron. Returns `[:]` for tool results that don't follow this
     /// shape so we don't litter the UI with garbled output panels.
     static func parseScriptResultParameters(_ text: String) -> [String: String] {
-        // `summary:` is appended by SkillManager when a script ran inside a
-        // skill action — it carries the inner agent's prose reply alongside
-        // the raw command/stdout/stderr fields.
-        let keys = ["command", "exit_code", "stdout", "stderr", "summary"]
-        // Cheap header check — only handle the shape SkillManager emits.
-        guard text.hasPrefix("command:") else { return [:] }
-
-        var ranges: [(key: String, range: Range<String.Index>)] = []
-        for key in keys {
-            if let r = text.range(of: "\n\(key):") ?? text.range(of: "\(key):") {
-                ranges.append((key, r))
-            }
-        }
-        guard !ranges.isEmpty else { return [:] }
-        ranges.sort { $0.range.lowerBound < $1.range.lowerBound }
-
-        var result: [String: String] = [:]
-        for (i, entry) in ranges.enumerated() {
-            let valueStart = entry.range.upperBound
-            let valueEnd = i + 1 < ranges.count ? ranges[i + 1].range.lowerBound : text.endIndex
-            let raw = text[valueStart..<valueEnd]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            result[entry.key] = raw.isEmpty ? "<empty>" : raw
-        }
-        return result
+        ScriptResultBlockParser.parseParameters(text)
     }
 
     public enum IntermediateMessageHints: String, Equatable, Sendable {

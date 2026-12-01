@@ -238,7 +238,7 @@ extension KeepTalkingClient {
                 .filter(\.$id, .equal, continuationMessageID)
                 .first(),
             case .agentTurnContinuation(
-                _, _, let targetNodeID,
+                _, let expectedActionID, let targetNodeID,
                 _, let encryptedPayload, let state
             ) = message.type,
             state == .pending
@@ -265,12 +265,27 @@ extension KeepTalkingClient {
             ciphertext: encryptedPayload
         )
         let request = try await decryptActionCallRequestEnvelope(cipher)
+        guard request.callerNodeID == originNodeID,
+            request.targetNodeID == selfNodeID,
+            request.call.action == expectedActionID,
+            request.contextID == message.$context.id
+        else {
+            throw KeepTalkingClientError.actionCallNotAuthorized(
+                action: request.call.action,
+                caller: request.callerNodeID,
+                context: request.contextID
+            )
+        }
 
         // 3. Execute locally
         // Load the correct context instance from our client state
         let contextID = request.contextID
         let context = try await requireContext(contextID)
-        let result = await executeActionCallRequest(request, context: context)
+        let result = await executeActionCallRequest(
+            request,
+            context: context,
+            approvedByContinuation: true
+        )
         await runPrimitiveActionPostResultHookIfNeeded(
             actionID: request.call.action,
             call: request.call,

@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 /// Resizes and re-encodes an image before it is handed to a model. LLM vision
 /// endpoints reject images over their byte limits and down-sample (and bill
@@ -71,17 +72,14 @@ extension KeepTalkingImageDownscaling {
 /// static `fitted` / `downscaledIfNeeded`; on platforms without a registered
 /// downscaler the bytes pass through untouched when they already fit.
 public enum KeepTalkingImageDownscaler {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var registered: KeepTalkingImageDownscaling?
+    private static let registered = NIOLockedValueBox<(any KeepTalkingImageDownscaling)?>(nil)
 
     /// Installs the host's image downscaler. Idempotent and safe to call before
     /// any image is processed; the most recent registration wins. Apple platforms
     /// register a CoreGraphics/ImageIO implementation — headless hosts can skip
     /// this and images simply pass through unchanged.
     public static func register(_ downscaler: KeepTalkingImageDownscaling) {
-        lock.lock()
-        defer { lock.unlock() }
-        registered = downscaler
+        registered.withLockedValue { $0 = downscaler }
     }
 
     /// Normalisation for images entering a run's messages: wide enough for
@@ -95,8 +93,7 @@ public enum KeepTalkingImageDownscaler {
     )
 
     /// `data` re-encoded to `target`, or nil when it still exceeds
-    /// `target.maxBytes` (or, with no downscaler registered, is a type the
-    /// target doesn't accept).
+    /// `target.maxBytes` (or is a type the target doesn't accept).
     static func fitted(
         _ data: Data,
         mimeType: String,
@@ -106,9 +103,9 @@ public enum KeepTalkingImageDownscaler {
         if let downscaler = registeredDownscaler() {
             output = downscaler.downscaled(data, mimeType: mimeType, target: target)
         } else {
-            guard target.accepts(mimeType: mimeType) else { return nil }
             output = (data, mimeType)
         }
+        guard target.accepts(mimeType: output.mimeType) else { return nil }
         if let maxBytes = target.maxBytes, output.data.count > maxBytes { return nil }
         return output
     }
@@ -129,8 +126,6 @@ public enum KeepTalkingImageDownscaler {
     }
 
     private static func registeredDownscaler() -> KeepTalkingImageDownscaling? {
-        lock.lock()
-        defer { lock.unlock() }
-        return registered
+        registered.withLockedValue { $0 }
     }
 }

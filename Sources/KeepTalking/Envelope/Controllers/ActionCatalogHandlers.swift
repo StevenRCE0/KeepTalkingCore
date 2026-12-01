@@ -9,13 +9,14 @@ import Foundation
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerActionCatalogHandlers(for client: KeepTalkingClient) {
-        onActionCatalogRequest { request in
-            client.enqueueIncomingActionCatalogRequest(request)
+        onActionCatalogRequest { [weak client] request in
+            client?.enqueueIncomingActionCatalogRequest(request)
         }
-        onActionCatalogResult { result in
-            _ = client.resolvePendingActionCatalogResult(result)
+        onActionCatalogResult { [weak client] result in
+            _ = client?.resolvePendingActionCatalogResult(result)
         }
-        onEncryptedActionCatalogRequest { encryptedRequest in
+        onEncryptedActionCatalogRequest { [weak client] encryptedRequest in
+            guard let client else { return }
             let decrypted = try await client.decryptTrustedEnvelope(
                 KeepTalkingEncryptedActionCatalogRequestEnvelope(encryptedRequest)
             )
@@ -24,7 +25,8 @@ extension KeepTalkingEnvelopeAsyncHandlers {
             }
             client.enqueueIncomingActionCatalogRequest(request)
         }
-        onEncryptedActionCatalogResult { encryptedResult in
+        onEncryptedActionCatalogResult { [weak client] encryptedResult in
+            guard let client else { return }
             let decrypted = try await client.decryptTrustedEnvelope(
                 KeepTalkingEncryptedActionCatalogResultEnvelope(encryptedResult)
             )

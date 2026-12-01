@@ -74,7 +74,7 @@ extension KeepTalkingClient {
             throw KeepTalkingTrustError.contextSecretMissing(payload.contextID)
         }
 
-        guard let handler = trustQueue.sync(execute: { incomingTrustHandler }) else {
+        guard let handler = trustState.withLockedValue({ $0.incomingHandler }) else {
             // No app handler installed: explicitly reject so the peer doesn't
             // hang waiting for a TTL.
             try? sendEnvelope(
@@ -98,8 +98,8 @@ extension KeepTalkingClient {
         // accepted does exactly the same damage as one arriving during. It is
         // released only if this request failed before settling, so a genuine
         // retry after a transient error can still be handled.
-        let claimed = trustQueue.sync { () -> Bool in
-            handledTrustRequestSessionIDs.insert(payload.sessionID).inserted
+        let claimed = trustState.withLockedValue {
+            $0.handledRequestSessionIDs.insert(payload.sessionID).inserted
         }
         guard claimed else {
             debug(
@@ -110,8 +110,8 @@ extension KeepTalkingClient {
         var settled = false
         defer {
             if !settled {
-                trustQueue.sync {
-                    _ = handledTrustRequestSessionIDs.remove(payload.sessionID)
+                trustState.withLockedValue {
+                    _ = $0.handledRequestSessionIDs.remove(payload.sessionID)
                 }
             }
         }
@@ -197,7 +197,7 @@ extension KeepTalkingClient {
             continuation: nil,
             timeoutTask: makeTimeoutTask(sessionID: payload.sessionID)
         )
-        trustQueue.sync { pendingTrustSessions[payload.sessionID] = session }
+        trustState.withLockedValue { $0.pendingSessions[payload.sessionID] = session }
 
         let acceptEnvelope = KeepTalkingTrustAcceptPayload(
             sessionID: payload.sessionID,
@@ -214,7 +214,7 @@ extension KeepTalkingClient {
     private func onTrustAccept(_ payload: KeepTalkingTrustAcceptPayload) async throws {
         guard payload.to == config.node else { return }
 
-        guard var session = trustQueue.sync(execute: { pendingTrustSessions[payload.sessionID] })
+        guard let session = trustState.withLockedValue({ $0.pendingSessions[payload.sessionID] })
         else {
             throw KeepTalkingTrustError.sessionNotFound(payload.sessionID)
         }
@@ -230,9 +230,18 @@ extension KeepTalkingClient {
         // (transcript binding, persistence) sees the same value.
         let context = try await requireContext(payload.contextID)
         let scope = Self.modelScope(from: payload.scope, context: context)
-        session.scope = scope
-        session.scopeWire = payload.scope
-        trustQueue.sync { pendingTrustSessions[payload.sessionID] = session }
+        let stillPending = trustState.withLockedValue { state -> Bool in
+            guard var current = state.pendingSessions[payload.sessionID] else {
+                return false
+            }
+            current.scope = scope
+            current.scopeWire = payload.scope
+            state.pendingSessions[payload.sessionID] = current
+            return true
+        }
+        guard stillPending else {
+            throw KeepTalkingTrustError.alreadySettled
+        }
 
         let transcript = TrustHandshakeCrypto.transcript(
             sessionID: session.sessionID,
@@ -307,7 +316,7 @@ extension KeepTalkingClient {
     private func onTrustComplete(_ payload: KeepTalkingTrustCompletePayload) async throws {
         guard payload.to == config.node else { return }
 
-        guard let session = trustQueue.sync(execute: { pendingTrustSessions[payload.sessionID] })
+        guard let session = trustState.withLockedValue({ $0.pendingSessions[payload.sessionID] })
         else {
             throw KeepTalkingTrustError.sessionNotFound(payload.sessionID)
         }
@@ -379,10 +388,8 @@ extension KeepTalkingClient {
     // MARK: Helpers
 
     func takePendingSession(sessionID: UUID) -> KeepTalkingPendingTrustSession? {
-        trustQueue.sync {
-            let session = pendingTrustSessions[sessionID]
-            pendingTrustSessions[sessionID] = nil
-            return session
+        trustState.withLockedValue {
+            $0.pendingSessions.removeValue(forKey: sessionID)
         }
     }
 

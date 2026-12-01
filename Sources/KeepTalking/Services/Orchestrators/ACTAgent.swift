@@ -1598,9 +1598,10 @@ enum ACTAgentResultExtractor {
             "\(prefix). \(toolDisplayName)": shortArguments(arguments)
         ]
 
-        if resultText.hasPrefix("command:") {
+        let scriptFields = ScriptResultBlockParser.parseFields(resultText)
+        if !scriptFields.isEmpty {
             // Surface the actual script run with its raw stdout/stderr.
-            for (key, value) in parseScriptResultBlock(resultText) {
+            for (key, value) in scriptFields {
                 out["\(prefix). \(key)"] = value
             }
         } else if !resultText.isEmpty {
@@ -1617,30 +1618,5 @@ enum ACTAgentResultExtractor {
         return trimmed.count > 200
             ? String(trimmed.prefix(200)) + "…"
             : trimmed
-    }
-
-    /// Parse the canonical `command:\n…\nexit_code: N\nstdout:\n…\nstderr:\n…`
-    /// block emitted by `SkillManager.executeRunScript`. Mirrors the parser
-    /// in `AIOrchestrator.parseScriptResultParameters` but kept local so
-    /// this extractor has no orchestrator dependency.
-    private static func parseScriptResultBlock(_ text: String) -> [(String, String)] {
-        let keys = ["command", "exit_code", "stdout", "stderr", "summary"]
-        var ranges: [(key: String, range: Range<String.Index>)] = []
-        for key in keys {
-            if let r = text.range(of: "\n\(key):") ?? text.range(of: "\(key):") {
-                ranges.append((key, r))
-            }
-        }
-        guard !ranges.isEmpty else { return [] }
-        ranges.sort { $0.range.lowerBound < $1.range.lowerBound }
-        var out: [(String, String)] = []
-        for (i, entry) in ranges.enumerated() {
-            let valueStart = entry.range.upperBound
-            let valueEnd = i + 1 < ranges.count ? ranges[i + 1].range.lowerBound : text.endIndex
-            let raw = text[valueStart..<valueEnd]
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            out.append((entry.key, raw.isEmpty ? "<empty>" : raw))
-        }
-        return out
     }
 }

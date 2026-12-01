@@ -22,11 +22,11 @@ final class KeepTalkingIrohBluetoothIdentityReader: NSObject, @unchecked Sendabl
     private let queue = DispatchQueue(label: "keeptalking.iroh.bluetooth-identity")
     private var manager: CBCentralManager?
     // Confined to `queue`.
-    private var readyWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var reads: [UUID: Read] = [:]
 
     private struct Read {
-        let token = UUID()
+        let token: UUID
         let peripheral: CBPeripheral
         let continuation: CheckedContinuation<Data?, Never>
     }
@@ -43,47 +43,78 @@ final class KeepTalkingIrohBluetoothIdentityReader: NSObject, @unchecked Sendabl
     /// The 32-byte endpoint id `deviceID` serves, or nil when the device is
     /// gone, serves none, or doesn't answer within `timeout`.
     func read(deviceID: String, timeout: Duration = .seconds(10)) async -> Data? {
-        guard let identifier = UUID(uuidString: deviceID), await waitUntilPoweredOn() else { return nil }
-        return await withCheckedContinuation { continuation in
+        guard !Task.isCancelled, let identifier = UUID(uuidString: deviceID),
+            await waitUntilPoweredOn()
+        else { return nil }
+        let readToken = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard !Task.isCancelled,
+                        self.reads[identifier] == nil,
+                        let manager = self.manager,
+                        let peripheral = manager.retrievePeripherals(withIdentifiers: [identifier]).first
+                    else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let read = Read(token: readToken, peripheral: peripheral, continuation: continuation)
+                    self.reads[identifier] = read
+                    peripheral.delegate = self
+                    manager.connect(peripheral)
+                    self.queue.asyncAfter(deadline: .now() + Self.seconds(timeout)) {
+                        if self.reads[identifier]?.token == readToken { self.finish(identifier, nil) }
+                    }
+                }
+            }
+        } onCancel: {
             queue.async {
-                guard self.reads[identifier] == nil,
-                    let manager = self.manager,
-                    let peripheral = manager.retrievePeripherals(withIdentifiers: [identifier]).first
-                else {
-                    continuation.resume(returning: nil)
-                    return
-                }
-                let read = Read(peripheral: peripheral, continuation: continuation)
-                self.reads[identifier] = read
-                peripheral.delegate = self
-                manager.connect(peripheral)
-                let token = read.token
-                self.queue.asyncAfter(deadline: .now() + Self.seconds(timeout)) {
-                    if self.reads[identifier]?.token == token { self.finish(identifier, nil) }
-                }
+                if self.reads[identifier]?.token == readToken { self.finish(identifier, nil) }
             }
         }
     }
 
     private func waitUntilPoweredOn() async -> Bool {
-        let ready = await withCheckedContinuation { continuation in
-            queue.async {
-                if self.manager?.state == .poweredOn {
-                    continuation.resume(returning: true)
-                } else {
-                    self.readyWaiters.append(continuation)
-                    self.queue.asyncAfter(deadline: .now() + 5) { self.resumeWaiters(false) }
+        if Task.isCancelled { return false }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    guard !Task.isCancelled, let manager = self.manager else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    switch manager.state {
+                        case .poweredOn:
+                            continuation.resume(returning: true)
+                        case .unknown, .resetting:
+                            self.readyWaiters[waiterID] = continuation
+                            self.queue.asyncAfter(deadline: .now() + 5) {
+                                self.resumeWaiter(waiterID, false)
+                            }
+                        default:
+                            continuation.resume(returning: false)
+                    }
                 }
             }
+        } onCancel: {
+            queue.async {
+                self.resumeWaiter(waiterID, false)
+            }
         }
-        return ready
+    }
+
+    /// On `queue`.
+    private func resumeWaiter(_ waiterID: UUID, _ ready: Bool) {
+        guard let continuation = readyWaiters.removeValue(forKey: waiterID) else { return }
+        continuation.resume(returning: ready)
     }
 
     /// On `queue`.
     private func resumeWaiters(_ ready: Bool) {
         let waiters = readyWaiters
-        readyWaiters = []
-        waiters.forEach { $0.resume(returning: ready) }
+        readyWaiters = [:]
+        waiters.values.forEach { $0.resume(returning: ready) }
     }
 
     /// On `queue`. Idempotent: the first outcome wins.
@@ -110,6 +141,10 @@ extension KeepTalkingIrohBluetoothIdentityReader: CBCentralManagerDelegate, CBPe
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard reads[peripheral.identifier] != nil else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
         peripheral.discoverServices([Self.serviceUUID])
     }
 
@@ -126,7 +161,9 @@ extension KeepTalkingIrohBluetoothIdentityReader: CBCentralManagerDelegate, CBPe
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: (any Error)?) {
-        guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID }) else {
+        guard error == nil,
+            let service = peripheral.services?.first(where: { $0.uuid == Self.serviceUUID })
+        else {
             finish(peripheral.identifier, nil)
             return
         }
@@ -138,7 +175,9 @@ extension KeepTalkingIrohBluetoothIdentityReader: CBCentralManagerDelegate, CBPe
         didDiscoverCharacteristicsFor service: CBService,
         error: (any Error)?
     ) {
-        guard let characteristic = service.characteristics?.first(where: { $0.uuid == Self.identityUUID }) else {
+        guard error == nil,
+            let characteristic = service.characteristics?.first(where: { $0.uuid == Self.identityUUID })
+        else {
             finish(peripheral.identifier, nil)
             return
         }

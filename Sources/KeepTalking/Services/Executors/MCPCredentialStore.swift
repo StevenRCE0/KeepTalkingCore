@@ -104,7 +104,7 @@ public actor KeepTalkingMCPCredentialStore {
     /// secret clears that field (and the whole entry if no headers remain).
     public func setClientSecret(_ secret: String?, actionID: UUID) async throws {
         var credentials =
-            (try? await load(actionID: actionID)) ?? KeepTalkingMCPCredentials()
+            try await load(actionID: actionID) ?? KeepTalkingMCPCredentials()
         let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines)
         credentials.clientSecret = (trimmed?.isEmpty == false) ? trimmed : nil
         try await store(credentials, actionID: actionID)

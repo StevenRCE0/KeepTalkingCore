@@ -261,8 +261,11 @@ extension KeepTalkingClient {
     /// round trip it didn't have to.
     func prefetchOneTimeBlobs(_ refs: [KeepTalkingOneTimeBlobRef], from holder: UUID) {
         guard !refs.isEmpty, holder != config.node else { return }
-        Task {
-            for ref in refs { await self.pullOneTimeBlob(ref.transferID, from: holder) }
+        trackBackgroundTask { [weak client = self] in
+            for ref in refs {
+                guard !Task.isCancelled, let client else { return }
+                await client.pullOneTimeBlob(ref.transferID, from: holder)
+            }
         }
     }
 

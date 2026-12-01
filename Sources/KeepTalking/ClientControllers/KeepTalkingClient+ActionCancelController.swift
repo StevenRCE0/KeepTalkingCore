@@ -45,22 +45,20 @@ extension KeepTalkingClient {
             return Self.actionCallCancelledResult(request)
         }
         let canceller = request.callerNodeID
-        var outcome = "before-arrival"
-        actionCallQueue.sync {
-            if completedIncomingActionCallResults[targetID] != nil {
-                outcome = "already-completed"
-                return  // already finished — idempotent no-op
+        let outcome = actionCallState.withLockedValue { state -> String in
+            if state.completedIncoming[targetID] != nil {
+                return "already-completed"  // already finished — idempotent no-op
             }
-            if let task = inFlightIncomingActionCalls[targetID] {
-                if incomingActionCallCallers[targetID] == canceller {
+            if let task = state.inFlightIncoming[targetID] {
+                if state.incomingCallers[targetID] == canceller {
                     task.cancel()
-                    outcome = "cancelled-in-flight"
+                    return "cancelled-in-flight"
                 } else {
-                    outcome = "caller-mismatch-ignored"
+                    return "caller-mismatch-ignored"
                 }
             } else {
-                recordCancelledBeforeArrivalLocked(targetID, canceller: canceller)
-                outcome = "recorded-before-arrival"
+                state.cancelledBeforeArrival.set(canceller, forKey: targetID)
+                return "recorded-before-arrival"
             }
         }
         onLog?(
@@ -75,32 +73,6 @@ extension KeepTalkingClient {
             content: [.text(text: "cancel accepted", annotations: nil, _meta: nil)],
             isError: false
         )
-    }
-
-    /// Consume a pre-arrival cancel for `request` iff it was issued by the SAME
-    /// caller (authorization). Returns true when the request should short-circuit.
-    func consumeCancelledBeforeArrival(
-        for request: KeepTalkingActionCallRequest
-    ) -> Bool {
-        actionCallQueue.sync {
-            guard cancelledBeforeArrival[request.id] == request.callerNodeID else {
-                return false
-            }
-            cancelledBeforeArrival.removeValue(forKey: request.id)
-            cancelledBeforeArrivalOrder.removeAll { $0 == request.id }
-            return true
-        }
-    }
-
-    /// MUST be called while holding `actionCallQueue`.
-    private func recordCancelledBeforeArrivalLocked(_ targetID: UUID, canceller: UUID) {
-        cancelledBeforeArrival[targetID] = canceller
-        cancelledBeforeArrivalOrder.removeAll { $0 == targetID }
-        cancelledBeforeArrivalOrder.append(targetID)
-        while cancelledBeforeArrivalOrder.count > Self.cancelledBeforeArrivalCacheLimit {
-            let evicted = cancelledBeforeArrivalOrder.removeFirst()
-            cancelledBeforeArrival.removeValue(forKey: evicted)
-        }
     }
 
     /// Tell a provider to stop an in-flight run (fire-and-forget). Sent over the

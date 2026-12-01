@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 /// Lifecycle state of a voice call.
 public enum KeepTalkingVoiceCallState: String, Codable, Sendable, CaseIterable {
@@ -39,18 +40,17 @@ public struct KeepTalkingVoiceCallRecord: Sendable {
 /// Mirrors `KeepTalkingVoiceCallPresenceRegistry`'s lock-guarded style. Holds no
 /// database — this is the ephemeral call bookkeeping that replaces the former
 /// `kt_voice_calls` Fluent table.
-final class KeepTalkingVoiceCallRegistry: @unchecked Sendable {
-    private let lock = NSLock()
-    private var calls: [UUID: KeepTalkingVoiceCallRecord] = [:]
+final class KeepTalkingVoiceCallRegistry: Sendable {
+    private let calls = NIOLockedValueBox<[UUID: KeepTalkingVoiceCallRecord]>([:])
 
     /// The record for `id`, if any.
     func record(_ id: UUID) -> KeepTalkingVoiceCallRecord? {
-        lock.withLock { calls[id] }
+        calls.withLockedValue { $0[id] }
     }
 
     /// All still-`active` calls (snapshot copy).
     func activeCalls() -> [KeepTalkingVoiceCallRecord] {
-        lock.withLock { calls.values.filter { $0.state == .active } }
+        calls.withLockedValue { $0.values.filter { $0.state == .active } }
     }
 
     /// Find-or-create the record for `id`, recording `participant` if given.
@@ -63,7 +63,7 @@ final class KeepTalkingVoiceCallRegistry: @unchecked Sendable {
         participant: UUID?,
         startedAt: Date
     ) -> (record: KeepTalkingVoiceCallRecord, created: Bool, addedParticipant: Bool) {
-        lock.withLock {
+        calls.withLockedValue { calls in
             if var existing = calls[id] {
                 var added = false
                 if let participant, !existing.participants.contains(participant) {
@@ -91,7 +91,7 @@ final class KeepTalkingVoiceCallRegistry: @unchecked Sendable {
     /// or already sealed — so a racing sealer treats nil as "someone else sealed,
     /// bail". This compare-and-set is what makes `sealVoiceCall` idempotent.
     func claimSeal(id: UUID, endedAt: Date, sealedEntryID: UUID?) -> KeepTalkingVoiceCallRecord? {
-        lock.withLock {
+        calls.withLockedValue { calls in
             guard var rec = calls[id], rec.state != .sealed else { return nil }
             rec.state = .sealed
             rec.endedAt = endedAt

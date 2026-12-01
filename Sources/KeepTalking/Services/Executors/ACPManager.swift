@@ -2,6 +2,7 @@
 import Foundation
 import Logging
 import MCP
+import NIOConcurrencyHelpers
 
 public enum ACPManagerError: LocalizedError {
     case invalidAction
@@ -60,7 +61,8 @@ public enum ACPManagerError: LocalizedError {
                 return "The ACP agent closed the connection."
             case .agentExited(let status, let detail):
                 let statusText = status.map { "exit status \($0)" } ?? "unexpectedly"
-                let tail = (detail?.isEmpty == false) ? "\n--- agent stderr ---\n\(detail!)" : ""
+                let tail =
+                    detail.flatMap { $0.isEmpty ? nil : "\n--- agent stderr ---\n\($0)" } ?? ""
                 return
                     "The ACP agent exited \(statusText) before completing the turn (check the command and its stderr).\(tail)"
             case .protocolVersionUnsupported(let agent, let client):
@@ -92,24 +94,21 @@ public enum ACPManagerError: LocalizedError {
 /// Thread-safe ring of the agent's most recent stderr lines, surfaced in
 /// `agentExited` diagnostics so a "transport closed" failure (wrong command,
 /// crash, immediate exit) is actionable rather than opaque.
-final class ACPStderrBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lines: [String] = []
+final class ACPStderrBuffer: Sendable {
+    private let lines = NIOLockedValueBox<[String]>([])
     private let maxLines = 20
 
     func append(_ text: String) {
         let new = text.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
         guard !new.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        lines.append(contentsOf: new)
-        if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
+        lines.withLockedValue { lines in
+            lines.append(contentsOf: new)
+            if lines.count > maxLines { lines.removeFirst(lines.count - maxLines) }
+        }
     }
 
     func tail() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return lines.joined(separator: "\n")
+        lines.withLockedValue { $0.joined(separator: "\n") }
     }
 }
 
@@ -961,17 +960,19 @@ private actor ACPSession {
         else { return }
 
         let method = message["method"] as? String
-        let hasID = message["id"] != nil
+        let rawID = message["id"]
 
-        if let method, hasID {
-            await handleAgentRequest(method: method, id: message["id"]!, message: message)
+        if let method, let rawID {
+            await handleAgentRequest(method: method, id: rawID, message: message)
             return
         }
         if let method {
             await handleNotification(method: method, message: message)
             return
         }
-        if hasID, let intID = (message["id"] as? NSNumber)?.intValue ?? (message["id"] as? Int) {
+        if let rawID,
+            let intID = (rawID as? NSNumber)?.intValue ?? (rawID as? Int)
+        {
             handleResponse(id: intID, message: message, raw: data)
         }
     }
@@ -1299,14 +1300,8 @@ private actor ACPSession {
     /// are absolute, so they are matched directly against the roots.
     private func containedPath(_ rawPath: String) -> String? {
         let candidate = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath)
-        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL.path
-        for root in roots {
-            let rootWithSep = root.hasSuffix("/") ? root : root + "/"
-            if resolved == root || resolved.hasPrefix(rootWithSep) {
-                return resolved
-            }
-        }
-        return nil
+        let rootURLs = roots.map { URL(fileURLWithPath: $0) }
+        return PathContainment.resolvedURL(candidate, containedIn: rootURLs)?.path
     }
 
     // MARK: Outgoing responses

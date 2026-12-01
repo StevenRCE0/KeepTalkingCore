@@ -2,6 +2,7 @@ import AIProxy
 import FluentKit
 import Foundation
 import MCP
+import NIOConcurrencyHelpers
 
 struct KeepTalkingAICatalogCacheKey: Hashable, Sendable {
     let nodeID: UUID
@@ -47,13 +48,25 @@ struct KeepTalkingActionCreationCatalogEntry: Sendable {
 /// Mutable class so lazy-registered MCP/skill tools can be appended in-place.
 /// The shared cache holds a reference; mutations are visible across runAI calls
 /// on the same cached instance without requiring a cache invalidation.
-final class KeepTalkingActionRuntimeCatalog: @unchecked Sendable {
-    var catalog: KeepTalkingActionToolCatalog
-    var routesByFunctionName: [String: KeepTalkingAgentToolRoute]
+final class KeepTalkingActionRuntimeCatalog: Sendable {
+    private struct State: Sendable {
+        var catalog: KeepTalkingActionToolCatalog
+        var routesByFunctionName: [String: KeepTalkingAgentToolRoute]
+    }
+
+    private let state: NIOLockedValueBox<State>
     let actionStubs: [KeepTalkingActionStub]
     let remoteSemanticRetrievalActions: [KeepTalkingSemanticRetrievalCatalogEntry]
     let remoteActionCreationActions: [KeepTalkingActionCreationCatalogEntry]
     let lazyRegistry: KeepTalkingLazyToolRegistry
+
+    var catalog: KeepTalkingActionToolCatalog {
+        state.withLockedValue { $0.catalog }
+    }
+
+    var routesByFunctionName: [String: KeepTalkingAgentToolRoute] {
+        state.withLockedValue { $0.routesByFunctionName }
+    }
 
     init(
         catalog: KeepTalkingActionToolCatalog,
@@ -63,8 +76,9 @@ final class KeepTalkingActionRuntimeCatalog: @unchecked Sendable {
         remoteActionCreationActions: [KeepTalkingActionCreationCatalogEntry],
         lazyRegistry: KeepTalkingLazyToolRegistry
     ) {
-        self.catalog = catalog
-        self.routesByFunctionName = routesByFunctionName
+        self.state = NIOLockedValueBox(
+            State(catalog: catalog, routesByFunctionName: routesByFunctionName)
+        )
         self.actionStubs = actionStubs
         self.remoteSemanticRetrievalActions = remoteSemanticRetrievalActions
         self.remoteActionCreationActions = remoteActionCreationActions
@@ -83,25 +97,27 @@ final class KeepTalkingActionRuntimeCatalog: @unchecked Sendable {
         definitions: [KeepTalkingActionToolDefinition],
         routes: [String: KeepTalkingAgentToolRoute]
     ) {
-        var byName: [String: KeepTalkingActionToolDefinition] = [:]
-        var order: [String] = []
-        for existing in catalog.definitions {
-            if byName[existing.functionName] == nil {
-                order.append(existing.functionName)
+        state.withLockedValue { state in
+            var byName: [String: KeepTalkingActionToolDefinition] = [:]
+            var order: [String] = []
+            for existing in state.catalog.definitions {
+                if byName[existing.functionName] == nil {
+                    order.append(existing.functionName)
+                }
+                byName[existing.functionName] = existing
             }
-            byName[existing.functionName] = existing
-        }
-        for incoming in definitions {
-            if byName[incoming.functionName] == nil {
-                order.append(incoming.functionName)
+            for incoming in definitions {
+                if byName[incoming.functionName] == nil {
+                    order.append(incoming.functionName)
+                }
+                byName[incoming.functionName] = incoming
             }
-            byName[incoming.functionName] = incoming
-        }
-        catalog = KeepTalkingActionToolCatalog(
-            definitions: order.compactMap { byName[$0] }
-        )
-        for (name, route) in routes {
-            routesByFunctionName[name] = route
+            state.catalog = KeepTalkingActionToolCatalog(
+                definitions: order.compactMap { byName[$0] }
+            )
+            for (name, route) in routes {
+                state.routesByFunctionName[name] = route
+            }
         }
     }
 }

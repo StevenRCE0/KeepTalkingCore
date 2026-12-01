@@ -84,7 +84,7 @@ extension KeepTalkingClient {
                 guard maintenanceIsActive(generation) else { return }
                 await drainOutbox()
                 guard maintenanceIsActive(generation) else { return }
-                recoverAttachmentsInBackground(with: node)
+                recoverAttachmentsInBackground(with: node, generation: generation)
                 guard maintenanceIsActive(generation) else { return }
                 await broadcastWorkspaceStages()
 
@@ -112,7 +112,7 @@ extension KeepTalkingClient {
                 generation: generation
             )
             guard maintenanceIsActive(generation) else { return }
-            recoverAttachmentsInBackground(with: peer)
+            recoverAttachmentsInBackground(with: peer, generation: generation)
         }
         guard maintenanceIsActive(generation) else { return }
         await sweepStaleVoiceCalls()
@@ -159,11 +159,15 @@ extension KeepTalkingClient {
     }
 
     /// Fire-and-forget the attachment recovery so it never blocks the rest of a
-    /// maintenance pass (the outbox drain, the next peer's sync) — matching the
-    /// detached behavior it had when it lived inside `syncCurrentContext`.
-    private func recoverAttachmentsInBackground(with node: UUID) {
-        Task.detached(priority: .background) { [weak self] in
-            await self?.recoverAttachments(with: node)
+    /// maintenance pass (the outbox drain, the next peer's sync), while still
+    /// tracking it against disconnect and lifecycle generation.
+    private func recoverAttachmentsInBackground(with node: UUID, generation: UInt64) {
+        trackBackgroundTask(priority: .background) { [weak client = self] in
+            guard !Task.isCancelled,
+                let client,
+                client.isConnectionLifecycleActive(generation)
+            else { return }
+            await client.recoverAttachments(with: node, generation: generation)
         }
     }
 
@@ -171,11 +175,15 @@ extension KeepTalkingClient {
     /// avatars of shared aliases whose blobs haven't arrived. Extracted from
     /// `syncCurrentContext` so it's a first-class maintenance task that also
     /// runs on the heartbeat, not just on connect.
-    private func recoverAttachments(with node: UUID) async {
+    private func recoverAttachments(with node: UUID, generation: UInt64) async {
+        guard !Task.isCancelled, isConnectionLifecycleActive(generation) else { return }
         if let avatars = try? await missingSuggestionAvatarBlobIDs() {
+            guard !Task.isCancelled, isConnectionLifecycleActive(generation) else { return }
             await requestBlobsIfMissing(avatars, in: config.contextID)
         }
-        guard config.recentAttachmentSyncLookback > 0 else { return }
+        guard !Task.isCancelled, isConnectionLifecycleActive(generation),
+            config.recentAttachmentSyncLookback > 0
+        else { return }
         let since = Date(timeIntervalSinceNow: -config.recentAttachmentSyncLookback)
         do {
             try await requestRecentMissingAttachmentRecords(
@@ -183,10 +191,13 @@ extension KeepTalkingClient {
                 since: since,
                 from: node
             )
+            guard !Task.isCancelled, isConnectionLifecycleActive(generation) else { return }
             try await requestRecentMissingAttachmentBlobs(
                 in: config.contextID,
                 since: since
             )
+        } catch is CancellationError {
+            return
         } catch {
             debug(
                 "attachment recovery failed peer=\(node.uuidString.lowercased()) error=\(error.localizedDescription)"

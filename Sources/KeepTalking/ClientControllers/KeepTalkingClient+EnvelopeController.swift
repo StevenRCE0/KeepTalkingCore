@@ -1,9 +1,7 @@
 import Foundation
 
 extension KeepTalkingClient {
-    func handleIncomingEnvelope(_ envelope: any KeepTalkingEnvelope)
-        async throws
-    {
+    func buildEnvelopeHandlers() -> KeepTalkingEnvelopeAsyncHandlers {
         var handlers = KeepTalkingEnvelopeAsyncHandlers()
         handlers.registerMessagingHandlers(for: self)
         handlers.registerNodeHandlers(for: self)
@@ -13,7 +11,13 @@ extension KeepTalkingClient {
         handlers.registerVoiceCallHandlers(for: self)
         handlers.registerBlobTransferHandlers(for: self)
         handlers.registerWorkspaceHandlers(for: self)
-        let applied = try await handlers.handle(envelope)
+        return handlers
+    }
+
+    func handleIncomingEnvelope(_ envelope: any KeepTalkingEnvelope)
+        async throws
+    {
+        let applied = try await envelopeHandlers.handle(envelope)
         // The voice session always sees the envelope: its own handlers do their
         // own duplicate classification, and suppressing here would hide call
         // presence re-announcements it relies on.

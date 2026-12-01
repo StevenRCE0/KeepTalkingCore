@@ -93,7 +93,13 @@ public actor KeepTalkingThreadWorkspaceManager {
     }
 
     public func discardRunDirectory(_ dir: URL) {
-        try? FileManager.default.removeItem(at: dir)
+        let canonicalRuns = PathContainment.canonicalURL(runsDirectory)
+        guard let canonicalDir = PathContainment.resolvedURL(dir, containedIn: [canonicalRuns]),
+            canonicalDir.path != canonicalRuns.path
+        else {
+            return
+        }
+        try? FileManager.default.removeItem(at: canonicalDir)
     }
 
     /// Mark a run active so `seal` defers until it drains. Pair with `endRun`
@@ -184,8 +190,41 @@ public actor KeepTalkingThreadWorkspaceManager {
     /// quota. A runaway script can still exceed it within one run — this only
     /// gates STARTING a run, it does not bound a single run's writes.
     public func isUnderQuota(threadID: UUID) -> Bool {
-        // TODO(Phase 1): sum file sizes under directory(for: threadID); compare to
-        // perThreadByteQuota. Stubbed permissive until wired.
+        let dir = directory(for: threadID)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.path) else { return true }
+        guard perThreadByteQuota > 0 else { return false }
+
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey,
+            .isSymbolicLinkKey,
+            .totalFileAllocatedSizeKey,
+            .fileSizeKey,
+        ]
+        guard
+            let enumerator = fm.enumerator(
+                at: dir,
+                includingPropertiesForKeys: keys,
+                options: [.skipsPackageDescendants]
+            )
+        else {
+            return true
+        }
+
+        var totalBytes = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: Set(keys)),
+                values.isSymbolicLink != true,
+                values.isRegularFile == true
+            else {
+                continue
+            }
+            let size = values.fileSize ?? values.totalFileAllocatedSize ?? 0
+            totalBytes += max(0, size)
+            if totalBytes > perThreadByteQuota {
+                return false
+            }
+        }
         return true
     }
 

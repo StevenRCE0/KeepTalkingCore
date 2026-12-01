@@ -320,8 +320,9 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         // Queue the SFU frames in the critical section that registers the
         // topic: the SFU loop re-subscribes every registered topic in the one
         // that publishes its session, so a topic is never missed or doubled.
-        let (doorbell, links, joined) = state.withLockedValue {
-            state -> (AsyncStream<Void>.Continuation?, [Data], Bool) in
+        let (doorbell, links, joined, supersededSink) = try state.withLockedValue {
+            state -> (AsyncStream<Void>.Continuation?, [Data], Bool, KeepTalkingIrohAttachment?) in
+            guard !state.isShutDown else { throw HostError.stopped }
             state.membership.attach(topic, nodeID: nodeID, secret: secret)
             // Taking over a topic already subscribed: the SFU ignores the
             // repeated SUBSCRIBE, so no snapshot will say we joined.
@@ -332,8 +333,9 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             state.attachments[topic.topic] = attachment
             state.bluetooth.strangers = []
             state.bluetooth.discovery.lookSoon()
+            let superseded = (previous?.sink !== sink) ? previous?.sink : nil
             guard let doorbell = state.sfu.doorbells[Self.sfuSessionQueue] else {
-                return (nil, state.connectedLinks, false)
+                return (nil, state.connectedLinks, false, superseded)
             }
             state.outbound.enqueue(
                 KeepTalkingIrohSFUFrame.encode(.subscribe(topic: topic.topic)),
@@ -343,8 +345,9 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
                 KeepTalkingIrohSFUFrame.encode(.announce(topic: topic.topic, blob: blob)),
                 for: Self.sfuSessionQueue
             )
-            return (doorbell, state.connectedLinks, joined)
+            return (doorbell, state.connectedLinks, joined, superseded)
         }
+        supersededSink?.markSuperseded()
         doorbell?.yield()
         sendHello(to: links)
         // Not inline: the transport attaches under its own lock, which
@@ -360,12 +363,15 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             guard let attachment = state.attachments[topic], attachment.sink === sink else { return nil }
             state.attachments[topic] = nil
             let ids = state.membership.detach(topic)
-            state.outbound.enqueue(
-                KeepTalkingIrohSFUFrame.encode(.unsubscribe(topic: topic)),
-                for: Self.sfuSessionQueue
-            )
+            let doorbell = state.sfu.doorbells[Self.sfuSessionQueue]
+            if doorbell != nil {
+                state.outbound.enqueue(
+                    KeepTalkingIrohSFUFrame.encode(.unsubscribe(topic: topic)),
+                    for: Self.sfuSessionQueue
+                )
+            }
             return (
-                state.sfu.doorbells[Self.sfuSessionQueue], state.dropUnneededLinks(among: ids), state.connectedLinks
+                doorbell, state.dropUnneededLinks(among: ids), state.connectedLinks
             )
         }
         guard let detached else { return }
@@ -395,7 +401,15 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             guard !state.isShutDown else { throw HostError.stopped }
             guard state.attachments[topic] != nil else { throw HostError.notAttached }
             let members = state.membership.members(of: topic)
-            let recipient = target.flatMap { target in members.first { $0.nodeID == target }?.main }
+            let recipient: Data?
+            if let target {
+                guard let found = members.first(where: { $0.nodeID == target })?.main else {
+                    throw HostError.notMember(target)
+                }
+                recipient = found
+            } else {
+                recipient = nil
+            }
             switch state.route(for: topic) {
                 case .sfu?:
                     var body = Data([kind.rawValue])
@@ -595,16 +609,31 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     }
 
     static func bytes(fromHex hex: String) -> Data? {
-        guard hex.utf8.count.isMultiple(of: 2) else { return nil }
-        var bytes = Data(capacity: hex.utf8.count / 2)
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
+        let utf8 = hex.utf8
+        guard utf8.count.isMultiple(of: 2) else { return nil }
+        var bytes = Data(capacity: utf8.count / 2)
+        var iterator = utf8.makeIterator()
+        while let highByte = iterator.next() {
+            guard let lowByte = iterator.next(),
+                let high = hexNibble(highByte),
+                let low = hexNibble(lowByte)
+            else { return nil }
+            bytes.append((high << 4) | low)
         }
         return bytes
+    }
+
+    private static func hexNibble(_ byte: UInt8) -> UInt8? {
+        switch byte {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"):
+                return byte - UInt8(ascii: "0")
+            case UInt8(ascii: "a")...UInt8(ascii: "f"):
+                return byte - UInt8(ascii: "a") + 10
+            case UInt8(ascii: "A")...UInt8(ascii: "F"):
+                return byte - UInt8(ascii: "A") + 10
+            default:
+                return nil
+        }
     }
 
     static func milliseconds(_ duration: Duration) -> Double {
@@ -665,6 +694,8 @@ extension KeepTalkingIrohTransportHost {
         /// The radio's endpoint while this host holds it.
         var endpoint: Endpoint?
         var starting = false
+        var wanted = false
+        var generation: UInt64 = 0
         var failure: String?
         var starts = 0
         var gate = KeepTalkingIrohNetworkGate(

@@ -3,6 +3,7 @@
 #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
 import Foundation
 import Logging
+import NIOConcurrencyHelpers
 
 #if canImport(Glibc)
 import Glibc
@@ -52,15 +53,19 @@ public enum KeepTalkingLoginShellEnvironment {
     /// empty dictionary when they could not be resolved. Blocks the first caller
     /// for the duration of one shell start-up; later calls return the cache.
     public static func resolve() -> [String: String] {
-        cache.value(orResolve: resolveNow)
+        cache.value(orResolve: { resolveNow() })
+    }
+
+    /// Suspends without blocking Swift's cooperative pool until the login
+    /// shell environment has been resolved (or returns immediately from cache).
+    public static func resolveAsync() async -> [String: String] {
+        await cache.valueAsync(orResolve: { resolveNow() })
     }
 
     /// Starts resolution on a background queue so the first spawn doesn't pay
     /// for it. Call once at app launch (the app delegate does).
     public static func prewarm() {
-        DispatchQueue.global(qos: .utility).async {
-            _ = resolve()
-        }
+        cache.prewarm(orResolve: { resolveNow() })
     }
 
     /// Drops the cached result so the next ``resolve()`` runs the shell again —
@@ -117,8 +122,8 @@ public enum KeepTalkingLoginShellEnvironment {
         {
             candidates.append(shell)
         }
-        if let entry = getpwuid(getuid()), let shell = entry.pointee.pw_shell {
-            candidates.append(String(cString: shell))
+        if let shell = passwdShell(uid: getuid()) {
+            candidates.append(shell)
         }
         #if os(macOS)
         candidates.append("/bin/zsh")
@@ -131,6 +136,28 @@ public enum KeepTalkingLoginShellEnvironment {
             guard name != "nologin", name != "false" else { return false }
             return fileManager.isExecutableFile(atPath: candidate)
         }
+    }
+
+    static func passwdShell(uid: uid_t) -> String? {
+        let sysconfSize = sysconf(_SC_GETPW_R_SIZE_MAX)
+        var bufferSize = sysconfSize > 0 ? Int(sysconfSize) : 1024
+        let maxBufferSize = 64 * 1024
+
+        while bufferSize <= maxBufferSize {
+            var pwd = passwd()
+            var result: UnsafeMutablePointer<passwd>?
+            var buffer = [CChar](repeating: 0, count: bufferSize)
+            let status = buffer.withUnsafeMutableBufferPointer { buf in
+                getpwuid_r(uid, &pwd, buf.baseAddress, buf.count, &result)
+            }
+            if status == 0 {
+                guard let entry = result, let shell = entry.pointee.pw_shell else { return nil }
+                return String(cString: shell)
+            }
+            guard status == ERANGE else { return nil }
+            bufferSize *= 2
+        }
+        return nil
     }
 
     enum ResolutionError: Error, LocalizedError {
@@ -164,9 +191,14 @@ public enum KeepTalkingLoginShellEnvironment {
         let fileManager = FileManager.default
         let outputURL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("kt-login-env-\(UUID().uuidString.lowercased())")
-        fileManager.createFile(atPath: outputURL.path, contents: nil)
+        let fd = outputURL.path.withCString { path in
+            open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(0o600))
+        }
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         defer { try? fileManager.removeItem(at: outputURL) }
-        let outputHandle = try FileHandle(forWritingTo: outputURL)
+        let outputHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 
         var shellEnvironment = environment
         shellEnvironment[resolvingMarkerVariable] = "1"
@@ -183,7 +215,12 @@ public enum KeepTalkingLoginShellEnvironment {
 
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            try? outputHandle.close()
+            throw error
+        }
         // The child holds its own descriptor; release ours.
         try? outputHandle.close()
 
@@ -231,23 +268,146 @@ public enum KeepTalkingLoginShellEnvironment {
         return variables
     }
 
-    /// Serialises resolution: concurrent first callers block on the queue and
-    /// then all read the one result.
-    private final class Cache: @unchecked Sendable {
-        private let queue = DispatchQueue(label: "keepTalking.process.loginShellEnvironment")
-        private var stored: [String: String]?
+    /// Serialises resolution across both synchronous and async callers so
+    /// concurrent first callers spawn a single login shell without stalling
+    /// Swift's cooperative pool inside `DispatchQueue.sync`.
+    private final class Cache: Sendable {
+        private struct State: Sendable {
+            var stored: [String: String]?
+            var isResolving = false
+            var generation: UInt64 = 0
+            var asyncWaiters: [CheckedContinuation<[String: String], Never>] = []
+            var syncWaiters: [DispatchSemaphore] = []
+        }
 
-        func value(orResolve resolve: () -> [String: String]) -> [String: String] {
-            queue.sync {
-                if let stored { return stored }
-                let resolved = resolve()
-                stored = resolved
-                return resolved
+        private let state = NIOLockedValueBox(State())
+        private let workerQueue = DispatchQueue(
+            label: "keepTalking.process.loginShellEnvironment.worker",
+            qos: .utility,
+            attributes: .concurrent
+        )
+
+        func value(orResolve resolve: @escaping @Sendable () -> [String: String]) -> [String: String] {
+            let semaphore = DispatchSemaphore(value: 0)
+            enum Decision {
+                case cached([String: String])
+                case wait(DispatchSemaphore)
+            }
+            var resolveGeneration: UInt64?
+
+            let decision = state.withLockedValue { state -> Decision in
+                if let stored = state.stored {
+                    return .cached(stored)
+                }
+                state.syncWaiters.append(semaphore)
+                if !state.isResolving {
+                    state.isResolving = true
+                    resolveGeneration = state.generation
+                }
+                return .wait(semaphore)
+            }
+
+            if let resolveGeneration {
+                scheduleResolve(generation: resolveGeneration, resolve: resolve)
+            }
+
+            switch decision {
+                case .cached(let cached):
+                    return cached
+                case .wait(let sem):
+                    sem.wait()
+                    return state.withLockedValue { $0.stored } ?? [:]
+            }
+        }
+
+        func valueAsync(orResolve resolve: @escaping @Sendable () -> [String: String]) async -> [String: String] {
+            if let cached = state.withLockedValue({ $0.stored }) {
+                return cached
+            }
+            return await withCheckedContinuation { continuation in
+                var resolveGeneration: UInt64?
+                let immediate = state.withLockedValue { state -> [String: String]? in
+                    if let stored = state.stored {
+                        return stored
+                    }
+                    state.asyncWaiters.append(continuation)
+                    if !state.isResolving {
+                        state.isResolving = true
+                        resolveGeneration = state.generation
+                    }
+                    return nil
+                }
+                if let resolveGeneration {
+                    scheduleResolve(generation: resolveGeneration, resolve: resolve)
+                }
+                if let immediate {
+                    continuation.resume(returning: immediate)
+                }
+            }
+        }
+
+        func prewarm(orResolve resolve: @escaping @Sendable () -> [String: String]) {
+            let resolveGeneration = state.withLockedValue { state -> UInt64? in
+                guard state.stored == nil, !state.isResolving else { return nil }
+                state.isResolving = true
+                return state.generation
+            }
+            if let resolveGeneration {
+                scheduleResolve(generation: resolveGeneration, resolve: resolve)
             }
         }
 
         func reset() {
-            queue.sync { stored = nil }
+            let waiters = state.withLockedValue {
+                state -> ([CheckedContinuation<[String: String], Never>], [DispatchSemaphore]) in
+                state.stored = nil
+                state.isResolving = false
+                state.generation &+= 1
+                let asyncList = state.asyncWaiters
+                let syncList = state.syncWaiters
+                state.asyncWaiters.removeAll()
+                state.syncWaiters.removeAll()
+                return (asyncList, syncList)
+            }
+            for continuation in waiters.0 {
+                continuation.resume(returning: [:])
+            }
+            for sem in waiters.1 {
+                sem.signal()
+            }
+        }
+
+        private func scheduleResolve(
+            generation: UInt64,
+            resolve: @escaping @Sendable () -> [String: String]
+        ) {
+            workerQueue.async { [self] in
+                let resolved = resolve()
+                let delivery = state.withLockedValue {
+                    state
+                        -> (
+                            [String: String],
+                            [CheckedContinuation<[String: String], Never>],
+                            [DispatchSemaphore]
+                        )? in
+                    // Ignore results from a generation already superseded by `invalidate()`.
+                    guard state.generation == generation else { return nil }
+                    state.stored = resolved
+                    state.isResolving = false
+                    let asyncList = state.asyncWaiters
+                    let syncList = state.syncWaiters
+                    state.asyncWaiters.removeAll()
+                    state.syncWaiters.removeAll()
+                    return (resolved, asyncList, syncList)
+                }
+                guard let (resultToDeliver, asyncList, syncList) = delivery else { return }
+                for continuation in asyncList {
+                    continuation.resume(returning: resultToDeliver)
+                }
+                for sem in syncList {
+                    sem.signal()
+                }
+            }
         }
     }
 }

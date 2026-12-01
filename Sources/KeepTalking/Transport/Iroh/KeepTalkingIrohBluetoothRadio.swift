@@ -37,6 +37,7 @@ final class KeepTalkingIrohBluetoothRadio: @unchecked Sendable {
 
     private struct State {
         var bind: Task<Endpoint, Error>?
+        var bindToken: UUID?
         weak var holder: KeepTalkingIrohTransportHost?
         /// The last pause/resume and its error; each one waits for the one
         /// before.
@@ -55,31 +56,43 @@ final class KeepTalkingIrohBluetoothRadio: @unchecked Sendable {
     /// Lends the endpoint to `host`, binding it on first use and resuming the
     /// radio. Fails while another live host holds it.
     func claim(for host: KeepTalkingIrohTransportHost) async throws -> Endpoint {
-        let bind = try state.withLockedValue { state -> Task<Endpoint, Error> in
+        let (bind, bindToken) = try state.withLockedValue { state -> (Task<Endpoint, Error>, UUID) in
             if let holder = state.holder, holder !== host { throw RadioError.inUse }
             state.holder = host
-            if let bind = state.bind { return bind }
+            if let bind = state.bind, let token = state.bindToken { return (bind, token) }
+            let token = UUID()
             let bind = Task { try await self.bindEndpoint() }
             state.bind = bind
-            return bind
+            state.bindToken = token
+            return (bind, token)
         }
         let endpoint: Endpoint
         do {
             endpoint = try await bind.value
         } catch {
             state.withLockedValue { state in
-                state.bind = nil
+                if state.bindToken == bindToken {
+                    state.bind = nil
+                    state.bindToken = nil
+                }
                 if state.holder === host { state.holder = nil }
             }
             throw error
         }
+        guard state.withLockedValue({ $0.holder === host }) else {
+            throw CancellationError()
+        }
         // A radio that didn't come back (adapter not on yet) fails the claim,
         // so the host says so and claims again; the bound endpoint stays.
-        if let failure = await switchRadio(endpoint, active: true).value {
+        if let failure = await switchRadio(endpoint, active: true, expectedHolder: host).value {
             state.withLockedValue { state in
                 if state.holder === host { state.holder = nil }
             }
             throw failure
+        }
+        guard state.withLockedValue({ $0.holder === host }) else {
+            _ = switchRadio(endpoint, active: false)
+            throw CancellationError()
         }
         return endpoint
     }
@@ -110,14 +123,25 @@ final class KeepTalkingIrohBluetoothRadio: @unchecked Sendable {
     }
 
     /// Queues a pause or resume behind the previous one, so a release then
-    /// claim can't end with the radio paused while held.
-    private func switchRadio(_ endpoint: Endpoint, active: Bool) -> Task<(any Error)?, Never> {
+    /// claim can't end with the radio paused while held or active without a holder.
+    private func switchRadio(
+        _ endpoint: Endpoint,
+        active: Bool,
+        expectedHolder: KeepTalkingIrohTransportHost? = nil
+    ) -> Task<(any Error)?, Never> {
         state.withLockedValue { state in
             let previous = state.radioSwitch
             let task = Task { () -> (any Error)? in
                 _ = await previous?.value
-                // A claim may have come in since a release queued its pause.
-                if !active, self.state.withLockedValue({ $0.holder != nil }) { return nil }
+                let shouldRun = self.state.withLockedValue { state -> Bool in
+                    if active {
+                        guard let expectedHolder else { return state.holder != nil }
+                        return state.holder === expectedHolder
+                    } else {
+                        return state.holder == nil
+                    }
+                }
+                guard shouldRun else { return nil }
                 do {
                     try await endpoint.bleSetRadioActive(active: active)
                     return nil

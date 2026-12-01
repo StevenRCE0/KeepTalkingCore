@@ -58,7 +58,10 @@ extension KeepTalkingIrohTransportHost {
                         frames.append(KeepTalkingIrohSFUFrame.encode(.subscribe(topic: topic)))
                         frames.append(KeepTalkingIrohSFUFrame.encode(.announce(topic: topic, blob: attachment.blob)))
                     }
-                    state.outbound.prepend(frames, for: Self.sfuSessionQueue)
+                    state.outbound.remove(Self.sfuSessionQueue)
+                    for frame in frames {
+                        state.outbound.enqueue(frame, for: Self.sfuSessionQueue)
+                    }
                     state.sfu.lanesOpen = state.attachments.isEmpty
                     return true
                 }
@@ -114,6 +117,7 @@ extension KeepTalkingIrohTransportHost {
                 state.sfu.writingSince = [:]
                 state.sfu.pendingSnapshots = [:]
                 state.sfu.status = .connecting(attempt: attempt + 1)
+                state.outbound.remove(Self.sfuSessionQueue)
                 state.membership.markAllUnjoined()
                 return connection
             }
@@ -165,6 +169,39 @@ extension KeepTalkingIrohTransportHost {
         }
     }
 
+    /// Writes a batch of frames for one lane onto `connection` (one fresh uni
+    /// stream per frame for `.bulk`, or reusing `stream` for other lanes).
+    static func writeLaneBatch(
+        _ batch: [Data],
+        lane: Lane,
+        streamType: KeepTalkingIrohPeerFrame.StreamType,
+        on connection: Connection,
+        stream: inout SendStream?
+    ) async throws {
+        for frame in batch {
+            if lane == .bulk {
+                let bulk = try await connection.openUni()
+                try await bulk.setPriority(p: KeepTalkingIrohPeerFrame.priority(streamType))
+                var bytes = Data([streamType.preamble])
+                bytes.append(frame)
+                try await bulk.writeAll(buf: bytes)
+                try await bulk.finish()
+            } else {
+                let activeStream: SendStream
+                if let existing = stream {
+                    activeStream = existing
+                } else {
+                    let opened = try await connection.openUni()
+                    try await opened.setPriority(p: KeepTalkingIrohPeerFrame.priority(streamType))
+                    try await opened.writeAll(buf: Data([streamType.preamble]))
+                    stream = opened
+                    activeStream = opened
+                }
+                try await activeStream.writeAll(buf: frame)
+            }
+        }
+    }
+
     /// Writes one lane: control and interactive on one long-lived stream
     /// each, bulk on a stream per frame.
     private func sfuLanePump(_ connection: Connection, lane: Lane, doorbell: AsyncStream<Void>) async {
@@ -174,24 +211,13 @@ extension KeepTalkingIrohTransportHost {
             connection, queue: Self.sfuQueue(lane), doorbell: doorbell, paced: true, oneAtATime: lane == .bulk
         ) {
             batch in
-            for frame in batch {
-                if lane == .bulk {
-                    let bulk = try await connection.openUni()
-                    try await bulk.setPriority(p: KeepTalkingIrohPeerFrame.priority(streamType))
-                    var bytes = Data([streamType.preamble])
-                    bytes.append(frame)
-                    try await bulk.writeAll(buf: bytes)
-                    try await bulk.finish()
-                } else {
-                    if stream == nil {
-                        let opened = try await connection.openUni()
-                        try await opened.setPriority(p: KeepTalkingIrohPeerFrame.priority(streamType))
-                        try await opened.writeAll(buf: Data([streamType.preamble]))
-                        stream = opened
-                    }
-                    try await stream?.writeAll(buf: frame)
-                }
-            }
+            try await Self.writeLaneBatch(
+                batch,
+                lane: lane,
+                streamType: streamType,
+                on: connection,
+                stream: &stream
+            )
         }
     }
 

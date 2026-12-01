@@ -23,11 +23,13 @@ import NIOConcurrencyHelpers
 /// a helper that needs the lock held takes `inout State`, so "lock held" is
 /// enforced by the type rather than a comment.
 final class KeepTalkingClientConnection: Sendable {
-    unowned let client: KeepTalkingClient
-    // Held strongly, not reached through `client`: a signal box outliving
-    // the client is harmless; an unowned hop through a dead client is a
-    // crash.
+    private let config: KeepTalkingConfig
+    // Held strongly alongside the other value/Sendable client members so
+    // signal emits and liveness resets never hop through a weak `client`
+    // reference after `KeepTalkingClient.deinit` begins.
     private let signals: KeepTalkingClientSignals
+    private let livenessState: KeepTalkingContextLivenessState
+    private let transport: KeepTalkingTransport
 
     var lifecycle: KeepTalkingStateSignal<KeepTalkingClientLifecycle> { signals.lifecycle }
     var presence: KeepTalkingStateSignal<KeepTalkingClientPresence> { signals.presence }
@@ -41,6 +43,7 @@ final class KeepTalkingClientConnection: Sendable {
 
     /// Everything the lifecycle lock guards.
     private struct State: Sendable {
+        weak var client: KeepTalkingClient?
         var generation: UInt64 = 0
         var activeConnectGeneration: UInt64?
         var isConnected = false
@@ -57,6 +60,7 @@ final class KeepTalkingClientConnection: Sendable {
         var presenceHeartbeatTask: Task<Void, Never>?
         var presenceSweepTask: Task<Void, Never>?
         var statsSamplerTask: Task<Void, Never>?
+        var eventTasks: [UUID: Task<Void, Never>] = [:]
 
         /// `generation` is the connect currently being brought up.
         func isCurrentConnect(_ generation: UInt64) -> Bool {
@@ -80,19 +84,27 @@ final class KeepTalkingClientConnection: Sendable {
                 presenceHeartbeatTask = nil
                 presenceSweepTask = nil
                 statsSamplerTask = nil
+                eventTasks.removeAll()
             }
-            return [maintenanceTask, postConnectTask, presenceHeartbeatTask, presenceSweepTask, statsSamplerTask]
+            var tasks = [maintenanceTask, postConnectTask, presenceHeartbeatTask, presenceSweepTask, statsSamplerTask]
                 .compactMap { $0 }
+            tasks.append(contentsOf: eventTasks.values)
+            return tasks
         }
     }
 
-    private let state = NIOLockedValueBox(State())
+    private let state: NIOLockedValueBox<State>
 
-    private var config: KeepTalkingConfig { client.config }
+    private var currentClient: KeepTalkingClient? {
+        state.withLockedValue { $0.client }
+    }
 
     init(client: KeepTalkingClient) {
-        self.client = client
+        self.state = NIOLockedValueBox(State(client: client))
+        self.config = client.config
         self.signals = client.signals
+        self.livenessState = client.livenessState
+        self.transport = client.transport
     }
 
     // MARK: - Sending
@@ -100,7 +112,7 @@ final class KeepTalkingClientConnection: Sendable {
     /// The room's attachment, while connecting or connected.
     private func attachment() throws -> any KeepTalkingTransportAttachment {
         guard let attachment = state.withLockedValue({ $0.attachment }) else {
-            throw client.transport.isAvailable
+            throw transport.isAvailable
                 ? KeepTalkingTransportError.notAttached
                 : KeepTalkingTransportError.unavailable
         }
@@ -134,6 +146,26 @@ final class KeepTalkingClientConnection: Sendable {
 
     // MARK: - Transport events
 
+    @discardableResult
+    private func trackEventTask(
+        generation: UInt64,
+        _ operation: @escaping @Sendable () async -> Void
+    ) -> Task<Void, Never>? {
+        let taskID = UUID()
+        let stateBox = state
+        return stateBox.withLockedValue { state in
+            guard state.isLifecycleActive(generation) else { return nil }
+            let task = Task {
+                defer {
+                    stateBox.withLockedValue { _ = $0.eventTasks.removeValue(forKey: taskID) }
+                }
+                await operation()
+            }
+            state.eventTasks[taskID] = task
+            return task
+        }
+    }
+
     /// Events from one attachment, tagged with the generation that attached
     /// it: anything from a superseded attachment is dropped.
     private func handle(_ event: KeepTalkingTransportEvent, generation: UInt64) {
@@ -147,20 +179,28 @@ final class KeepTalkingClientConnection: Sendable {
                 if let presence = envelope as? KeepTalkingP2PPresencePayload {
                     noteReachable(presence.node, generation: generation, viaPresence: true)
                 }
-                Task {
-                    guard self.isConnectionLifecycleActive(generation) else { return }
-                    await self.client.handleTransportEnvelope(envelope)
+                trackEventTask(generation: generation) { [state] in
+                    guard !Task.isCancelled,
+                        let client = state.withLockedValue({ $0.isLifecycleActive(generation) ? $0.client : nil })
+                    else { return }
+                    await client.handleTransportEnvelope(envelope)
                 }
             case .datagram(let datagram):
+                guard let client = currentClient else { return }
                 _ = client.activeVoiceSession?.receiveDatagram(datagram)
             case .blobStream(let reader, let from):
                 noteReachable(from, generation: generation)
-                Task {
-                    guard self.isConnectionLifecycleActive(generation) else {
+                let scheduled = trackEventTask(generation: generation) { [state] in
+                    guard !Task.isCancelled,
+                        let client = state.withLockedValue({ $0.isLifecycleActive(generation) ? $0.client : nil })
+                    else {
                         reader.cancel()
                         return
                     }
-                    await self.client.handleIncomingBlobStream(reader, from: from)
+                    await client.handleIncomingBlobStream(reader, from: from)
+                }
+                if scheduled == nil {
+                    reader.cancel()
                 }
             case .peerConnected(let node):
                 noteReachable(node, generation: generation)
@@ -169,20 +209,24 @@ final class KeepTalkingClientConnection: Sendable {
                 // when liveness never saw the node leave.
                 guard node != config.node else { return }
                 notePeerOnline(node)
-                Task {
-                    guard self.isConnectionLifecycleActive(generation) else { return }
-                    await self.client.handlePeerConnect(nodeID: node, generation: generation)
+                trackEventTask(generation: generation) { [state] in
+                    guard !Task.isCancelled,
+                        let client = state.withLockedValue({ $0.isLifecycleActive(generation) ? $0.client : nil })
+                    else { return }
+                    await client.handlePeerConnect(nodeID: node, generation: generation)
                 }
             case .readyToSend:
                 sendPresenceHeartbeat()
-                Task {
-                    guard self.isConnectionLifecycleActive(generation) else { return }
-                    await self.client.drainOutbox()
+                trackEventTask(generation: generation) { [state] in
+                    guard !Task.isCancelled,
+                        let client = state.withLockedValue({ $0.isLifecycleActive(generation) ? $0.client : nil })
+                    else { return }
+                    await client.drainOutbox()
                 }
             case .statusChanged(let status):
                 noteTransportStatus(status)
             case .log(let line):
-                client.onLog?(line)
+                signals.log.send(line)
         }
     }
 
@@ -192,17 +236,21 @@ final class KeepTalkingClientConnection: Sendable {
     /// handling).
     private func noteReachable(_ node: UUID, generation: UInt64, viaPresence: Bool = false) {
         guard node != config.node else { return }
-        let observation = client.livenessState.observePresence(from: node, echoCooldown: 1)
+        let observation = livenessState.observePresence(from: node, echoCooldown: 1)
         if observation.shouldEcho { sendPresenceHeartbeat() }
         guard observation.isNewConnection else { return }
-        client.debug("peer \(node.uuidString.prefix(8)) reachable")
+        signals.log.send(
+            "[client \(config.contextID.uuidString.prefix(8))] peer \(node.uuidString.prefix(8)) reachable")
         notePeerOnline(node)
-        Task {
-            guard self.isConnectionLifecycleActive(generation) else { return }
+        trackEventTask(generation: generation) { [state] in
+            guard !Task.isCancelled,
+                let client = state.withLockedValue({ $0.isLifecycleActive(generation) ? $0.client : nil })
+            else { return }
             if !viaPresence {
-                try? await self.client.handleIncomingEnvelope(KeepTalkingP2PPresencePayload(node: node))
+                try? await client.handleIncomingEnvelope(KeepTalkingP2PPresencePayload(node: node))
             }
-            await self.client.handlePeerConnect(nodeID: node, generation: generation)
+            guard !Task.isCancelled, state.withLockedValue({ $0.isLifecycleActive(generation) }) else { return }
+            await client.handlePeerConnect(nodeID: node, generation: generation)
         }
     }
 
@@ -255,12 +303,12 @@ final class KeepTalkingClientConnection: Sendable {
         // Read outside the lock: the status reads the transport.
         let status = transportStatus()
         return state.withLockedValue { state in
-            guard state.isCurrentConnect(generation) else { return false }
+            guard state.isCurrentConnect(generation), let client = state.client else { return false }
             state.activeConnectGeneration = nil
             state.isConnected = true
             state.status = status
             state.maintenanceTask = client.makeMaintenanceTask(generation: generation)
-            state.postConnectTask = makePostConnectTask(generation: generation)
+            state.postConnectTask = makePostConnectTask(generation: generation, kvService: client.kvService)
             state.presenceHeartbeatTask = makePresenceHeartbeatTask(generation: generation)
             state.presenceSweepTask = makePresenceSweepTask(generation: generation)
             state.statsSamplerTask = makeStatsSamplerTask(generation: generation)
@@ -334,7 +382,8 @@ final class KeepTalkingClientConnection: Sendable {
     /// node state.
     func connect() async throws {
         try Task.checkCancellation()
-        guard client.transport.isAvailable else { throw KeepTalkingTransportError.unavailable }
+        guard currentClient != nil else { throw KeepTalkingClientError.clientDisconnected }
+        guard transport.isAvailable else { throw KeepTalkingTransportError.unavailable }
         guard let generation = state.withLockedValue({ reserveConnect(&$0) }) else {
             throw KeepTalkingClientError.alreadyConnected
         }
@@ -344,10 +393,10 @@ final class KeepTalkingClientConnection: Sendable {
     /// The connect sequence for an already reserved generation.
     private func performConnect(_ generation: UInt64) async throws {
         do {
-            guard let multiplexer = client.transport.multiplexer else {
+            guard let multiplexer = transport.multiplexer else {
                 throw KeepTalkingTransportError.unavailable
             }
-            await client.mcpManager.setHTTPAuthURLHandler(client.mcpHTTPAuthURLHandler)
+            guard let client = currentClient else { throw KeepTalkingClientError.clientDisconnected }
             #if os(macOS)
             await client.acpManager.setAuthHandler(client.acpAuthHandler)
             #endif
@@ -359,7 +408,10 @@ final class KeepTalkingClientConnection: Sendable {
             client.openContextSyncRequests(generation: generation)
             let attachment = try await multiplexer.attach(
                 KeepTalkingTransportRoom(contextID: config.contextID, nodeID: config.node, secret: secret),
-                events: { [weak self] event in self?.handle(event, generation: generation) }
+                events: { [weak connection = self] event in
+                    guard let connection else { return }
+                    connection.handle(event, generation: generation)
+                }
             )
             guard install(attachment, generation: generation) else {
                 attachment.detach()
@@ -390,10 +442,12 @@ final class KeepTalkingClientConnection: Sendable {
         let (attachment, tasks) = reserved
         tasks.forEach { $0.cancel() }
         attachment?.detach()
-        failPendingRequests()
+        if let client = currentClient {
+            client.cleanupAfterDisconnect()
+        }
         // The next connect then sees every peer come online again, which is
         // what drives the resync after a reconnect.
-        client.livenessState.reset()
+        livenessState.reset()
         state.withLockedValue { state in
             publishLifecycle(state, .idle, cause: cause == .disconnectRequested ? .tornDown : cause)
             if !presence.current.onlineNodeIDs.isEmpty {
@@ -403,16 +457,11 @@ final class KeepTalkingClientConnection: Sendable {
         transportStats.send(ifChanged: .zero)
     }
 
-    private func failPendingRequests() {
-        client.failAllPendingActionCalls(error: KeepTalkingClientError.clientDisconnected)
-        client.failAllPendingActionCatalogRequests(error: KeepTalkingClientError.clientDisconnected)
-        client.failAllPendingContextSync(error: KeepTalkingClientError.clientDisconnected)
-    }
-
     /// Moves a live client to a new room: the context's secret changed (a
     /// join replaced it), and the secret addresses the room. Detach and
     /// attach again on the same client, so nothing that captured it is lost.
     func reattachIfConnected() async throws {
+        guard let client = currentClient else { throw KeepTalkingClientError.clientDisconnected }
         let reserved = state.withLockedValue {
             state -> (UInt64, (any KeepTalkingTransportAttachment)?, [Task<Void, Never>])? in
             guard state.isConnected else { return nil }
@@ -429,8 +478,8 @@ final class KeepTalkingClientConnection: Sendable {
         tasks.forEach { $0.cancel() }
         // Outside our lock: a detach can report to other rooms' clients.
         attachment?.detach()
-        failPendingRequests()
-        client.livenessState.reset()
+        client.failPendingRequestsAfterDisconnect()
+        livenessState.reset()
         try await performConnect(generation)
     }
 
@@ -454,7 +503,7 @@ final class KeepTalkingClientConnection: Sendable {
     /// `presenceSweepSeconds` while connected and on every node-online
     /// maintenance pass; `now` is injectable for tests.
     func sweepPresence(now: Date = Date()) {
-        let live = client.livenessState.onlineNodeIDs(now: now).subtracting([config.node])
+        let live = livenessState.onlineNodeIDs(now: now).subtracting([config.node])
         state.withLockedValue { _ in
             var online = presence.current.onlineNodeIDs
             for departed in online.subtracting(live).sorted(by: { $0.uuidString < $1.uuidString }) {
@@ -475,11 +524,11 @@ final class KeepTalkingClientConnection: Sendable {
         every seconds: TimeInterval,
         _ body: @escaping @Sendable (KeepTalkingClientConnection) async -> Void
     ) -> Task<Void, Never> {
-        Task { [weak self] in
+        Task { [weak connection = self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(seconds))
-                guard !Task.isCancelled, let self, self.isConnectionActive(generation) else { break }
-                await body(self)
+                guard !Task.isCancelled, let connection, connection.isConnectionActive(generation) else { break }
+                await body(connection)
             }
         }
     }
@@ -502,19 +551,26 @@ final class KeepTalkingClientConnection: Sendable {
         }
     }
 
-    private func makePostConnectTask(generation: UInt64) -> Task<Void, Never> {
-        Task { [weak self] in
-            guard let self, self.isConnectionActive(generation) else { return }
-            let client = self.client
-            self.sendPresenceHeartbeat()
+    private func makePostConnectTask(
+        generation: UInt64,
+        kvService: (any KeepTalkingKVService)?
+    ) -> Task<Void, Never> {
+        Task { [weak connection = self, state, config, signals] in
+            guard let connection,
+                let client = state.withLockedValue({
+                    ($0.generation == generation && $0.isConnected) ? $0.client : nil
+                })
+            else { return }
+            connection.sendPresenceHeartbeat()
             await client.dispatchMaintenance(.connected, generation: generation)
-            guard !Task.isCancelled, self.isConnectionActive(generation), client.kvService != nil
+            guard !Task.isCancelled, connection.isConnectionActive(generation), kvService != nil
             else { return }
             do {
                 try await client.registerCurrentNodeID()
             } catch {
                 guard !Task.isCancelled else { return }
-                client.debug("[kv] KV registration failed: \(error)")
+                signals.log.send(
+                    "[client \(config.contextID.uuidString.prefix(8))] [kv] KV registration failed: \(error)")
             }
         }
     }

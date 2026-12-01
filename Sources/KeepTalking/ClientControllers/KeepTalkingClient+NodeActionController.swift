@@ -247,7 +247,7 @@ extension KeepTalkingClient {
     /// move.
     private func relocateHTTPMCPCredentials(
         from action: KeepTalkingAction
-    ) async {
+    ) async throws {
         guard let actionID = action.id,
             case .mcpBundle(var bundle) = action.payload,
             case .http(let url, let payload, let headers, let scope) =
@@ -257,10 +257,10 @@ extension KeepTalkingClient {
             return
         }
         var merged =
-            (try? await mcpCredentialStore.load(actionID: actionID))
+            try await mcpCredentialStore.load(actionID: actionID)
             ?? KeepTalkingMCPCredentials()
         merged.headers = headers
-        try? await mcpCredentialStore.store(merged, actionID: actionID)
+        try await mcpCredentialStore.store(merged, actionID: actionID)
         bundle.service = .http(
             url: url,
             payload: payload,
@@ -281,7 +281,7 @@ extension KeepTalkingClient {
     /// across the move.
     private func relocateACPEnvironment(
         from action: KeepTalkingAction
-    ) async {
+    ) async throws {
         guard let actionID = action.id,
             case .acp(var bundle) = action.payload,
             !bundle.environment.isEmpty
@@ -289,10 +289,10 @@ extension KeepTalkingClient {
             return
         }
         var merged =
-            (try? await acpCredentialStore.load(actionID: actionID))
+            try await acpCredentialStore.load(actionID: actionID)
             ?? KeepTalkingACPCredentials()
         merged.environment = bundle.environment
-        try? await acpCredentialStore.store(merged, actionID: actionID)
+        try await acpCredentialStore.store(merged, actionID: actionID)
         bundle.environment = [:]
         action.payload = .acp(bundle)
     }
@@ -333,8 +333,8 @@ extension KeepTalkingClient {
             }
         }
 
-        await relocateHTTPMCPCredentials(from: action)
-        await relocateACPEnvironment(from: action)
+        try await relocateHTTPMCPCredentials(from: action)
+        try await relocateACPEnvironment(from: action)
         try await action.save(on: localStore.database)
         // A freshly-saved action with `disabled = true` should not spin up
         // any runtime — register the metadata, then immediately tear down the
@@ -430,8 +430,8 @@ extension KeepTalkingClient {
             action.disabled = disabled
         }
 
-        await relocateHTTPMCPCredentials(from: action)
-        await relocateACPEnvironment(from: action)
+        try await relocateHTTPMCPCredentials(from: action)
+        try await relocateACPEnvironment(from: action)
         try await action.save(on: localStore.database)
 
         let isDisabledNow = action.disabled == true
@@ -487,134 +487,83 @@ extension KeepTalkingClient {
         return action
     }
 
-    public func removeMCPAction(actionID: UUID) async throws {
+    public func removeAction(actionID: UUID) async throws {
         let node = try await getCurrentNodeInstance()
+        guard
+            let action = try await KeepTalkingAction.query(on: localStore.database)
+                .filter(\.$id, .equal, actionID)
+                .first()
+        else {
+            throw KeepTalkingClientError.missingAction
+        }
+
+        let payload = action.payload
         try await Self.removeMCPAction(
             actionID: actionID,
             node: node,
             on: localStore.database,
-            callbackForUnregisteringAction: {
-                await self.mcpManager.unregisterAction(actionID: $0)
+            callbackForUnregisteringAction: { id in
+                switch payload {
+                    case .mcpBundle:
+                        await self.mcpManager.unregisterAction(actionID: id)
+                    case .skill:
+                        await self.skillManager.unregisterAction(actionID: id)
+                    case .primitive:
+                        await self.primitiveActionManager.unregisterAction(actionID: id)
+                    case .filesystem:
+                        await self.filesystemActionManager.unregisterAction(actionID: id)
+                    case .acp:
+                        #if os(macOS)
+                        await self.acpManager.unregisterAction(actionID: id)
+                        #endif
+                    case .semanticRetrieval, .actionCreation, .plugin:
+                        break
+                }
             }
         )
-        // Drop the keychain-only credentials alongside the action itself.
-        try? await mcpCredentialStore.delete(actionID: actionID)
-        await invalidateActionToolCatalog(
-            reason: "remove_mcp_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_mcp_action action=\(actionID.uuidString.lowercased())"
-        )
+
+        switch payload {
+            case .mcpBundle:
+                try? await mcpCredentialStore.delete(actionID: actionID)
+            case .acp:
+                try? await acpCredentialStore.delete(actionID: actionID)
+            case .skill, .primitive, .filesystem, .semanticRetrieval, .actionCreation, .plugin:
+                break
+        }
+
+        let idString = actionID.uuidString.lowercased()
+        await invalidateActionToolCatalog(reason: "remove_action action=\(idString)")
+        await broadcastLocalNodeState(reason: "remove_action action=\(idString)")
+    }
+
+    public func removeMCPAction(actionID: UUID) async throws {
+        try await removeAction(actionID: actionID)
     }
 
     public func removeSkillAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: {
-                await self.skillManager.unregisterAction(actionID: $0)
-            }
-        )
-        await invalidateActionToolCatalog(
-            reason: "remove_skill_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_skill_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     public func removePrimitiveAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: {
-                await self.primitiveActionManager.unregisterAction(actionID: $0)
-            }
-        )
-        await invalidateActionToolCatalog(
-            reason:
-                "remove_primitive_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason:
-                "remove_primitive_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     /// Removes a semantic retrieval action and its grants. No executor to unregister.
     public func removeSemanticRetrievalAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: nil
-        )
-        await invalidateActionToolCatalog(
-            reason: "remove_semantic_retrieval_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_semantic_retrieval_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     /// Removes an action-creation action and its grants. No executor to unregister.
     public func removeActionCreationAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: nil
-        )
-        await invalidateActionToolCatalog(
-            reason: "remove_action_creation_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_action_creation_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     public func removeFilesystemAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: { id in
-                await self.filesystemActionManager.unregisterAction(actionID: id)
-            }
-        )
-        await invalidateActionToolCatalog(
-            reason: "remove_filesystem_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_filesystem_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     public func removeACPAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: { id in
-                #if os(macOS)
-                await self.acpManager.unregisterAction(actionID: id)
-                #endif
-            }
-        )
-        await invalidateActionToolCatalog(
-            reason: "remove_acp_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_acp_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     /// Removes a cached remote action. A later node-status advertisement may
@@ -664,8 +613,8 @@ extension KeepTalkingClient {
             throw KeepTalkingClientError.missingAction
         }
 
-        if action.id != node.id {
-            print(KeepTalkingClientError.actionNotHostedLocally(actionID))
+        if let nodeID = node.id, action.$node.id != nodeID {
+            throw KeepTalkingClientError.actionNotHostedLocally(actionID)
         }
 
         let relations =
@@ -858,21 +807,32 @@ extension KeepTalkingClient {
             throw KeepTalkingClientError.relationNotTrustedOrOwned(toNodeID)
         }
 
-        var targetActionRelation = try await relation.$actionRelations.query(
+        let existingRelation = try await relation.$actionRelations.query(
             on: database
         ).filter(\.$action.$id == actionID).first()
 
-        if targetActionRelation == nil {
+        if let targetActionRelation = existingRelation {
+            targetActionRelation.approvingContext = mergedApprovingContext(
+                current: targetActionRelation.approvingContext,
+                requestedScope: scope
+            )
+            if let grantScope {
+                targetActionRelation.permission = grantScope
+            }
+
+            try await targetActionRelation.update(on: database)
+        } else {
+            let newRelation: KeepTalkingNodeRelationActionRelation
             switch scope {
                 case .all:
-                    targetActionRelation = try .init(
+                    newRelation = try .init(
                         relation: relation,
                         action: action,
                         approvingContext: .all,
                         permission: grantScope
                     )
                 case .context(let approvingContext):
-                    targetActionRelation = try .init(
+                    newRelation = try .init(
                         relation: relation,
                         action: action,
                         approvingContext: .contexts([approvingContext]),
@@ -880,17 +840,7 @@ extension KeepTalkingClient {
                     )
             }
 
-            try await targetActionRelation!.create(on: database)
-        } else {
-            targetActionRelation!.approvingContext = mergedApprovingContext(
-                current: targetActionRelation!.approvingContext,
-                requestedScope: scope
-            )
-            if let grantScope {
-                targetActionRelation!.permission = grantScope
-            }
-
-            try await targetActionRelation!.update(on: database)
+            try await newRelation.create(on: database)
         }
 
         await callbackForBroadcasting?(

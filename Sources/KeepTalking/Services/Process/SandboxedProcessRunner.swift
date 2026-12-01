@@ -1,6 +1,7 @@
 #if os(macOS)
 import Darwin
 import Foundation
+import NIOConcurrencyHelpers
 
 /// Sandboxed process + shell runner — the SDK's execution primitive. Runs an argv
 /// (`run(command:)`) or a real shell command line (`runShell`) under a compiled
@@ -46,7 +47,7 @@ public enum SandboxedProcessRunner {
         let processBox = SkillScriptProcessBox()
         return try await withTaskCancellationHandler {
             try await run(
-                process: processBox.process,
+                processBox: processBox,
                 executable: executable,
                 command: command,
                 currentDirectory: currentDirectory,
@@ -61,8 +62,7 @@ public enum SandboxedProcessRunner {
             // Runs synchronously on whoever cancels (often the MainActor), so it
             // must not block: send SIGTERM now and escalate to SIGKILL
             // out-of-band if the process ignores it.
-            terminateProcessIfRunning(processBox.process)
-            scheduleForceKill(processBox)
+            processBox.terminateIfLaunched(scheduleForceKill: true)
         }
     }
 
@@ -106,7 +106,7 @@ public enum SandboxedProcessRunner {
         let processBox = SkillScriptProcessBox()
         return try await withTaskCancellationHandler {
             try await run(
-                process: processBox.process,
+                processBox: processBox,
                 executable: shell,
                 command: argv,
                 currentDirectory: currentDirectory,
@@ -118,8 +118,7 @@ public enum SandboxedProcessRunner {
                 onProgress: onProgress
             )
         } onCancel: {
-            terminateProcessIfRunning(processBox.process)
-            scheduleForceKill(processBox)
+            processBox.terminateIfLaunched(scheduleForceKill: true)
         }
     }
 
@@ -178,36 +177,73 @@ public enum SandboxedProcessRunner {
         return result
     }
 
+    /// Wraps `Foundation.Process` (not statically `Sendable`) alongside
+    /// lock-synchronized launch/cancel state so cancellation cannot race
+    /// `process.run()` or launch after the task was already cancelled.
     private final class SkillScriptProcessBox: @unchecked Sendable {
-        let process = Process()
+        private struct LifecycleState: Sendable {
+            var launched = false
+            var cancelled = false
+        }
+
+        private let process = Process()
+        private let state = NIOLockedValueBox(LifecycleState())
+
+        func prepareAndLaunch(_ configure: (Process) throws -> Void) throws {
+            try state.withLockedValue { state in
+                guard !state.cancelled else {
+                    throw CancellationError()
+                }
+                try configure(process)
+                try process.run()
+                state.launched = true
+            }
+        }
+
+        func terminateIfLaunched(scheduleForceKill: Bool) {
+            let processToKill: Process? = state.withLockedValue { state in
+                state.cancelled = true
+                guard state.launched else { return nil }
+                return process
+            }
+            guard let processToKill else { return }
+            terminateProcessIfRunning(processToKill)
+            if scheduleForceKill {
+                DefaultProcessExecutionSupport.scheduleForceKill(processToKill)
+            }
+        }
     }
 
     /// Reads newly-appended bytes from a redirected output temp file across
     /// polls, tracking a running offset so each call returns only the latest
     /// chunk.
-    private final class OutputTailReader: @unchecked Sendable {
+    private final class OutputTailReader: Sendable {
         private let url: URL
-        private var offset: UInt64 = 0
+        private let offsetBox = NIOLockedValueBox<UInt64>(0)
         init(url: URL) { self.url = url }
 
         func readNewChunk() -> String {
-            guard let handle = try? FileHandle(forReadingFrom: url) else {
-                return ""
+            let data = offsetBox.withLockedValue { offset -> Data in
+                guard let handle = try? FileHandle(forReadingFrom: url) else {
+                    return Data()
+                }
+                defer { try? handle.close() }
+                do {
+                    try handle.seek(toOffset: offset)
+                    let chunk = try handle.readToEnd() ?? Data()
+                    offset += UInt64(chunk.count)
+                    return chunk
+                } catch {
+                    return Data()
+                }
             }
-            defer { try? handle.close() }
-            do {
-                try handle.seek(toOffset: offset)
-                let data = try handle.readToEnd() ?? Data()
-                offset += UInt64(data.count)
-                return DefaultProcessExecutionSupport.decode(data: data)
-            } catch {
-                return ""
-            }
+            guard !data.isEmpty else { return "" }
+            return DefaultProcessExecutionSupport.decode(data: data)
         }
     }
 
     private static func run(
-        process: Process,
+        processBox: SkillScriptProcessBox,
         executable: String,
         command: [String],
         currentDirectory: URL,
@@ -249,32 +285,10 @@ public enum SandboxedProcessRunner {
             throw error
         }
 
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = Array(command.dropFirst())
-        process.currentDirectoryURL = currentDirectory
-        // Redirect to temp files via inherited fds rather than pipes: an
-        // unbounded patient wait can't deadlock on a full 64KB pipe buffer, and
-        // the poll hook can tail the files for incremental progress.
-        process.standardOutput = stdoutWrite
-        process.standardError = stderrWrite
-        process.environment =
-            DefaultProcessExecutionSupport
-            .mergedEnvironment(
-                for: command,
-                environment: environment
-            )
-
-        if let sandboxPolicy {
-            let sandbox = SeatbeltSandbox()
-            do {
-                try sandbox.apply(policy: sandboxPolicy, to: process)
-            } catch {
-                try? stdoutWrite.close()
-                try? stderrWrite.close()
-                cleanupTempFiles()
-                throw error
-            }
-        }
+        let resolvedEnvironment = await DefaultProcessExecutionSupport.mergedEnvironmentAsync(
+            for: command,
+            environment: environment
+        )
 
         let stdoutTail = OutputTailReader(url: stdoutURL)
         let stderrTail = OutputTailReader(url: stderrURL)
@@ -300,11 +314,26 @@ public enum SandboxedProcessRunner {
             ) {
                 try await withCheckedThrowingContinuation {
                     (continuation: CheckedContinuation<Int32, Error>) in
-                    process.terminationHandler = { process in
-                        continuation.resume(returning: process.terminationStatus)
-                    }
                     do {
-                        try process.run()
+                        try processBox.prepareAndLaunch { process in
+                            process.executableURL = URL(fileURLWithPath: executable)
+                            process.arguments = Array(command.dropFirst())
+                            process.currentDirectoryURL = currentDirectory
+                            // Redirect to temp files via inherited fds rather than pipes: an
+                            // unbounded patient wait can't deadlock on a full 64KB pipe buffer, and
+                            // the poll hook can tail the files for incremental progress.
+                            process.standardOutput = stdoutWrite
+                            process.standardError = stderrWrite
+                            process.environment = resolvedEnvironment
+
+                            if let sandboxPolicy {
+                                let sandbox = SeatbeltSandbox()
+                                try sandbox.apply(policy: sandboxPolicy, to: process)
+                            }
+                            process.terminationHandler = { process in
+                                continuation.resume(returning: process.terminationStatus)
+                            }
+                        }
                         // The child holds its own dup'd fds — release ours so we
                         // don't leak descriptors across a long run.
                         try? stdoutWrite.close()
@@ -317,7 +346,7 @@ public enum SandboxedProcessRunner {
                 }
             }
         } catch {
-            terminateProcessIfRunning(process)
+            processBox.terminateIfLaunched(scheduleForceKill: false)
             try? stdoutWrite.close()
             try? stderrWrite.close()
             cleanupTempFiles()
@@ -354,21 +383,6 @@ public enum SandboxedProcessRunner {
     private static func terminateProcessIfRunning(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
-    }
-
-    /// Escalates to SIGKILL out-of-band if the process hasn't exited shortly
-    /// after SIGTERM. Without this, a script that ignores SIGTERM would leave
-    /// the run's termination continuation suspended forever, wedging the
-    /// cancellation instead of completing it.
-    private static func scheduleForceKill(_ box: SkillScriptProcessBox) {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
-            let process = box.process
-            guard process.isRunning else { return }
-            let pid = process.processIdentifier
-            if pid > 0 {
-                kill(pid, SIGKILL)
-            }
-        }
     }
 }
 #endif

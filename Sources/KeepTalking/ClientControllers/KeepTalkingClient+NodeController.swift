@@ -625,12 +625,10 @@ extension KeepTalkingClient {
         try sendEnvelope(node)
     }
 
-    // TODO: Add online filter
     /// Broadcasts a redacted node-status snapshot to the selected peers.
     public func broadcastCurrentNodeStatus(
         in context: KeepTalkingContext,
-        to nodes: [KeepTalkingNode]? = nil,
-        onlineOnly: Bool = false
+        to nodes: [KeepTalkingNode]? = nil
     )
         async throws
     {
@@ -647,13 +645,12 @@ extension KeepTalkingClient {
                 continue
             }
             do {
-                debug(
-                    "[broadcastCurrentNodeStatus] recipient=\(recipientNodeID.uuidString.lowercased()) "
-                        + String(
-                            decoding: try! JSONEncoder().encode(status),
-                            as: UTF8.self
-                        )
-                )
+                if onLog != nil, let encoded = try? JSONEncoder().encode(status) {
+                    debug(
+                        "[broadcastCurrentNodeStatus] recipient=\(recipientNodeID.uuidString.lowercased()) "
+                            + String(decoding: encoded, as: UTF8.self)
+                    )
+                }
                 let encryptedEnvelope = try await encryptNodeStatusEnvelope(
                     status,
                     recipientNodeID: recipientNodeID

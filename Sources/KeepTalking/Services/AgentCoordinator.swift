@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 // MARK: - Public types
 
@@ -214,12 +215,6 @@ actor AgentCoordinator {
 
     // MARK: - Delegated runs
 
-    /// Holds a delegated run's typed result across the queue's `Void` work
-    /// boundary. Safe as `@unchecked Sendable`: the write (in `work`) and the read
-    /// (in `onCompleted`) both run inside this actor's isolation and are serialized
-    /// with the awaiting continuation, so there is no concurrent access.
-    private final class ResultBox<R>: @unchecked Sendable { var value: R? }
-
     /// Runs `work` as a CANCEL-ONLY run — no `agentTurnID`, so it is never parked
     /// for continuation/resume and is simply discarded if interrupted — and AWAITS
     /// its typed result. Cancelling the awaiting task (or `cancel(runID:)`) cancels
@@ -232,7 +227,7 @@ actor AgentCoordinator {
         label: String,
         work: @escaping @Sendable () async throws -> R
     ) async throws -> R {
-        let box = ResultBox<R>()
+        let box = NIOLockedValueBox<R?>(nil)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<R, Error>) in
@@ -241,9 +236,12 @@ actor AgentCoordinator {
                     contextID: contextID,
                     agentTurnID: nil,
                     promptPreview: label,
-                    work: { box.value = try await work() },
+                    work: {
+                        let result = try await work()
+                        box.withLockedValue { $0 = result }
+                    },
                     onCompleted: { error in
-                        if let value = box.value {
+                        if let value = box.withLockedValue({ $0 }) {
                             continuation.resume(returning: value)
                         } else {
                             continuation.resume(throwing: error ?? CancellationError())
@@ -267,15 +265,18 @@ actor AgentCoordinator {
         work: @escaping @Sendable () async throws -> R,
         onComplete: @escaping @Sendable (Result<R, Error>) -> Void
     ) -> UUID {
-        let box = ResultBox<R>()
+        let box = NIOLockedValueBox<R?>(nil)
         enqueue(
             id: runID,
             contextID: contextID,
             agentTurnID: nil,
             promptPreview: label,
-            work: { box.value = try await work() },
+            work: {
+                let result = try await work()
+                box.withLockedValue { $0 = result }
+            },
             onCompleted: { error in
-                if let value = box.value {
+                if let value = box.withLockedValue({ $0 }) {
                     onComplete(.success(value))
                 } else {
                     onComplete(.failure(error ?? CancellationError()))
@@ -375,6 +376,7 @@ actor AgentCoordinator {
     func cancelSuspended(agentTurnID: UUID) {
         suspended.removeValue(forKey: agentTurnID)
         failContinuations(forTurn: agentTurnID)
+        emit()
     }
 
     /// Continuation ids installed for `agentTurnID`.
@@ -407,12 +409,14 @@ actor AgentCoordinator {
     }
 
     private func cancelContinuation(continuationID: UUID, agentTurnID: UUID) {
+        let wasTracked = continuationTurnIDs.removeValue(forKey: continuationID) != nil
+        let pendingContinuation = suspensionContinuations.removeValue(forKey: continuationID)
+        let hadEarly = earlyResponses.removeValue(forKey: continuationID) != nil
+        guard wasTracked || pendingContinuation != nil || hadEarly else { return }
+
         suspended.removeValue(forKey: agentTurnID)
-        continuationTurnIDs[continuationID] = nil
-        if let continuation = suspensionContinuations.removeValue(forKey: continuationID) {
-            continuation.resume(throwing: CancellationError())
-        }
-        earlyResponses[continuationID] = nil
+        pendingContinuation?.resume(throwing: CancellationError())
+        emit()
     }
 
     // MARK: - Private

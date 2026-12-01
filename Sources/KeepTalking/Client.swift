@@ -1,6 +1,7 @@
 import FluentKit
 import Foundation
 import MCP
+import NIOConcurrencyHelpers
 
 public enum KeepTalkingClientError: LocalizedError {
     case kvServiceNotConfigured
@@ -282,14 +283,18 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// handed in (see `KeepTalkingAgentConfiguration`).
     var agentConfigurationProvider: AgentConfigurationProvider?
     var jsRuntime: (any KeepTalkingJSRuntime)?
-    var workspaceProviders: [any KeepTalkingWorkspaceProviding] = []
-    var workspaceLiftCache: [String: KeepTalkingWorkspaceSection] = [:]
-    var workspaceFollowMode: KeepTalkingWorkspaceFollowMode = .free
+    struct WorkspaceState: Sendable {
+        var providers: [any KeepTalkingWorkspaceProviding] = []
+        var liftCache: [String: KeepTalkingWorkspaceSection] = [:]
+    }
+
+    let workspaceState = NIOLockedValueBox(WorkspaceState())
     /// Background work `init` started against the store (the orphan-workspace
-    /// reap). A host that shuts the store down under a live client awaits it
-    /// first via `awaitStartupWork()`; the store cannot serve a query after
-    /// shutdown.
+    /// reap and initial actor wiring). A host that shuts the store down under
+    /// a live client awaits it first via `awaitStartupWork()`; the store
+    /// cannot serve a query after shutdown.
     private var startupWork: Task<Void, Never>?
+    private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     // MARK: Agent coordination
     let agentCoordinator: AgentCoordinator
@@ -297,34 +302,32 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// today; task delegation on the roadmap) — cancel-only runs in the
     /// `agentCoordinator`, plus the orchestrator-summon seam.
     lazy var delegationCoordinator = KeepTalkingDelegationCoordinator(
-        queue: agentCoordinator, log: { [weak self] in self?.onLog?($0) })
+        queue: agentCoordinator, log: { [log = signals.log] in log.send($0) })
 
-    // MARK: Action Call properties
-    let actionCallQueue = DispatchQueue(
-        label: "KeepTalking.client.action-call"
-    )
-    var pendingActionCallAcknowledgements: [UUID: CheckedContinuation<KeepTalkingRequestAck, Error>] = [:]
-    var receivedActionCallAcknowledgements: [UUID: KeepTalkingRequestAck] = [:]
-    var receivedActionCallAcknowledgementOrder: [UUID] = []
-    var pendingActionCallResults: [UUID: CheckedContinuation<KeepTalkingActionCallResult, Error>] = [:]
-    var receivedActionCallResults: [UUID: KeepTalkingActionCallResult] = [:]
-    var receivedActionCallResultOrder: [UUID] = []
-    var inFlightIncomingActionCalls: [UUID: Task<KeepTalkingActionCallResult, Never>] = [:]
-    var completedIncomingActionCallResults: [UUID: KeepTalkingActionCallResult] = [:]
-    var completedIncomingActionCallOrder: [UUID] = []
-    /// Caller node per in-flight incoming action call — the authorization key for a
-    /// cancel (only the original caller may cancel its run). Cleared on finalize.
-    var incomingActionCallCallers: [UUID: UUID] = [:]
-    /// Cancels that arrived before their target request (reorder / push-wake-first):
-    /// target requestID → canceller node. Consumed when the request lands.
-    var cancelledBeforeArrival: [UUID: UUID] = [:]
-    var cancelledBeforeArrivalOrder: [UUID] = []
+    // MARK: Action Call state
+    struct ActionCallState: Sendable {
+        var pendingAcknowledgements: [UUID: CheckedContinuation<KeepTalkingRequestAck, Error>] = [:]
+        var receivedAcknowledgements = BoundedMap<UUID, KeepTalkingRequestAck>(capacity: 32)
+        var pendingResults: [UUID: CheckedContinuation<KeepTalkingActionCallResult, Error>] = [:]
+        var receivedResults = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
+        var inFlightIncoming: [UUID: Task<KeepTalkingActionCallResult, Never>] = [:]
+        var completedIncoming = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
+        /// Caller node per in-flight incoming action call — the authorization key for a
+        /// cancel (only the original caller may cancel its run). Cleared on finalize.
+        var incomingCallers: [UUID: UUID] = [:]
+        /// Cancels that arrived before their target request (reorder / push-wake-first):
+        /// target requestID → canceller node. Consumed when the request lands.
+        var cancelledBeforeArrival = BoundedMap<UUID, UUID>(capacity: 256)
+    }
 
-    // MARK: Action Catalog properties
-    let actionCatalogQueue = DispatchQueue(
-        label: "KeepTalking.client.action-catalog"
-    )
-    var pendingActionCatalogResults: [UUID: CheckedContinuation<KeepTalkingActionCatalogResult, Error>] = [:]
+    let actionCallState = NIOLockedValueBox(ActionCallState())
+
+    // MARK: Action Catalog state
+    struct ActionCatalogState: Sendable {
+        var pendingResults: [UUID: CheckedContinuation<KeepTalkingActionCatalogResult, Error>] = [:]
+    }
+
+    let actionCatalogState = NIOLockedValueBox(ActionCatalogState())
 
     // MARK: Context Sync properties
     // One request/response registry per result type — each owns its pending
@@ -349,27 +352,27 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// each drop the other's tombstones.
     let messageDeletionGate = KeepTalkingSerialGate()
 
-    // MARK: Trust handshake properties
-    let trustQueue = DispatchQueue(
-        label: "KeepTalking.client.trust"
-    )
-    var pendingTrustSessions: [UUID: KeepTalkingPendingTrustSession] = [:]
-    var incomingTrustHandler: KeepTalkingIncomingTrustHandler?
-    /// Trust-request session ids this node has taken responsibility for.
-    /// Guarded by `trustQueue`.
-    ///
-    /// Claimed before the human-latency await so a redelivery cannot raise a
-    /// second prompt, and — unlike a purely in-flight claim — kept after the
-    /// decision settles. A trust request redelivered *after* acceptance is the
-    /// same hazard as one redelivered during it: re-accepting mints a fresh
-    /// ephemeral keypair and overwrites the pending session, so the initiator
-    /// binds one transcript while this node holds another and the handshake
-    /// strands. The claim is released only when the request failed before
-    /// settling, so a genuine retry after a transient error still works.
-    ///
-    /// Growth is bounded in practice: entries are one per human-initiated trust
-    /// request, for the lifetime of the client.
-    var handledTrustRequestSessionIDs: Set<UUID> = []
+    // MARK: Trust handshake state
+    struct TrustState: Sendable {
+        var pendingSessions: [UUID: KeepTalkingPendingTrustSession] = [:]
+        var incomingHandler: KeepTalkingIncomingTrustHandler?
+        /// Trust-request session ids this node has taken responsibility for.
+        ///
+        /// Claimed before the human-latency await so a redelivery cannot raise a
+        /// second prompt, and — unlike a purely in-flight claim — kept after the
+        /// decision settles. A trust request redelivered *after* acceptance is the
+        /// same hazard as one redelivered during it: re-accepting mints a fresh
+        /// ephemeral keypair and overwrites the pending session, so the initiator
+        /// binds one transcript while this node holds another and the handshake
+        /// strands. The claim is released only when the request failed before
+        /// settling, so a genuine retry after a transient error still works.
+        ///
+        /// Growth is bounded in practice: entries are one per human-initiated trust
+        /// request, for the lifetime of the client.
+        var handledRequestSessionIDs: Set<UUID> = []
+    }
+
+    let trustState = NIOLockedValueBox(TrustState())
 
     // MARK: Blob request/response properties
     /// Attachment blobs this client is pulling, and from whom.
@@ -390,6 +393,12 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// binding, and the `lifecycle` / `presence` / `transportStats` signals.
     /// Resolved on the init thread so its first touch can't race.
     lazy var connection = KeepTalkingClientConnection(client: self)
+    /// Cached async envelope dispatch table. Handlers capture `[weak self]`, and
+    /// resolving on the init thread prevents concurrent first-use races.
+    lazy var envelopeHandlers = buildEnvelopeHandlers()
+
+    /// Newest node-status snapshot applied per sender and context.
+    let nodeStatusWatermarks = KeepTalkingNodeStatusWatermarks()
 
     /// Inbound attachment DTOs whose parent message hasn't been persisted yet.
     /// Message and attachment arrive as *separate* envelopes, each handled in
@@ -397,11 +406,10 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// before its message. Rather than drop it (which left live-received
     /// attachments missing until a later full resync repopulated them via
     /// `saveContext`), buffer it here keyed by `parentMessageID` and re-drive
-    /// when the parent message is saved. Guarded by `orphanAttachmentLock`.
-    /// Newest node-status snapshot applied per sender and context.
-    let nodeStatusWatermarks = KeepTalkingNodeStatusWatermarks()
-    let orphanAttachmentLock = NSLock()
-    var orphanAttachmentsByParentMessageID: [UUID: [KeepTalkingContextAttachmentDTO]] = [:]
+    /// when the parent message is saved.
+    let orphanAttachments = NIOLockedValueBox(
+        BoundedMap<UUID, [KeepTalkingContextAttachmentDTO]>(capacity: 256)
+    )
 
     /// Creates a client for one context. AI runs take their models per run —
     /// see `KeepTalkingAgentConfiguration`.
@@ -464,6 +472,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         self.onLog = { [log = signals.log] in log.send($0) }
         self.agentCoordinator = AgentCoordinator(runs: signals.agentRuns)
         self.voiceCallPresence = KeepTalkingVoiceCallPresenceRegistry(
+            state: signals.voiceCallPresenceByContext,
             changes: signals.voiceCallPresenceChanges
         )
         let mcpCredentialStore = KeepTalkingMCPCredentialStore(keychain: keychain)
@@ -526,38 +535,49 @@ public final class KeepTalkingClient: @unchecked Sendable {
         // Once per process: the sweep deletes shared roots, so a later client
         // doing it again would delete staged bytes the existing clients own.
         KeepTalkingClient.pruneStaleOneTimeBlobTempDirsOnce()
-        // Reap execution workspaces whose thread was archived/deleted while away.
-        startupWork = Task { [weak self] in await self?.reapOrphanThreadWorkspaces() }
-
         // Resolve the lazy delegation coordinator on the init thread so its first
         // touch can't race two concurrent callers, then wire the orchestrator-
-        // summon seam: a delegated TASK (roadmap) drives a full main turn.
+        // summon seam, actor log handlers, and orphan workspace reap inside
+        // `startupWork` so `awaitStartupWork()` and `deinit` cover all of it.
         _ = delegationCoordinator
-        Task { [weak self] in
-            guard let self else { return }
-            await self.delegationCoordinator.setOrchestratorSummon {
-                [weak self] contextID, prompt, _ in
-                guard let self else { return }
+        let coordinator = delegationCoordinator
+        let skills = skillManager
+        let mcps = mcpManager
+        let logHandler = onLog
+        let logSignal = signals.log
+        startupWork = Task { [weak client = self, coordinator, skills, mcps, logHandler, logSignal] in
+            await skills.setLogHandler(logHandler)
+            await mcps.setLogHandler(logHandler)
+            await coordinator.setOrchestratorSummon {
+                [weak client, logSignal] contextID, prompt, _ in
+                guard !Task.isCancelled, let client else { return }
                 do {
-                    let context = try await self.requireContext(contextID)
-                    _ = try await self.runAI(prompt: prompt, in: context)
+                    let context = try await client.requireContext(contextID)
+                    _ = try await client.runAI(prompt: prompt, in: context)
+                } catch is CancellationError {
+                    return
                 } catch {
-                    self.onLog?(
+                    logSignal.send(
                         "[delegation] orchestrator summon failed context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
                     )
                 }
             }
+            guard !Task.isCancelled, let client else { return }
+            await client.reapOrphanThreadWorkspaces()
         }
 
-        Task { [weak self] in
-            guard let self else { return }
-            await self.skillManager.setLogHandler(self.onLog)
-            await self.mcpManager.setLogHandler(self.onLog)
-        }
-
-        // Resolve the lazy connection on the init thread for the same reason
-        // as the delegation coordinator.
+        // Resolve the lazy connection and cached envelope handlers on the init
+        // thread for the same reason as the delegation coordinator.
         _ = connection
+        _ = envelopeHandlers
+    }
+
+    deinit {
+        startupWork?.cancel()
+        connection.disconnect()
+        // `connection`'s weak `client` reference is already nil once `deinit`
+        // begins, so run owner-side teardown directly here too.
+        cleanupAfterDisconnect()
     }
 
     public func isNodeOnline(_ node: UUID) -> Bool {
@@ -588,8 +608,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     public func setSemanticSearchCallback(_ callback: SemanticSearchCallback?) {
         semanticSearchCallback = callback
-        Task { [weak self] in
-            await self?.semanticRetrievalActionManager.setSearchCallback(callback)
+        Task { [semanticRetrievalActionManager] in
+            await semanticRetrievalActionManager.setSearchCallback(callback)
         }
     }
 
@@ -631,7 +651,10 @@ public final class KeepTalkingClient: @unchecked Sendable {
     func notifyBlobAvailabilityChange(contextID: UUID, blobID: String) {
         signals.blobAvailabilityChanges.send(.init(contextID: contextID, blobID: blobID))
         if contextID == config.contextID {
-            Task { [weak self] in await self?.offerWorkspaceStagesIfArrived(blobID: blobID) }
+            trackBackgroundTask { [weak client = self] in
+                guard !Task.isCancelled, let client else { return }
+                await client.offerWorkspaceStagesIfArrived(blobID: blobID)
+            }
         }
     }
 
@@ -667,14 +690,12 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// returns. Silent on an already-idle client.
     public func disconnect() {
         connection.disconnect()
+        cleanupAfterDisconnect()
     }
 
     /// Installs a callback for HTTP-based MCP authorization flows.
     public func setMCPHTTPAuthURLHandler(_ handler: MCPHTTPAuthURLHandler?) {
         mcpHTTPAuthURLHandler = handler
-        Task { [weak self] in
-            await self?.mcpManager.setHTTPAuthURLHandler(handler)
-        }
     }
 
     /// Installs a callback that resolves ACP `auth_required` challenges by
@@ -687,8 +708,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
     public func setACPAuthHandler(_ handler: ACPAuthHandler?) {
         acpAuthHandler = handler
         #if os(macOS)
-        Task { [weak self] in
-            await self?.acpManager.setAuthHandler(handler)
+        Task { [acpManager] in
+            await acpManager.setAuthHandler(handler)
         }
         #endif
     }
@@ -711,11 +732,52 @@ public final class KeepTalkingClient: @unchecked Sendable {
     public func setActionCreationApprovalHandler(
         _ handler: ScopeManager.ActionCreationApprovalHandler?
     ) {
-        Task { [weak self] in
-            await self?.scopeManager.setApprovalHandler(handler)
+        Task { [scopeManager] in
+            await scopeManager.setApprovalHandler(handler)
         }
     }
     #endif
+
+    @discardableResult
+    func trackBackgroundTask(
+        priority: TaskPriority? = nil,
+        _ operation: @escaping @Sendable () async -> Void
+    ) -> Task<Void, Never> {
+        let taskID = UUID()
+        let tasks = backgroundTasks
+        return tasks.withLockedValue { map in
+            let task = Task(priority: priority) {
+                defer {
+                    tasks.withLockedValue { _ = $0.removeValue(forKey: taskID) }
+                }
+                await operation()
+            }
+            map[taskID] = task
+            return task
+        }
+    }
+
+    func cancelBackgroundTasks() {
+        let tasks = backgroundTasks.withLockedValue { map -> [Task<Void, Never>] in
+            defer { map.removeAll() }
+            return Array(map.values)
+        }
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    func failPendingRequestsAfterDisconnect() {
+        failAllPendingActionCalls(error: KeepTalkingClientError.clientDisconnected)
+        failAllPendingActionCatalogRequests(error: KeepTalkingClientError.clientDisconnected)
+        failAllPendingContextSync(error: KeepTalkingClientError.clientDisconnected)
+    }
+
+    func cleanupAfterDisconnect() {
+        failPendingRequestsAfterDisconnect()
+        cancelBackgroundTasks()
+        orphanAttachments.withLockedValue { $0.removeAll() }
+    }
 
     /// This context's traffic on the shared transport, for diagnostics and UI.
     public func runtimeStats() -> KeepTalkingRuntimeStats {

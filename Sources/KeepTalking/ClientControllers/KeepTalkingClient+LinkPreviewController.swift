@@ -46,13 +46,16 @@ extension KeepTalkingClient {
     ) -> [KeepTalkingLinkPreview] {
         // Room for the message's other fields.
         let budget = KeepTalkingMessageLimits.maximumContentBytes - textByteCount - 4 * 1024
+        guard budget >= 2 else { return [] }
         var previews = previews
-        func encodedSize() -> Int { (try? JSONEncoder().encode(previews).count) ?? .max }
+        let encoder = JSONEncoder()
+        func encodedSize() -> Int { (try? encoder.encode(previews).count) ?? .max }
 
         while encodedSize() > budget,
             let largest = previews.indices
-                .filter({ previews[$0].image != nil })
-                .max(by: { previews[$0].image!.data.count < previews[$1].image!.data.count })
+                .compactMap({ index in previews[index].image.map { (index, $0.data.count) } })
+                .max(by: { $0.1 < $1.1 })?
+                .0
         {
             previews[largest].image = nil
         }

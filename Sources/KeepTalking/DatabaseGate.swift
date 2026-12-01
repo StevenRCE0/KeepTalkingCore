@@ -114,10 +114,18 @@ public struct KeepTalkingDatabaseGateConfiguration: Sendable, Equatable {
 
 /// Task-local state the gate reads on entry.
 enum DatabaseGateContext {
+    enum PermitKind: Sendable {
+        case none
+        case read
+        case write
+    }
+
     /// Set for the whole of a granted operation, so a transaction's closure —
     /// or anything it awaits — that reaches the outer database again runs on
     /// the permit already held instead of queuing behind itself.
-    @TaskLocal static var isHoldingPermit = false
+    @TaskLocal static var heldPermit: PermitKind = .none
+
+    static var isHoldingPermit: Bool { heldPermit != .none }
 }
 
 /// Admission for one store: at most `total` operations at once, each lane

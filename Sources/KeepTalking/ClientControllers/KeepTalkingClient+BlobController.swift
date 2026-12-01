@@ -321,7 +321,10 @@ extension KeepTalkingClient {
             case .offer(let offered):
                 await pullOffered(offered, from: envelope.sender, in: envelope.context)
             case .pull(let item, let offset):
-                Task { await self.servePull(item, offset: offset, to: envelope.sender, in: envelope.context) }
+                trackBackgroundTask { [weak client = self] in
+                    guard !Task.isCancelled, let client else { return }
+                    await client.servePull(item, offset: offset, to: envelope.sender, in: envelope.context)
+                }
             case .unavailable(.attachment(let blobID)):
                 guard await blobPulls.isPulling(blobID, from: envelope.sender) else { return }
                 await blobPulls.finish(blobID)

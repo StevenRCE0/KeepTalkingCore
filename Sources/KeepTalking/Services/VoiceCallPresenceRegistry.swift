@@ -8,7 +8,7 @@ import Foundation
 /// has NOT started their own voice session can still observe, via this
 /// registry, that there's a call in progress in a given context. The
 /// chat toolbar uses it to light the Voice button.
-public final class KeepTalkingVoiceCallPresenceRegistry: @unchecked Sendable {
+public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
     /// One row per active call participant.
     public struct Participant: Hashable, Sendable {
         public let nodeID: UUID
@@ -17,33 +17,33 @@ public final class KeepTalkingVoiceCallPresenceRegistry: @unchecked Sendable {
         }
     }
 
+    /// Observation-tracked snapshot of participants per context.
+    public let state: KeepTalkingStateSignal<[UUID: Set<Participant>]>
+
     /// Emits after every mutation with the affected contextID. Owned by the
     /// client's signal box (`voiceCallPresenceChanges`); the registry only
     /// writes it, so hosts subscribe on the client, not here.
     let changes: KeepTalkingSignal<UUID>
 
-    private let lock = NSLock()
-    private var byContext: [UUID: Set<Participant>] = [:]
-
-    public init(changes: KeepTalkingSignal<UUID> = .init()) {
+    public init(
+        state: KeepTalkingStateSignal<[UUID: Set<Participant>]> = .init([:]),
+        changes: KeepTalkingSignal<UUID> = .init()
+    ) {
+        self.state = state
         self.changes = changes
     }
 
     /// Current participants in `contextID`. Returns an empty set when
     /// nothing is known.
     public func participants(in contextID: UUID) -> Set<Participant> {
-        lock.withLock {
-            byContext[contextID] ?? []
-        }
+        state.current[contextID] ?? []
     }
 
-    /// True if any peer (other than `excluding`) has announced an active
+    /// True if any peer (other than `localNodeID`) has announced an active
     /// call in `contextID`. Convenience for the toolbar button glow.
-    public func hasJoinableCall(in contextID: UUID, excluding self: UUID) -> Bool {
-        lock.withLock {
-            guard let entries = byContext[contextID] else { return false }
-            return entries.contains { $0.nodeID != `self` }
-        }
+    public func hasJoinableCall(in contextID: UUID, excluding localNodeID: UUID) -> Bool {
+        guard let entries = state.current[contextID] else { return false }
+        return entries.contains { $0.nodeID != localNodeID }
     }
 
     /// Called by the envelope handler when a `voiceCallStarted` lands.
@@ -51,8 +51,9 @@ public final class KeepTalkingVoiceCallPresenceRegistry: @unchecked Sendable {
     @discardableResult
     public func recordStarted(contextID: UUID, nodeID: UUID) -> Bool {
         let participant = Participant(nodeID: nodeID)
-        let changed: Bool = lock.withLock {
-            byContext[contextID, default: []].insert(participant).inserted
+        let changed = state.mutate { byContext -> (Bool, Bool) in
+            let inserted = byContext[contextID, default: []].insert(participant).inserted
+            return (inserted, inserted)
         }
         if changed { changes.send(contextID) }
         return changed
@@ -62,12 +63,12 @@ public final class KeepTalkingVoiceCallPresenceRegistry: @unchecked Sendable {
     @discardableResult
     public func recordEnded(contextID: UUID, nodeID: UUID) -> Bool {
         let participant = Participant(nodeID: nodeID)
-        let changed: Bool = lock.withLock {
-            guard byContext[contextID]?.remove(participant) != nil else { return false }
+        let changed = state.mutate { byContext -> (Bool, Bool) in
+            guard byContext[contextID]?.remove(participant) != nil else { return (false, false) }
             if byContext[contextID]?.isEmpty == true {
                 byContext.removeValue(forKey: contextID)
             }
-            return true
+            return (true, true)
         }
         if changed { changes.send(contextID) }
         return changed
@@ -87,7 +88,7 @@ public final class KeepTalkingVoiceCallPresenceRegistry: @unchecked Sendable {
     /// timeout). A peer that merely missed a beat stays online and is untouched.
     @discardableResult
     public func retainOnline(_ online: Set<UUID>) -> [UUID] {
-        let touched: [UUID] = lock.withLock {
+        let touched = state.mutate { byContext -> ([UUID], Bool) in
             var hits: [UUID] = []
             for (contextID, entries) in byContext {
                 let live = entries.filter { online.contains($0.nodeID) }
@@ -99,7 +100,7 @@ public final class KeepTalkingVoiceCallPresenceRegistry: @unchecked Sendable {
                 }
                 hits.append(contextID)
             }
-            return hits
+            return (hits, !hits.isEmpty)
         }
         for contextID in touched { changes.send(contextID) }
         return touched

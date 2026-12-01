@@ -1,5 +1,6 @@
 import Foundation
 import MCP
+import NIOConcurrencyHelpers
 
 /// Bridge that lets `FilesystemActionManager` stream a host file back to the
 /// caller as a one-time encrypted blob (OTB). Replaces the old context-attachment
@@ -31,8 +32,14 @@ public struct FilesystemTransferBridge: Sendable {
 
 /// Reference-type holder that lets `KeepTalkingClient` inject the bridge after its own init
 /// completes (avoiding a use-before-initialized error on `self`).
-final class FilesystemTransferBridgeBox: @unchecked Sendable {
-    var bridge: FilesystemTransferBridge?
+final class FilesystemTransferBridgeBox: Sendable {
+    private let storage = NIOLockedValueBox<FilesystemTransferBridge?>(nil)
+
+    var bridge: FilesystemTransferBridge? {
+        get { storage.withLockedValue { $0 } }
+        set { storage.withLockedValue { $0 = newValue } }
+    }
+
     init() {}
 }
 
@@ -479,8 +486,7 @@ public actor FilesystemActionManager {
 
         // Boundary on a path separator so a sibling like `<root>-secrets` can't
         // satisfy a bare prefix check and escape the sandbox.
-        let rootWithSep = rootResolved.hasSuffix("/") ? rootResolved : rootResolved + "/"
-        guard resolved == rootResolved || resolved.hasPrefix(rootWithSep) else {
+        guard PathContainment.isWithin(path: resolved, root: rootResolved) else {
             throw FilesystemActionManagerError.pathOutsideRoot(path)
         }
 
@@ -488,10 +494,7 @@ public actor FilesystemActionManager {
         // but points outside it. Resolve symlinks on both sides and re-verify, so
         // an in-root symlink can't be used to read/write outside the sandbox.
         // (Matches SkillManager+ToolCalls' containment.)
-        let realRoot = rootURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let realResolved = candidate.resolvingSymlinksInPath().standardizedFileURL.path
-        let realRootWithSep = realRoot.hasSuffix("/") ? realRoot : realRoot + "/"
-        guard realResolved == realRoot || realResolved.hasPrefix(realRootWithSep) else {
+        guard PathContainment.resolvedURL(candidate, containedIn: [rootURL]) != nil else {
             throw FilesystemActionManagerError.pathOutsideRoot(path)
         }
         return resolved

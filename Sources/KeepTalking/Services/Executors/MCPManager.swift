@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import MCP
+import NIOConcurrencyHelpers
 
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -123,16 +124,26 @@ public actor MCPManager {
 
         func receive() -> AsyncThrowingStream<Data, Error> {
             AsyncThrowingStream { continuation in
-                Task {
+                let task = Task { [weak transport = self, base] in
                     do {
                         let stream = await base.receive()
                         for try await data in stream {
-                            continuation.yield(await self.rewriteIncomingMessageData(data))
+                            try Task.checkCancellation()
+                            guard let transport else {
+                                continuation.finish()
+                                return
+                            }
+                            continuation.yield(await transport.rewriteIncomingMessageData(data))
                         }
+                        continuation.finish()
+                    } catch is CancellationError {
                         continuation.finish()
                     } catch {
                         continuation.finish(throwing: error)
                     }
+                }
+                continuation.onTermination = { _ in
+                    task.cancel()
                 }
             }
         }
@@ -285,7 +296,7 @@ public actor MCPManager {
         }
     }
 
-    private final class StdioProcessHandle: @unchecked Sendable {
+    private final class StdioProcessHandle: Sendable {
         let processHandler: any MCPStdioProcessHandling
 
         init(processHandler: any MCPStdioProcessHandling) {
@@ -306,12 +317,20 @@ public actor MCPManager {
     private let toolCallGraceSeconds: TimeInterval
     /// Liveness poll cadence once a tool call exceeds its grace period.
     private let toolCallPollSeconds: TimeInterval
+    private struct PendingConnect {
+        let token: UUID
+        let task: Task<Void, Error>
+    }
+
     private var clientsByActionID: [UUID: Client] = [:]
+    /// Per-action monotonically increasing generation bumped on teardown/refresh
+    /// so stale in-flight connects never resurrect or overwrite newer state.
+    private var actionGenerationByID: [UUID: UInt64] = [:]
     /// In-flight connect tasks, keyed by action, so concurrent callers
     /// (callAction / listTools / lazy registration) share one connect instead of
     /// each building a second Client+transport+authorizer — which would otherwise
     /// double-prompt OAuth and leak the loser's transport.
-    private var connectingByActionID: [UUID: Task<Void, Error>] = [:]
+    private var connectingByActionID: [UUID: PendingConnect] = [:]
     /// Connect timeout for the per-action handshake. Generous because the
     /// `initialize` request can drive interactive OAuth — the SDK HTTP authorizer
     /// presenting a browser, or a stdio server (e.g. `npx mcp-remote`) running its
@@ -321,9 +340,9 @@ public actor MCPManager {
     private var stdioProcessesByActionID: [UUID: StdioProcessHandle] = [:]
     private var virtualToolNamesByActionID: [UUID: [String]] = [:]
     private var healthByActionID: [UUID: MCPActionHealth] = [:]
+    nonisolated public let actionHealth = KeepTalkingStateSignal<[UUID: MCPActionHealth]>([:])
     private var onActionToolsChanged: (@Sendable (UUID) async -> Void)?
     private var onLog: (@Sendable (String) -> Void)?
-    private var onHTTPAuthURL: (@Sendable (UUID, URL, String) async -> KeepTalkingMCPHTTPAuthResult)?
     /// Supplies a per-action OAuth authorizer for HTTP MCP transports so OAuth is
     /// driven in-protocol (the transport reacts to 401/403 → the authorizer →
     /// discovery/token/retry) instead of a bespoke preflight gate.
@@ -367,11 +386,10 @@ public actor MCPManager {
     }
 
     /// Sets the callback used to drive HTTP authentication flows for MCP actions.
+    /// Retained for source compatibility; HTTP OAuth flows now use `authorizerProvider`.
     public func setHTTPAuthURLHandler(
         _ handler: (@Sendable (UUID, URL, String) async -> KeepTalkingMCPHTTPAuthResult)?
-    ) {
-        onHTTPAuthURL = handler
-    }
+    ) {}
 
     /// Installs a factory that supplies a per-action `HTTPClientAuthorizer` for
     /// HTTP MCP transports. When set, the SDK transport performs OAuth in-band on
@@ -394,20 +412,20 @@ public actor MCPManager {
 
         if isVirtualRemoteAction(action) {
             virtualToolNamesByActionID[actionID] = virtualToolNames(for: action)
-            healthByActionID[actionID] = .virtualRemote
+            setHealth(.virtualRemote, for: actionID)
         } else {
             virtualToolNamesByActionID.removeValue(forKey: actionID)
             // Preserve `.connected`/`.failed` if a live client is already
             // tracked; otherwise mark it pending so the next `registerIfNeeded`
             // transitions it to `.connecting`.
             if action.disabled == true {
-                healthByActionID[actionID] = .disabled
+                setHealth(.disabled, for: actionID)
             } else if case .connected = healthByActionID[actionID] {
                 // keep
             } else if case .failed = healthByActionID[actionID] {
                 // keep
             } else {
-                healthByActionID[actionID] = .notRegistered
+                setHealth(.notRegistered, for: actionID)
             }
         }
 
@@ -415,29 +433,44 @@ public actor MCPManager {
         // track runtime client/process state here.
     }
 
+    private func bumpGeneration(for actionID: UUID) -> UInt64 {
+        let next = actionGenerationByID[actionID, default: 0] &+ 1
+        actionGenerationByID[actionID] = next
+        if let pending = connectingByActionID.removeValue(forKey: actionID) {
+            pending.task.cancel()
+        }
+        return next
+    }
+
+    private func isCurrentGeneration(_ actionID: UUID, generation: UInt64) -> Bool {
+        actionGenerationByID[actionID, default: 0] == generation
+    }
+
     /// Reconnects an MCP action after its configuration changes.
     public func refreshMCPAction(_ action: KeepTalkingAction) async throws {
         guard let actionID = action.id else {
             throw MCPManagerError.missingActionID
         }
-        if let existingClient = clientsByActionID[actionID] {
-            await existingClient.disconnect()
-            clientsByActionID.removeValue(forKey: actionID)
-        }
-        terminateStdioProcess(for: actionID)
+        _ = bumpGeneration(for: actionID)
+        let client = clientsByActionID.removeValue(forKey: actionID)
+        let process = stdioProcessesByActionID.removeValue(forKey: actionID)
+        virtualToolNamesByActionID.removeValue(forKey: actionID)
+        httpAuthorizersByActionID.removeValue(forKey: actionID)
+        Self.teardownClientDetached(client: client, process: process)
         // Reset prior health so registerMCPAction starts from a clean slate
         // rather than preserving a stale `.connected`/`.failed`.
-        healthByActionID.removeValue(forKey: actionID)
+        removeHealth(for: actionID)
         try await registerMCPAction(action)
     }
 
     /// Removes an MCP action and tears down any live client state.
     public func unregisterAction(actionID: UUID) async {
+        _ = bumpGeneration(for: actionID)
         let client = clientsByActionID.removeValue(forKey: actionID)
         let process = stdioProcessesByActionID.removeValue(forKey: actionID)
         virtualToolNamesByActionID.removeValue(forKey: actionID)
         httpAuthorizersByActionID.removeValue(forKey: actionID)
-        healthByActionID.removeValue(forKey: actionID)
+        removeHealth(for: actionID)
         Self.teardownClientDetached(client: client, process: process)
     }
 
@@ -445,11 +478,12 @@ public actor MCPManager {
     /// keeping the manager aware that the action exists. Used by the action
     /// controller when the persisted `disabled` flag flips to true.
     public func disableAction(actionID: UUID) async {
+        _ = bumpGeneration(for: actionID)
         let client = clientsByActionID.removeValue(forKey: actionID)
         let process = stdioProcessesByActionID.removeValue(forKey: actionID)
         virtualToolNamesByActionID.removeValue(forKey: actionID)
         httpAuthorizersByActionID.removeValue(forKey: actionID)
-        healthByActionID[actionID] = .disabled
+        setHealth(.disabled, for: actionID)
         Self.teardownClientDetached(client: client, process: process)
     }
 
@@ -515,19 +549,29 @@ public actor MCPManager {
         // Coalesce concurrent connects for the same action onto one task so a
         // single OAuth consent runs (not one per caller) and no transport leaks.
         if let existing = connectingByActionID[actionID] {
-            try await existing.value
+            try await existing.task.value
             return
         }
-        let connectTask = Task<Void, Error> { [weak self] in
-            guard let self else { return }
-            try await self.connectActionClient(actionID: actionID, action: action)
+        let generation = actionGenerationByID[actionID, default: 0]
+        let token = UUID()
+        let connectTask = Task<Void, Error> { [weak manager = self] in
+            guard let manager else { return }
+            try await manager.connectActionClient(
+                actionID: actionID,
+                action: action,
+                generation: generation
+            )
         }
-        connectingByActionID[actionID] = connectTask
+        connectingByActionID[actionID] = PendingConnect(token: token, task: connectTask)
         do {
             try await connectTask.value
-            connectingByActionID[actionID] = nil
+            if connectingByActionID[actionID]?.token == token {
+                connectingByActionID.removeValue(forKey: actionID)
+            }
         } catch {
-            connectingByActionID[actionID] = nil
+            if connectingByActionID[actionID]?.token == token {
+                connectingByActionID.removeValue(forKey: actionID)
+            }
             throw error
         }
     }
@@ -834,61 +878,83 @@ public actor MCPManager {
         transport: any Transport,
         timeoutSeconds: TimeInterval
     ) async throws -> Initialize.Result {
+        try Task.checkCancellation()
         let timeoutNanos = UInt64(max(timeoutSeconds, 1) * 1_000_000_000)
-        actor CompletionState {
-            private var completed = false
 
-            func markCompleted() -> Bool {
-                guard !completed else {
-                    return false
-                }
-                completed = true
-                return true
-            }
+        struct ConnectRaceState: Sendable {
+            var settled = false
+            var continuation: CheckedContinuation<Initialize.Result, Error>?
+            var connectTask: Task<Void, Never>?
+            var timeoutTask: Task<Void, Never>?
         }
 
-        let state = CompletionState()
+        let raceState = NIOLockedValueBox(ConnectRaceState())
 
-        return try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<Initialize.Result, Error>) in
-            let connectTask = Task {
-                do {
-                    let initialization = try await client.connect(transport: transport)
-                    guard await state.markCompleted() else {
-                        return
+        @Sendable
+        func settle(_ result: Result<Initialize.Result, Error>) {
+            let extracted = raceState.withLockedValue {
+                state -> (
+                    CheckedContinuation<Initialize.Result, Error>?,
+                    Task<Void, Never>?,
+                    Task<Void, Never>?
+                )? in
+                guard !state.settled else { return nil }
+                state.settled = true
+                let continuation = state.continuation
+                let connectTask = state.connectTask
+                let timeoutTask = state.timeoutTask
+                state.continuation = nil
+                state.connectTask = nil
+                state.timeoutTask = nil
+                return (continuation, connectTask, timeoutTask)
+            }
+            guard let (continuation, connectTask, timeoutTask) = extracted else { return }
+            timeoutTask?.cancel()
+            connectTask?.cancel()
+            continuation?.resume(with: result)
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Initialize.Result, Error>) in
+                let started = raceState.withLockedValue { state -> Bool in
+                    guard !state.settled, !Task.isCancelled else {
+                        state.settled = true
+                        return false
                     }
-                    continuation.resume(returning: initialization)
-                } catch {
-                    guard await state.markCompleted() else {
-                        return
+                    state.continuation = continuation
+                    state.connectTask = Task {
+                        do {
+                            let initialization = try await client.connect(transport: transport)
+                            settle(.success(initialization))
+                        } catch {
+                            settle(.failure(error))
+                        }
                     }
-                    continuation.resume(throwing: error)
+                    state.timeoutTask = Task {
+                        do {
+                            try await Task.sleep(nanoseconds: timeoutNanos)
+                        } catch {
+                            return
+                        }
+                        settle(.failure(MCPManagerError.connectionTimedOut(timeoutSeconds)))
+                    }
+                    return true
+                }
+                if !started {
+                    continuation.resume(throwing: CancellationError())
                 }
             }
-
-            Task {
-                do {
-                    try await Task.sleep(nanoseconds: timeoutNanos)
-                } catch {
-                    return
-                }
-                connectTask.cancel()
-                guard await state.markCompleted() else {
-                    return
-                }
-                continuation.resume(
-                    throwing: MCPManagerError.connectionTimedOut(timeoutSeconds)
-                )
-            }
+        } onCancel: {
+            settle(.failure(CancellationError()))
         }
     }
 
     private func connectStdioAction(
-        actionID: UUID,
-        client: Client,
         command: [String],
-        environment: [String: String]
-    ) async throws {
+        environment: [String: String],
+        actionID: UUID
+    ) async throws -> (client: Client, process: StdioProcessHandle) {
         guard !command.isEmpty else {
             throw MCPManagerError.invalidStdioCommand
         }
@@ -896,12 +962,19 @@ public actor MCPManager {
             throw MCPManagerError.stdioUnavailableOnThisPlatform
         }
 
+        let clientName =
+            "KeepTalking:\(nodeConfig.node.uuidString):\(actionID.uuidString)"
+        let client = Self.makeClient(name: clientName)
+
         #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
         let launched = try await stdioTransportLauncher.launchTransport(
             command: command,
             environment: environment,
-            stderrHandler: { [weak self] data in
-                Task { await self?.logStdioStderr(actionID: actionID, data: data) }
+            stderrHandler: { [weak manager = self] data in
+                Task {
+                    guard let manager else { return }
+                    await manager.logStdioStderr(actionID: actionID, data: data)
+                }
             },
             sandboxPolicy: nil
         )
@@ -909,8 +982,11 @@ public actor MCPManager {
         let launched = try await stdioTransportLauncher.launchTransport(
             command: command,
             environment: environment
-        ) { [weak self] data in
-            Task { await self?.logStdioStderr(actionID: actionID, data: data) }
+        ) { [weak manager = self] data in
+            Task {
+                guard let manager else { return }
+                await manager.logStdioStderr(actionID: actionID, data: data)
+            }
         }
         #endif
         let launchedTransport = IncrementingRequestIDTransport(
@@ -930,7 +1006,7 @@ public actor MCPManager {
 
                 group.addTask {
                     while true {
-                        if Task.isCancelled { return }
+                        try Task.checkCancellation()
                         if let status = launchedProcessHandler.terminationStatus() {
                             throw MCPManagerError.stdioProcessExitedEarly(
                                 command: command,
@@ -947,11 +1023,10 @@ public actor MCPManager {
                 group.cancelAll()
             }
 
-            stdioProcessesByActionID[actionID] = StdioProcessHandle(
-                processHandler: launchedProcessHandler
-            )
+            return (client, StdioProcessHandle(processHandler: launchedProcessHandler))
         } catch {
             launchedProcessHandler.terminate()
+            await client.disconnect()
             throw error
         }
     }
@@ -1131,13 +1206,9 @@ public actor MCPManager {
         clientName: String,
         url: URL,
         bundleHeaders: [String: String]
-    ) async throws -> Client {
+    ) async throws -> (client: Client, authorizer: (authorizer: any HTTPClientAuthorizer, endpoint: URL)?) {
         let authorizer = await authorizerProvider?(actionID, url)
-        if let authorizer {
-            httpAuthorizersByActionID[actionID] = (authorizer, url)
-        } else {
-            httpAuthorizersByActionID.removeValue(forKey: actionID)
-        }
+        let recordedAuthorizer = authorizer.map { ($0, url) }
 
         if let authorizer {
             try await resolveStreamAuthorizationChallenge(
@@ -1172,7 +1243,7 @@ public actor MCPManager {
                 operationKey: Initialize.name
             )
         else {
-            return client
+            return (client, recordedAuthorizer)
         }
 
         await client.disconnect()
@@ -1189,13 +1260,17 @@ public actor MCPManager {
             ),
             timeoutSeconds: interactiveConnectTimeoutSeconds
         )
-        return authenticatedClient
+        return (authenticatedClient, recordedAuthorizer)
     }
 
     private func connectActionClient(
         actionID: UUID,
-        action: KeepTalkingAction
+        action: KeepTalkingAction,
+        generation: UInt64
     ) async throws {
+        guard isCurrentGeneration(actionID, generation: generation), !Task.isCancelled else {
+            throw CancellationError()
+        }
         guard clientsByActionID[actionID] == nil else {
             return
         }
@@ -1203,50 +1278,93 @@ public actor MCPManager {
             throw MCPManagerError.invalidAction
         }
 
-        healthByActionID[actionID] = .connecting
+        setHealth(.connecting, for: actionID)
 
         let clientName =
             "KeepTalking:\(nodeConfig.node.uuidString):\(actionID.uuidString)"
         let client: Client
+        let stdioProcess: StdioProcessHandle?
+        let httpAuthorizer: (authorizer: any HTTPClientAuthorizer, endpoint: URL)?
 
         do {
             switch mcpBundle.service {
                 case .stdio(let command, let environment):
-                    let stdioClient = Self.makeClient(name: clientName)
-                    try await connectStdioAction(
-                        actionID: actionID,
-                        client: stdioClient,
+                    let connected = try await connectStdioAction(
                         command: command,
-                        environment: environment
+                        environment: environment,
+                        actionID: actionID
                     )
-                    client = stdioClient
+                    client = connected.client
+                    stdioProcess = connected.process
+                    httpAuthorizer = nil
                 case .http(let url, _, let headers, _):
-                    client = try await connectHTTPAction(
+                    let connected = try await connectHTTPAction(
                         actionID: actionID,
                         clientName: clientName,
                         url: url,
                         bundleHeaders: headers
                     )
+                    client = connected.client
+                    stdioProcess = nil
+                    httpAuthorizer = connected.authorizer
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            // Surface the failure so node-status sync can advertise the
-            // action as `.failed(reason:)` instead of silently going dark.
-            healthByActionID[actionID] = .failed(reason: Self.failureReason(error))
+            if isCurrentGeneration(actionID, generation: generation) {
+                // Surface the failure so node-status sync can advertise the
+                // action as `.failed(reason:)` instead of silently going dark.
+                setHealth(.failed(reason: Self.failureReason(error)), for: actionID)
+            }
             throw error
+        }
+
+        guard isCurrentGeneration(actionID, generation: generation), !Task.isCancelled else {
+            Self.teardownClientDetached(client: client, process: stdioProcess)
+            throw CancellationError()
         }
 
         await registerToolListChangeHandler(
             actionID: actionID,
             client: client
         )
+
+        guard isCurrentGeneration(actionID, generation: generation), !Task.isCancelled else {
+            Self.teardownClientDetached(client: client, process: stdioProcess)
+            throw CancellationError()
+        }
+
         clientsByActionID[actionID] = client
+        if let stdioProcess {
+            stdioProcessesByActionID[actionID] = stdioProcess
+        }
+        if let httpAuthorizer {
+            httpAuthorizersByActionID[actionID] = httpAuthorizer
+        } else {
+            httpAuthorizersByActionID.removeValue(forKey: actionID)
+        }
 
         // Cache initial tool list eagerly so node-status broadcasts can
         // include `tools` without paying a network round-trip per build.
         // Failure here downgrades to `.connected(tools: [])` rather than
         // `.failed` — the connection itself is up.
         let initialTools = (try? await client.listTools().tools.map(\.name).sorted()) ?? []
-        healthByActionID[actionID] = .connected(tools: initialTools)
+        guard isCurrentGeneration(actionID, generation: generation),
+            clientsByActionID[actionID] === client
+        else {
+            return
+        }
+        setHealth(.connected(tools: initialTools), for: actionID)
+    }
+
+    private func setHealth(_ health: MCPActionHealth, for actionID: UUID) {
+        healthByActionID[actionID] = health
+        actionHealth.send(ifChanged: healthByActionID)
+    }
+
+    private func removeHealth(for actionID: UUID) {
+        healthByActionID.removeValue(forKey: actionID)
+        actionHealth.send(ifChanged: healthByActionID)
     }
 
     private static func failureReason(_ error: any Error) -> String {
@@ -1275,7 +1393,7 @@ public actor MCPManager {
         // Refresh the cached tool list so health stays consistent with what
         // node-status will advertise on the next broadcast.
         if let refreshed = try? await client.listTools().tools.map(\.name).sorted() {
-            healthByActionID[actionID] = .connected(tools: refreshed)
+            setHealth(.connected(tools: refreshed), for: actionID)
         }
         guard let onActionToolsChanged else {
             return

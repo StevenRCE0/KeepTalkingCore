@@ -193,6 +193,10 @@ public struct KeepTalkingActionDescriptor: Codable, Sendable {
     /// this map falls back to the legacy rule (read always; write only when the
     /// policy's verbs include `.write`). `nil` preserves pre-direction behavior.
     public var directoryDirections: [String: KeepTalkingResourceDirection]?
+    /// Additional resource scopes merged alongside `object` (for example `.urls`
+    /// or `.command` grants paired with a `.filePaths` primary object) so
+    /// multi-kind grant resolution preserves every resource constraint.
+    public var additionalResources: [KeepTalkingActionResource]?
 
     public init(
         subject: KeepTalkingActionResourceWithDescription? = nil,
@@ -201,7 +205,8 @@ public struct KeepTalkingActionDescriptor: Codable, Sendable {
         objects: [KeepTalkingActionObject]? = nil,
         environment: [String: String]? = nil,
         directories: [String: URL]? = nil,
-        directoryDirections: [String: KeepTalkingResourceDirection]? = nil
+        directoryDirections: [String: KeepTalkingResourceDirection]? = nil,
+        additionalResources: [KeepTalkingActionResource]? = nil
     ) {
         self.subject = subject
         self.action = action
@@ -210,13 +215,14 @@ public struct KeepTalkingActionDescriptor: Codable, Sendable {
         self.environment = environment
         self.directories = directories
         self.directoryDirections = directoryDirections
+        self.additionalResources = additionalResources
     }
 
     /// Whether this descriptor carries enough information to compile a sandbox policy.
     public var hasSandboxConstraints: Bool {
         action?.verbs != nil
-            && (object?.resource != nil || directories?.isEmpty == false
-                || objects?.isEmpty == false)
+            && (object?.resource != nil || !(additionalResources ?? []).isEmpty
+                || directories?.isEmpty == false || objects?.isEmpty == false)
     }
 
     /// File objects flowing a given direction (the unit OTB transfers + grants

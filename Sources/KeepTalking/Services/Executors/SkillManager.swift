@@ -179,27 +179,36 @@ public actor SkillManager {
 
         var latestAssistantText: String?
         let scriptTrace = SkillScriptTraceCollector()
+        let nativeToolExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])?
+        if aiConnector.capabilities.executesToolsNatively {
+            nativeToolExecutor = { [weak manager = self] toolCalls in
+                try Task.checkCancellation()
+                guard let manager else { return [] }
+                return try await manager.executeSkillToolCalls(
+                    toolCalls,
+                    actionID: actionID,
+                    skillDirectory: skillBundle.directory,
+                    manifestContext: resolvedContext,
+                    sandboxPolicy: sandboxPolicy,
+                    scriptTrace: scriptTrace,
+                    attachmentsDir: attachmentsDir,
+                    manifest: manifest,
+                    workspaceDirectory: workspaceDirectory
+                )
+            }
+        } else {
+            nativeToolExecutor = nil
+        }
+
         for _ in 0..<8 {
+            try Task.checkCancellation()
             let turn = try await aiConnector.completeTurn(
                 messages: messages,
                 tools: tools,
                 model: model,
                 toolChoice: nil,
                 stage: .execution,
-                toolExecutor: { [weak self] toolCalls in
-                    guard let self = self else { return [] }
-                    return try await self.executeSkillToolCalls(
-                        toolCalls,
-                        actionID: actionID,
-                        skillDirectory: skillBundle.directory,
-                        manifestContext: resolvedContext,
-                        sandboxPolicy: sandboxPolicy,
-                        scriptTrace: scriptTrace,
-                        attachmentsDir: attachmentsDir,
-                        manifest: manifest,
-                        workspaceDirectory: workspaceDirectory
-                    )
-                }
+                toolExecutor: nativeToolExecutor
             )
 
             if let assistantMessage = assistantMessage(from: turn) {
@@ -211,6 +220,7 @@ public actor SkillManager {
                 latestAssistantText = assistantText
             }
 
+            if turn.toolsExecutedNatively { break }
             guard !turn.toolCalls.isEmpty else { break }
 
             messages.append(

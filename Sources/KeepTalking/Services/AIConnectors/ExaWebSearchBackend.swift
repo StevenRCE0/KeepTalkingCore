@@ -146,9 +146,11 @@ public struct ExaWebSearchBackend: StandaloneWebSearchBackend, StandaloneWebFetc
             .joined(separator: "\n")
     }
 
+    private static let baseURL = URL(string: "https://api.exa.ai")!
+
     private func post(path: String, body: some Encodable, timeout: TimeInterval) async throws -> Data {
         var request = URLRequest(
-            url: URL(string: "https://api.exa.ai/\(path)")!,
+            url: Self.baseURL.appendingPathComponent(path),
             timeoutInterval: timeout
         )
         request.httpMethod = "POST"
@@ -162,15 +164,17 @@ public struct ExaWebSearchBackend: StandaloneWebSearchBackend, StandaloneWebFetc
         request.httpBody = try JSONEncoder().encode(body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
+        guard let http = response as? HTTPURLResponse else {
+            throw ExaWebSearchBackendError.apiError(0, "Invalid HTTP response.")
+        }
 
-        guard statusCode == 200 else {
+        guard (200..<300).contains(http.statusCode) else {
             let message =
                 (try? JSONDecoder().decode(APIErrorBody.self, from: data))
                 .map(\.resolvedMessage)
-                ?? String(data: data, encoding: .utf8)
-                ?? HTTPURLResponse.localizedString(forStatusCode: statusCode)
-            throw ExaWebSearchBackendError.apiError(statusCode, message)
+                ?? String(data: data, encoding: .utf8).flatMap { $0.isEmpty ? nil : $0 }
+                ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            throw ExaWebSearchBackendError.apiError(http.statusCode, message)
         }
         return data
     }

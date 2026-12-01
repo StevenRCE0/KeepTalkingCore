@@ -11,8 +11,6 @@ extension KeepTalkingClient {
     private static let actionCallResultPollSeconds: TimeInterval = 5
     private static let actionCallAckTimeoutSeconds: TimeInterval = 4
     private static let actionCallAckRetryLimit = 2
-    private static let actionCallDeliveryCacheLimit = 32
-    private static let completedIncomingActionCallCacheLimit = 32
 
     public func deliveryNodeID(forRemoteOwnerNodeID ownerNodeID: UUID) async throws
         -> UUID
@@ -74,39 +72,15 @@ extension KeepTalkingClient {
 
     private static func deliveryNodeID(
         forRemoteOwnerNodeID ownerNodeID: UUID,
-        on database: any Database,
-        visited: Set<UUID> = []
+        on database: any Database
     ) async throws -> UUID {
-        return ownerNodeID
-        // TODO: Very interesting walking logic, leave it for another day...Not hopping now.
-        //        if visited.contains(ownerNodeID) {
-        //            return ownerNodeID
-        //        }
-        //
-        //        let ownerRelations = try await KeepTalkingNodeRelation.query(on: database)
-        //            .filter(\.$to.$id, .equal, ownerNodeID)
-        //            .all()
-        //            .filter { $0.relationship == .owner }
-        //            .sorted { lhs, rhs in
-        //                lhs.$from.id.uuidString < rhs.$from.id.uuidString
-        //            }
-        //
-        //        guard let ownerRelation = ownerRelations.first else {
-        //            return ownerNodeID
-        //        }
-        //
-        //        var nextVisited = visited
-        //        nextVisited.insert(ownerNodeID)
-        //        return try await deliveryNodeID(
-        //            forRemoteOwnerNodeID: ownerRelation.$from.id,
-        //            on: database,
-        //            visited: nextVisited
-        //        )
+        ownerNodeID
     }
 
     func executeActionCallRequest(
         _ request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext?,
+        approvedByContinuation: Bool = false,
         onAcknowledgement:
             (@Sendable (KeepTalkingRequestAckState, String?) async -> Void)? =
             nil,
@@ -138,6 +112,7 @@ extension KeepTalkingClient {
             await performActionCallRequest(
                 request,
                 context: context,
+                approvedByContinuation: approvedByContinuation,
                 onAcknowledgement: onAcknowledgement,
                 assistantPublisher: assistantPublisher,
                 toolHintPublisher: toolHintPublisher
@@ -148,6 +123,7 @@ extension KeepTalkingClient {
     private func performActionCallRequest(
         _ request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext?,
+        approvedByContinuation: Bool,
         onAcknowledgement:
             (@Sendable (KeepTalkingRequestAckState, String?) async -> Void)?,
         assistantPublisher: AIOrchestrator.AssistantPublisher?,
@@ -158,7 +134,8 @@ extension KeepTalkingClient {
         do {
             (action, grant) = try await prepareActionCallExecution(
                 request,
-                context: context
+                context: context,
+                approvedByContinuation: approvedByContinuation
             )
         } catch {
             if let onAcknowledgement {
@@ -514,7 +491,8 @@ extension KeepTalkingClient {
 
     private func prepareActionCallExecution(
         _ request: KeepTalkingActionCallRequest,
-        context: KeepTalkingContext?
+        context: KeepTalkingContext?,
+        approvedByContinuation: Bool = false
     ) async throws -> (KeepTalkingAction, KeepTalkingActionScope) {
         let action = try await resolveLocalActionForExecution(
             actionID: request.call.action
@@ -556,14 +534,11 @@ extension KeepTalkingClient {
             )
         }
 
-        // blockingAuthorisation actions from remote callers are now handled via
-        // the agentTurnContinuation message channel — the remote agent suspends
-        // and B's user responds in-chat.  If this path is reached for such an
-        // action it means a legacy or local caller is executing it; fall through
-        // to normal execution in that case (local callers still use the approval
-        // handler).
+        // Actions requiring blocking authorisation must be explicitly approved
+        // via the continuation flow or the local actionApprovalHandler — never
+        // bypassed simply because `callerNodeID != config.node`.
         if action.blockingAuthorisation == true,
-            request.callerNodeID == config.node
+            !approvedByContinuation
         {
             // Fail closed. An action that declares blockingAuthorisation must
             // not execute unattended, so a missing handler — or a context we
@@ -600,7 +575,6 @@ extension KeepTalkingClient {
     ) async throws {
         let requestID = request.id.uuidString.lowercased()
         let actionID = request.call.action.uuidString.lowercased()
-        let inFlightTask: Task<KeepTalkingActionCallResult, Never>
 
         // An envelope off the wire can never legitimately claim to be from this
         // node. A local call short-circuits before transport — `dispatchActionCall`
@@ -636,47 +610,30 @@ extension KeepTalkingClient {
             return
         }
 
-        // A cancel that raced ahead of this request short-circuits it (no spawn).
-        if consumeCancelledBeforeArrival(for: request) {
-            onLog?(
-                "[action-call/cancel] request=\(requestID) cancelled before arrival; short-circuiting"
-            )
-            let cancelled = Self.actionCallCancelledResult(request)
-            finalizeIncomingActionCall(requestID: request.id, result: cancelled)
-            try await sendIncomingActionCallResult(
-                cancelled, requestID: requestID, actionID: actionID)
-            return
+        enum IncomingActionDecision {
+            case cancelledBeforeArrival
+            case cached(KeepTalkingActionCallResult)
+            case join(Task<KeepTalkingActionCallResult, Never>)
+            case started(Task<KeepTalkingActionCallResult, Never>)
         }
 
-        if let cachedResult = cachedIncomingActionCallResult(for: request.id) {
-            onLog?(
-                "[action-call/request] duplicate completed request=\(requestID) action=\(actionID) resending cached result"
-            )
-            try await sendIncomingActionCallResult(
-                cachedResult,
-                requestID: requestID,
-                actionID: actionID
-            )
-            return
-        }
+        // Check pre-arrival cancel, completed cache, in-flight task, and task
+        // registration atomically under one lock acquisition so duplicate
+        // deliveries never double-execute and late cancels never miss.
+        let decision = actionCallState.withLockedValue { state -> IncomingActionDecision in
+            if state.cancelledBeforeArrival[request.id] == request.callerNodeID {
+                state.cancelledBeforeArrival.removeValue(forKey: request.id)
+                return .cancelledBeforeArrival
+            }
+            if let cachedResult = state.completedIncoming[request.id] {
+                return .cached(cachedResult)
+            }
+            if let existingTask = state.inFlightIncoming[request.id] {
+                return .join(existingTask)
+            }
 
-        let existingTask = existingIncomingActionCallTask(for: request.id)
-        if let existingTask {
-            onLog?(
-                "[action-call/request] duplicate in-flight request=\(requestID) action=\(actionID) joining existing execution"
-            )
-            await sendActionCallAcknowledgementBestEffort(
-                request,
-                state: .accepted,
-                message: "Request is already running on target node."
-            )
-            inFlightTask = existingTask
-        } else {
-            onLog?(
-                "[action-call/request] handling request=\(requestID) action=\(actionID) caller=\(request.callerNodeID.uuidString.lowercased()) context=\(request.contextID.uuidString.lowercased())"
-            )
-            let createdTask = Task { [weak self] in
-                guard let self else {
+            let createdTask = Task<KeepTalkingActionCallResult, Never> { [weak client = self] in
+                guard let client else {
                     return Self.actionCallErrorResult(
                         request,
                         error: KeepTalkingClientError.actionCallTimeout(
@@ -685,13 +642,13 @@ extension KeepTalkingClient {
                     )
                 }
                 do {
-                    let context = try await self.requireContext(request.contextID)
+                    let context = try await client.requireContext(request.contextID)
                     let execute: @Sendable () async -> KeepTalkingActionCallResult = {
-                        await self.executeActionCallRequest(
+                        await client.executeActionCallRequest(
                             request,
                             context: context,
                             onAcknowledgement: { state, message in
-                                await self.sendActionCallAcknowledgementBestEffort(
+                                await client.sendActionCallAcknowledgementBestEffort(
                                     request,
                                     state: state,
                                     message: message
@@ -703,11 +660,11 @@ extension KeepTalkingClient {
                     // other kind runs inline — the caller's ACT loop owns it. A
                     // local self-call also runs inline: re-entering the context
                     // queue would deadlock behind the caller's own run.
-                    if request.callerNodeID != self.config.node,
-                        await self.isSkillAction(request.call.action)
+                    if request.callerNodeID != client.config.node,
+                        await client.isSkillAction(request.call.action)
                     {
                         do {
-                            return try await self.delegationCoordinator.runDelegatedSync(
+                            return try await client.delegationCoordinator.runDelegatedSync(
                                 contextID: request.contextID,
                                 label: "delegated action \(actionID)",
                                 work: execute
@@ -718,7 +675,7 @@ extension KeepTalkingClient {
                     }
                     return await execute()
                 } catch {
-                    await self.sendActionCallAcknowledgementBestEffort(
+                    await client.sendActionCallAcknowledgementBestEffort(
                         request,
                         state: .rejected,
                         message: error.localizedDescription
@@ -726,26 +683,64 @@ extension KeepTalkingClient {
                     return Self.actionCallErrorResult(request, error: error)
                 }
             }
-            storeIncomingActionCallTask(
-                createdTask, for: request.id, caller: request.callerNodeID)
-            inFlightTask = createdTask
+            state.inFlightIncoming[request.id] = createdTask
+            state.incomingCallers[request.id] = request.callerNodeID
+            return .started(createdTask)
         }
 
-        let result = await inFlightTask.value
-        finalizeIncomingActionCall(
-            requestID: request.id,
-            result: result
-        )
-        try await sendIncomingActionCallResult(
-            result,
-            requestID: requestID,
-            actionID: actionID
-        )
-        await runPrimitiveActionPostResultHookIfNeeded(
-            actionID: request.call.action,
-            call: request.call,
-            result: result
-        )
+        switch decision {
+            case .cancelledBeforeArrival:
+                onLog?(
+                    "[action-call/cancel] request=\(requestID) cancelled before arrival; short-circuiting"
+                )
+                let cancelled = Self.actionCallCancelledResult(request)
+                finalizeIncomingActionCall(requestID: request.id, result: cancelled)
+                try await sendIncomingActionCallResult(
+                    cancelled, requestID: requestID, actionID: actionID)
+            case .cached(let cachedResult):
+                onLog?(
+                    "[action-call/request] duplicate completed request=\(requestID) action=\(actionID) resending cached result"
+                )
+                try await sendIncomingActionCallResult(
+                    cachedResult,
+                    requestID: requestID,
+                    actionID: actionID
+                )
+            case .join(let existingTask):
+                onLog?(
+                    "[action-call/request] duplicate in-flight request=\(requestID) action=\(actionID) joining existing execution"
+                )
+                await sendActionCallAcknowledgementBestEffort(
+                    request,
+                    state: .accepted,
+                    message: "Request is already running on target node."
+                )
+                let result = await existingTask.value
+                try await sendIncomingActionCallResult(
+                    result,
+                    requestID: requestID,
+                    actionID: actionID
+                )
+            case .started(let createdTask):
+                onLog?(
+                    "[action-call/request] handling request=\(requestID) action=\(actionID) caller=\(request.callerNodeID.uuidString.lowercased()) context=\(request.contextID.uuidString.lowercased())"
+                )
+                let result = await createdTask.value
+                finalizeIncomingActionCall(
+                    requestID: request.id,
+                    result: result
+                )
+                try await sendIncomingActionCallResult(
+                    result,
+                    requestID: requestID,
+                    actionID: actionID
+                )
+                await runPrimitiveActionPostResultHookIfNeeded(
+                    actionID: request.call.action,
+                    call: request.call,
+                    result: result
+                )
+        }
     }
 
     private func isSkillAction(_ actionID: UUID) async -> Bool {
@@ -836,53 +831,14 @@ extension KeepTalkingClient {
         _ = resolvePendingActionCallAcknowledgement(acknowledgement)
     }
 
-    private func cachedIncomingActionCallResult(for requestID: UUID)
-        -> KeepTalkingActionCallResult?
-    {
-        actionCallQueue.sync {
-            completedIncomingActionCallResults[requestID]
-        }
-    }
-
-    private func existingIncomingActionCallTask(for requestID: UUID)
-        -> Task<KeepTalkingActionCallResult, Never>?
-    {
-        actionCallQueue.sync {
-            inFlightIncomingActionCalls[requestID]
-        }
-    }
-
-    private func storeIncomingActionCallTask(
-        _ task: Task<KeepTalkingActionCallResult, Never>,
-        for requestID: UUID,
-        caller: UUID
-    ) {
-        actionCallQueue.sync {
-            inFlightIncomingActionCalls[requestID] = task
-            incomingActionCallCallers[requestID] = caller
-        }
-    }
-
     private func finalizeIncomingActionCall(
         requestID: UUID,
         result: KeepTalkingActionCallResult
     ) {
-        actionCallQueue.sync {
-            inFlightIncomingActionCalls.removeValue(forKey: requestID)
-            incomingActionCallCallers.removeValue(forKey: requestID)
-            completedIncomingActionCallResults[requestID] = result
-            completedIncomingActionCallOrder.removeAll {
-                $0 == requestID
-            }
-            completedIncomingActionCallOrder.append(requestID)
-            while completedIncomingActionCallOrder.count
-                > Self.completedIncomingActionCallCacheLimit
-            {
-                let evicted = completedIncomingActionCallOrder.removeFirst()
-                completedIncomingActionCallResults.removeValue(
-                    forKey: evicted
-                )
-            }
+        actionCallState.withLockedValue { state in
+            state.inFlightIncoming.removeValue(forKey: requestID)
+            state.incomingCallers.removeValue(forKey: requestID)
+            state.completedIncoming.set(result, forKey: requestID)
         }
     }
 
@@ -1141,21 +1097,28 @@ extension KeepTalkingClient {
                                     KeepTalkingRequestAck, Error
                                 >
                             ) in
-                            self.actionCallQueue.sync {
-                                if let acknowledgement =
-                                    self
-                                    .consumeReceivedActionCallAcknowledgementLocked(
-                                        for: requestID
-                                    )
-                                {
-                                    continuation.resume(
-                                        returning: acknowledgement
-                                    )
-                                    return
+                            enum RegistrationOutcome {
+                                case cached(KeepTalkingRequestAck)
+                                case cancelled
+                                case pending
+                            }
+                            let outcome: RegistrationOutcome = self.actionCallState.withLockedValue { state in
+                                if let acknowledgement = state.receivedAcknowledgements.removeValue(forKey: requestID) {
+                                    return .cached(acknowledgement)
                                 }
-                                self.pendingActionCallAcknowledgements[
-                                    requestID
-                                ] = continuation
+                                if Task.isCancelled {
+                                    return .cancelled
+                                }
+                                state.pendingAcknowledgements[requestID] = continuation
+                                return .pending
+                            }
+                            switch outcome {
+                                case .cached(let acknowledgement):
+                                    continuation.resume(returning: acknowledgement)
+                                case .cancelled:
+                                    continuation.resume(throwing: CancellationError())
+                                case .pending:
+                                    break
                             }
                         }
                     },
@@ -1225,16 +1188,28 @@ extension KeepTalkingClient {
                             KeepTalkingActionCallResult, Error
                         >
                     ) in
-                    self.actionCallQueue.sync {
-                        if let cachedResult =
-                            self.consumeReceivedActionCallResultLocked(
-                                for: requestID
-                            )
-                        {
-                            continuation.resume(returning: cachedResult)
-                            return
+                    enum RegistrationOutcome {
+                        case cached(KeepTalkingActionCallResult)
+                        case cancelled
+                        case pending
+                    }
+                    let outcome: RegistrationOutcome = self.actionCallState.withLockedValue { state in
+                        if let cachedResult = state.receivedResults.removeValue(forKey: requestID) {
+                            return .cached(cachedResult)
                         }
-                        self.pendingActionCallResults[requestID] = continuation
+                        if Task.isCancelled {
+                            return .cancelled
+                        }
+                        state.pendingResults[requestID] = continuation
+                        return .pending
+                    }
+                    switch outcome {
+                        case .cached(let cachedResult):
+                            continuation.resume(returning: cachedResult)
+                        case .cancelled:
+                            continuation.resume(throwing: CancellationError())
+                        case .pending:
+                            break
                     }
                 }
             } onCancel: {
@@ -1252,34 +1227,41 @@ extension KeepTalkingClient {
     func resolvePendingActionCall(_ result: KeepTalkingActionCallResult)
         -> Bool
     {
-        actionCallQueue.sync {
-            if let continuation = pendingActionCallResults.removeValue(
-                forKey: result.requestID
-            ) {
-                continuation.resume(returning: result)
-                return true
+        let continuation: CheckedContinuation<KeepTalkingActionCallResult, Error>? =
+            actionCallState.withLockedValue { state in
+                if let continuation = state.pendingResults.removeValue(
+                    forKey: result.requestID
+                ) {
+                    return continuation
+                }
+                state.receivedResults.set(result, forKey: result.requestID)
+                return nil
             }
-
-            storeReceivedActionCallResultLocked(result)
+        guard let continuation else {
             return false
         }
+        continuation.resume(returning: result)
+        return true
     }
 
     func resolvePendingActionCallAcknowledgement(
         _ acknowledgement: KeepTalkingRequestAck
     ) -> Bool {
-        actionCallQueue.sync {
-            if let continuation =
-                pendingActionCallAcknowledgements
-                .removeValue(forKey: acknowledgement.requestID)
-            {
-                continuation.resume(returning: acknowledgement)
-                return true
+        let continuation: CheckedContinuation<KeepTalkingRequestAck, Error>? =
+            actionCallState.withLockedValue { state in
+                if let continuation = state.pendingAcknowledgements.removeValue(
+                    forKey: acknowledgement.requestID
+                ) {
+                    return continuation
+                }
+                state.receivedAcknowledgements.set(acknowledgement, forKey: acknowledgement.requestID)
+                return nil
             }
-
-            storeReceivedActionCallAcknowledgementLocked(acknowledgement)
+        guard let continuation else {
             return false
         }
+        continuation.resume(returning: acknowledgement)
+        return true
     }
 
     private func shouldUseWakeAssistedDelivery(for actionID: UUID) async -> Bool {
@@ -1299,135 +1281,62 @@ extension KeepTalkingClient {
     }
 
     func failPendingActionCall(requestID: UUID, error: Error) {
-        actionCallQueue.sync {
-            if let continuation = pendingActionCallResults.removeValue(
-                forKey: requestID
-            ) {
-                continuation.resume(throwing: error)
-            }
-            if let continuation =
-                pendingActionCallAcknowledgements
-                .removeValue(forKey: requestID)
-            {
-                continuation.resume(throwing: error)
-            }
+        let (resultCont, ackCont) = actionCallState.withLockedValue { state in
+            (
+                state.pendingResults.removeValue(forKey: requestID),
+                state.pendingAcknowledgements.removeValue(forKey: requestID)
+            )
         }
+        resultCont?.resume(throwing: error)
+        ackCont?.resume(throwing: error)
     }
 
     func failAllPendingActionCalls(error: Error) {
-        actionCallQueue.sync {
-            let pendingResults = pendingActionCallResults
-            let pendingAcknowledgements = pendingActionCallAcknowledgements
-            pendingActionCallResults.removeAll()
-            pendingActionCallAcknowledgements.removeAll()
-            receivedActionCallResults.removeAll()
-            receivedActionCallResultOrder.removeAll()
-            receivedActionCallAcknowledgements.removeAll()
-            receivedActionCallAcknowledgementOrder.removeAll()
-            for continuation in pendingResults.values {
-                continuation.resume(throwing: error)
-            }
-            for continuation in pendingAcknowledgements.values {
-                continuation.resume(throwing: error)
-            }
+        let (pendingResults, pendingAcknowledgements) = actionCallState.withLockedValue { state in
+            let results = Array(state.pendingResults.values)
+            let acks = Array(state.pendingAcknowledgements.values)
+            state.pendingResults.removeAll()
+            state.pendingAcknowledgements.removeAll()
+            state.receivedResults.removeAll()
+            state.receivedAcknowledgements.removeAll()
+            return (results, acks)
+        }
+        for continuation in pendingResults {
+            continuation.resume(throwing: error)
+        }
+        for continuation in pendingAcknowledgements {
+            continuation.resume(throwing: error)
         }
     }
 
     private func consumeReceivedActionCallAcknowledgement(for requestID: UUID)
         -> KeepTalkingRequestAck?
     {
-        actionCallQueue.sync {
-            consumeReceivedActionCallAcknowledgementLocked(for: requestID)
+        actionCallState.withLockedValue {
+            $0.receivedAcknowledgements.removeValue(forKey: requestID)
         }
-    }
-
-    private func consumeReceivedActionCallAcknowledgementLocked(
-        for requestID: UUID
-    ) -> KeepTalkingRequestAck? {
-        let acknowledgement = receivedActionCallAcknowledgements.removeValue(
-            forKey: requestID
-        )
-        if acknowledgement != nil {
-            receivedActionCallAcknowledgementOrder.removeAll {
-                $0 == requestID
-            }
-        }
-        return acknowledgement
     }
 
     private func cancelPendingActionCallAcknowledgement(requestID: UUID) {
-        actionCallQueue.sync {
-            guard
-                let continuation =
-                    pendingActionCallAcknowledgements
-                    .removeValue(forKey: requestID)
-            else {
-                return
-            }
-            continuation.resume(throwing: CancellationError())
+        let continuation = actionCallState.withLockedValue {
+            $0.pendingAcknowledgements.removeValue(forKey: requestID)
         }
-    }
-
-    private func storeReceivedActionCallAcknowledgementLocked(
-        _ acknowledgement: KeepTalkingRequestAck
-    ) {
-        receivedActionCallAcknowledgements[acknowledgement.requestID] =
-            acknowledgement
-        receivedActionCallAcknowledgementOrder.removeAll {
-            $0 == acknowledgement.requestID
-        }
-        receivedActionCallAcknowledgementOrder.append(
-            acknowledgement.requestID
-        )
-        while receivedActionCallAcknowledgementOrder.count
-            > Self.actionCallDeliveryCacheLimit
-        {
-            let evicted = receivedActionCallAcknowledgementOrder.removeFirst()
-            receivedActionCallAcknowledgements.removeValue(forKey: evicted)
-        }
+        continuation?.resume(throwing: CancellationError())
     }
 
     private func consumeReceivedActionCallResult(for requestID: UUID)
         -> KeepTalkingActionCallResult?
     {
-        actionCallQueue.sync {
-            consumeReceivedActionCallResultLocked(for: requestID)
+        actionCallState.withLockedValue {
+            $0.receivedResults.removeValue(forKey: requestID)
         }
     }
 
     private func cachedReceivedActionCallResult(for requestID: UUID)
         -> KeepTalkingActionCallResult?
     {
-        actionCallQueue.sync {
-            receivedActionCallResults[requestID]
-        }
-    }
-
-    private func consumeReceivedActionCallResultLocked(for requestID: UUID)
-        -> KeepTalkingActionCallResult?
-    {
-        let result = receivedActionCallResults.removeValue(forKey: requestID)
-        if result != nil {
-            receivedActionCallResultOrder.removeAll {
-                $0 == requestID
-            }
-        }
-        return result
-    }
-
-    private func storeReceivedActionCallResultLocked(
-        _ result: KeepTalkingActionCallResult
-    ) {
-        receivedActionCallResults[result.requestID] = result
-        receivedActionCallResultOrder.removeAll {
-            $0 == result.requestID
-        }
-        receivedActionCallResultOrder.append(result.requestID)
-        while receivedActionCallResultOrder.count
-            > Self.actionCallDeliveryCacheLimit
-        {
-            let evicted = receivedActionCallResultOrder.removeFirst()
-            receivedActionCallResults.removeValue(forKey: evicted)
+        actionCallState.withLockedValue {
+            $0.receivedResults[requestID]
         }
     }
 

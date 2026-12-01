@@ -1,16 +1,41 @@
 #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
 import Foundation
+import NIOConcurrencyHelpers
 
 enum DefaultProcessExecutionSupport {
     static func mergedEnvironment(
         for command: [String],
         environment overrides: [String: String]
     ) -> [String: String] {
+        merge(
+            shellEnvironment: KeepTalkingLoginShellEnvironment.resolve(),
+            command: command,
+            overrides: overrides
+        )
+    }
+
+    static func mergedEnvironmentAsync(
+        for command: [String],
+        environment overrides: [String: String]
+    ) async -> [String: String] {
+        let shellEnvironment = await KeepTalkingLoginShellEnvironment.resolveAsync()
+        return merge(
+            shellEnvironment: shellEnvironment,
+            command: command,
+            overrides: overrides
+        )
+    }
+
+    private static func merge(
+        shellEnvironment: [String: String],
+        command: [String],
+        overrides: [String: String]
+    ) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         // The user's login shell knows where their tools live (Homebrew, nvm,
         // cargo, uv, …); a GUI process launched by launchd does not. Layer it in
         // first so the action's explicit overrides still win.
-        environment.merge(KeepTalkingLoginShellEnvironment.resolve()) { _, shell in shell }
+        environment.merge(shellEnvironment) { _, shell in shell }
         environment.merge(overrides) { _, new in new }
         environment["PATH"] = resolvePathEnvironment(
             command: command,
@@ -107,23 +132,36 @@ enum DefaultProcessExecutionSupport {
         String(data: data, encoding: .utf8)
             ?? String(decoding: data, as: UTF8.self)
     }
+
+    private final class UncheckedProcessBox: @unchecked Sendable {
+        let process: Process
+        init(_ process: Process) { self.process = process }
+    }
+
+    /// Escalates to SIGKILL out-of-band if `process` hasn't exited after `delay`.
+    /// Re-checks `isRunning` before killing so a reaped/reused PID is never hit.
+    static func scheduleForceKill(_ process: Process, after delay: TimeInterval = 2) {
+        let box = UncheckedProcessBox(process)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
+            let process = box.process
+            guard process.isRunning else { return }
+            let pid = process.processIdentifier
+            if pid > 0 {
+                kill(pid, SIGKILL)
+            }
+        }
+    }
 }
 
-final class DefaultProcessExitState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var status: Int32?
+final class DefaultProcessExitState: Sendable {
+    private let status = NIOLockedValueBox<Int32?>(nil)
 
     func set(status: Int32) {
-        lock.lock()
-        self.status = status
-        lock.unlock()
+        self.status.withLockedValue { $0 = status }
     }
 
     func snapshot() -> Int32? {
-        lock.lock()
-        let result = status
-        lock.unlock()
-        return result
+        status.withLockedValue { $0 }
     }
 }
 #endif

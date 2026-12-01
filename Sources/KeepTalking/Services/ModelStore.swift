@@ -67,7 +67,9 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         gate: KeepTalkingDatabaseGateConfiguration = .automatic,
         logger: Logger = .init(label: "KeepTalking.ModelStore")
     ) throws {
-        self.databaseURL = databaseURL ?? Self.defaultDatabaseURL(for: databaseFileName)
+        let resolvedURL = databaseURL ?? Self.defaultDatabaseURL(for: databaseFileName)
+        try Self.prepareDatabaseDirectory(at: resolvedURL)
+        self.databaseURL = resolvedURL
         self.databaseID = databaseID
         self.journal = journal
         self.logger = logger
@@ -75,18 +77,11 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             gate: gate,
             logger: .init(label: "KeepTalking.FluentManager")
         )
-
-        do {
-            try Self.prepareDatabaseDirectory(at: self.databaseURL)
-            Self.configure(
-                manager: manager,
-                databaseID: databaseID,
-                sqliteConfiguration: .file(self.databaseURL.path)
-            )
-        } catch {
-            self.manager.shutdown()
-            throw error
-        }
+        Self.configure(
+            manager: manager,
+            databaseID: databaseID,
+            sqliteConfiguration: .file(resolvedURL.path)
+        )
     }
 
     /// Constructs and migrates in one step, for callers already in an async
@@ -107,7 +102,12 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             gate: gate,
             logger: logger
         )
-        try await store.migrate()
+        do {
+            try await store.migrate()
+        } catch {
+            await store.shutdown()
+            throw error
+        }
         return store
     }
 
@@ -314,7 +314,12 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
         gate: KeepTalkingDatabaseGateConfiguration = .automatic
     ) async throws -> KeepTalkingInMemoryStore {
         let store = KeepTalkingInMemoryStore(gate: gate)
-        try await store.migrate()
+        do {
+            try await store.migrate()
+        } catch {
+            await store.shutdown()
+            throw error
+        }
         return store
     }
 

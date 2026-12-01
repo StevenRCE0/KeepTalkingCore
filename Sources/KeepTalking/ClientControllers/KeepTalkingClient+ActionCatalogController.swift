@@ -122,9 +122,15 @@ extension KeepTalkingClient {
                                 KeepTalkingActionCatalogResult, Error
                             >
                         ) in
-                        self.actionCatalogQueue.sync {
-                            self.pendingActionCatalogResults[requestID] =
-                                continuation
+                        let isCancelled = self.actionCatalogState.withLockedValue { state in
+                            if Task.isCancelled {
+                                return true
+                            }
+                            state.pendingResults[requestID] = continuation
+                            return false
+                        }
+                        if isCancelled {
+                            continuation.resume(throwing: CancellationError())
                         }
                     }
                 }
@@ -160,39 +166,31 @@ extension KeepTalkingClient {
     func resolvePendingActionCatalogResult(
         _ result: KeepTalkingActionCatalogResult
     ) -> Bool {
-        actionCatalogQueue.sync {
-            guard
-                let continuation = pendingActionCatalogResults.removeValue(
-                    forKey: result.requestID
-                )
-            else {
-                return false
-            }
-            continuation.resume(returning: result)
-            return true
+        let continuation = actionCatalogState.withLockedValue { state in
+            state.pendingResults.removeValue(forKey: result.requestID)
         }
+        guard let continuation else {
+            return false
+        }
+        continuation.resume(returning: result)
+        return true
     }
 
     func failPendingActionCatalogRequest(requestID: UUID, error: Error) {
-        actionCatalogQueue.sync {
-            guard
-                let continuation = pendingActionCatalogResults.removeValue(
-                    forKey: requestID
-                )
-            else {
-                return
-            }
-            continuation.resume(throwing: error)
+        let continuation = actionCatalogState.withLockedValue { state in
+            state.pendingResults.removeValue(forKey: requestID)
         }
+        continuation?.resume(throwing: error)
     }
 
     func failAllPendingActionCatalogRequests(error: Error) {
-        actionCatalogQueue.sync {
-            let pending = pendingActionCatalogResults
-            pendingActionCatalogResults.removeAll()
-            for continuation in pending.values {
-                continuation.resume(throwing: error)
-            }
+        let pending = actionCatalogState.withLockedValue { state in
+            let values = Array(state.pendingResults.values)
+            state.pendingResults.removeAll()
+            return values
+        }
+        for continuation in pending {
+            continuation.resume(throwing: error)
         }
     }
 
@@ -202,8 +200,15 @@ extension KeepTalkingClient {
         guard request.targetNodeID == config.node else {
             return
         }
-        _ = Task { [weak self] in
-            try await self?.handleIncomingActionCatalogRequest(request)
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.handleIncomingActionCatalogRequest(request)
+            } catch {
+                self.onLog?(
+                    "[action-catalog] incoming request failed id=\(request.id.uuidString.prefix(8)) error=\(error.localizedDescription)"
+                )
+            }
         }
     }
 

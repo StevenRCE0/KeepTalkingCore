@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 private enum KeepTalkingSyncResponseRegistryError: LocalizedError {
     case duplicateRequest(UUID)
@@ -20,20 +21,23 @@ private enum KeepTalkingSyncResponseRegistryError: LocalizedError {
 /// `Result` type differs. This holds that machinery **once**; the client keeps
 /// one instance per result type instead of a hand-rolled dict + trio each.
 ///
-/// Lock-guarded (`@unchecked Sendable`) rather than an actor so `resolve`/`fail`
+/// Lock-guarded (`Sendable`) rather than an actor so `resolve`/`fail`
 /// stay synchronous — they're called from the envelope handler and from
 /// `disconnect()`, matching the previous `DispatchQueue`-guarded behavior.
-final class KeepTalkingSyncResponseRegistry<Result: Sendable>: @unchecked Sendable {
-    private struct Pending {
+final class KeepTalkingSyncResponseRegistry<Result: Sendable>: Sendable {
+    private struct Pending: Sendable {
         let registrationID: UUID
         let continuation: CheckedContinuation<Result, Error>
         var timeoutTask: Task<Void, Never>?
     }
 
-    private let lock = NSLock()
-    private var pending: [UUID: Pending] = [:]
-    private var closedError: Error?
-    private var activeGeneration: UInt64?
+    private struct State: Sendable {
+        var pending: [UUID: Pending] = [:]
+        var closedError: Error?
+        var activeGeneration: UInt64?
+    }
+
+    private let state = NIOLockedValueBox(State())
 
     /// Register `request`, run `send`, and await the matching `resolve(_:with:)`
     /// or a `contextSyncTimeout` after `timeout` seconds. If `send` throws, the
@@ -48,21 +52,21 @@ final class KeepTalkingSyncResponseRegistry<Result: Sendable>: @unchecked Sendab
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Result, Error>) in
-                let registrationError: Error? = lock.withLock {
+                let registrationError: Error? = state.withLockedValue { state in
                     if let generation,
-                        generation != activeGeneration
+                        generation != state.activeGeneration
                     {
                         return KeepTalkingClientError.clientDisconnected
                     }
-                    if let closedError {
+                    if let closedError = state.closedError {
                         return closedError
                     }
-                    guard pending[request] == nil else {
+                    guard state.pending[request] == nil else {
                         return
                             KeepTalkingSyncResponseRegistryError
                             .duplicateRequest(request)
                     }
-                    pending[request] = Pending(
+                    state.pending[request] = Pending(
                         registrationID: registrationID,
                         continuation: continuation,
                         timeoutTask: nil
@@ -106,14 +110,14 @@ final class KeepTalkingSyncResponseRegistry<Result: Sendable>: @unchecked Sendab
                         error: KeepTalkingClientError.contextSyncTimeout(request)
                     )
                 }
-                let retained = lock.withLock {
-                    guard var entry = pending[request],
+                let retained = state.withLockedValue { state in
+                    guard var entry = state.pending[request],
                         entry.registrationID == registrationID
                     else {
                         return false
                     }
                     entry.timeoutTask = timeoutTask
-                    pending[request] = entry
+                    state.pending[request] = entry
                     return true
                 }
                 if !retained {
@@ -154,11 +158,11 @@ final class KeepTalkingSyncResponseRegistry<Result: Sendable>: @unchecked Sendab
 
     /// Reject new registrations until `open()` and fail every current waiter.
     func close(error: Error) {
-        let drained: [Pending] = lock.withLock {
-            closedError = error
-            activeGeneration = nil
-            let snapshot = pending
-            pending.removeAll()
+        let drained: [Pending] = state.withLockedValue { state in
+            state.closedError = error
+            state.activeGeneration = nil
+            let snapshot = state.pending
+            state.pending.removeAll()
             return Array(snapshot.values)
         }
         for entry in drained {
@@ -168,9 +172,9 @@ final class KeepTalkingSyncResponseRegistry<Result: Sendable>: @unchecked Sendab
     }
 
     func open(generation: UInt64) {
-        lock.withLock {
-            activeGeneration = generation
-            closedError = nil
+        state.withLockedValue { state in
+            state.activeGeneration = generation
+            state.closedError = nil
         }
     }
 
@@ -195,14 +199,14 @@ final class KeepTalkingSyncResponseRegistry<Result: Sendable>: @unchecked Sendab
         _ request: UUID,
         registrationID: UUID? = nil
     ) -> Pending? {
-        lock.withLock {
-            guard let entry = pending[request] else { return nil }
+        state.withLockedValue { state in
+            guard let entry = state.pending[request] else { return nil }
             if let registrationID {
                 guard entry.registrationID == registrationID else {
                     return nil
                 }
             }
-            return pending.removeValue(forKey: request)
+            return state.pending.removeValue(forKey: request)
         }
     }
 }

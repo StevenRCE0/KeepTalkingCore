@@ -173,10 +173,10 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
         _ type: Envelope.Type
     ) throws -> Envelope {
         guard let envelope = envelope as? Envelope else {
-            throw DecodingError.typeMismatch(
-                type,
+            throw EncodingError.invalidValue(
+                self.envelope,
                 .init(
-                    codingPath: [],
+                    codingPath: [CodingKeys.payload],
                     debugDescription: "Envelope kind \(self.envelope.kind.rawValue) did not match \(type)."
                 )
             )

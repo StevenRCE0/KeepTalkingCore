@@ -81,30 +81,69 @@ extension KeepTalkingIrohTransportHost {
         to addr: EndpointAddr,
         within timeout: Duration
     ) async throws -> Connection {
-        let answered = NIOLockedValueBox(false)
-        let claim: @Sendable () -> Bool = {
-            answered.withLockedValue { done in
-                defer { done = true }
-                return !done
-            }
+        try Task.checkCancellation()
+
+        struct DialState: Sendable {
+            var settled = false
+            var continuation: CheckedContinuation<Connection, Error>?
+            var timeoutTask: Task<Void, Never>?
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            Task {
-                do {
-                    let connection = try await endpoint.connect(addr: addr, alpn: peerALPN)
-                    if claim() {
-                        continuation.resume(returning: connection)
-                    } else {
-                        try? connection.close(errorCode: 0, reason: Data("dial timed out".utf8))
+
+        let dialState = NIOLockedValueBox(DialState())
+
+        @Sendable
+        func settle(_ result: Result<Connection, Error>) -> Bool {
+            let extracted = dialState.withLockedValue {
+                state -> (CheckedContinuation<Connection, Error>?, Task<Void, Never>?)? in
+                guard !state.settled else { return nil }
+                state.settled = true
+                let continuation = state.continuation
+                let timeoutTask = state.timeoutTask
+                state.continuation = nil
+                state.timeoutTask = nil
+                return (continuation, timeoutTask)
+            }
+            guard let (continuation, timeoutTask) = extracted else { return false }
+            timeoutTask?.cancel()
+            continuation?.resume(with: result)
+            return true
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let started = dialState.withLockedValue { state -> Bool in
+                    guard !state.settled, !Task.isCancelled else {
+                        state.settled = true
+                        return false
                     }
-                } catch {
-                    if claim() { continuation.resume(throwing: error) }
+                    state.continuation = continuation
+                    state.timeoutTask = Task {
+                        do {
+                            try await Task.sleep(for: timeout)
+                        } catch {
+                            return
+                        }
+                        _ = settle(.failure(HostError.dialTimedOut(timeout)))
+                    }
+                    return true
+                }
+                guard started else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                Task {
+                    do {
+                        let connection = try await endpoint.connect(addr: addr, alpn: peerALPN)
+                        if !settle(.success(connection)) {
+                            try? connection.close(errorCode: 0, reason: Data("dial timed out".utf8))
+                        }
+                    } catch {
+                        _ = settle(.failure(error))
+                    }
                 }
             }
-            Task {
-                try? await Task.sleep(for: timeout)
-                if claim() { continuation.resume(throwing: HostError.dialTimedOut(timeout)) }
-            }
+        } onCancel: {
+            _ = settle(.failure(CancellationError()))
         }
     }
 
@@ -267,24 +306,13 @@ extension KeepTalkingIrohTransportHost {
                     }
                     guard let batch else { return }
                     if batch.isEmpty { break }
-                    for frame in batch {
-                        if lane == .bulk {
-                            let bulk = try await connection.openUni()
-                            try await bulk.setPriority(p: KeepTalkingIrohPeerFrame.priority(streamType))
-                            var bytes = Data([streamType.preamble])
-                            bytes.append(frame)
-                            try await bulk.writeAll(buf: bytes)
-                            try await bulk.finish()
-                        } else {
-                            if stream == nil {
-                                let opened = try await connection.openUni()
-                                try await opened.setPriority(p: KeepTalkingIrohPeerFrame.priority(streamType))
-                                try await opened.writeAll(buf: Data([streamType.preamble]))
-                                stream = opened
-                            }
-                            try await stream?.writeAll(buf: frame)
-                        }
-                    }
+                    try await Self.writeLaneBatch(
+                        batch,
+                        lane: lane,
+                        streamType: streamType,
+                        on: connection,
+                        stream: &stream
+                    )
                     let bytes = batch.reduce(0) { $0 + $1.count }
                     state.withLockedValue { state in
                         state.table.update(endpointID) {

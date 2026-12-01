@@ -46,6 +46,11 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         state.withLockedValue { $0.isAttached }
     }
 
+    /// Marks this attachment superseded when a newer attachment replaces the same topic.
+    func markSuperseded() {
+        state.withLockedValue { $0.isAttached = false }
+    }
+
     /// A detached attachment is silent.
     private func emit(_ event: KeepTalkingTransportEvent) {
         guard isAttached else { return }

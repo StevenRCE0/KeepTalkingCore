@@ -77,7 +77,7 @@ public actor KeepTalkingACPCredentialStore {
     /// environment remains).
     public func setMethodID(_ methodID: String?, actionID: UUID) async throws {
         var credentials =
-            (try? await load(actionID: actionID)) ?? KeepTalkingACPCredentials()
+            try await load(actionID: actionID) ?? KeepTalkingACPCredentials()
         let trimmed = methodID?.trimmingCharacters(in: .whitespacesAndNewlines)
         credentials.methodID = (trimmed?.isEmpty == false) ? trimmed : nil
         try await store(credentials, actionID: actionID)

@@ -9,8 +9,8 @@ import Foundation
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerContextSyncHandlers(for client: KeepTalkingClient) {
-        onContextSync { payload in
-            try await client.handleIncomingContextSyncEnvelope(payload)
+        onContextSync { [weak client] payload in
+            try await client?.handleIncomingContextSyncEnvelope(payload)
         }
     }
 }

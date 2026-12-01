@@ -7,18 +7,7 @@ extension KeepTalkingClient {
     func assistantMessage(
         from turn: AITurnResult
     ) -> AIMessage? {
-        let text = turn.assistantText?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasText = (text?.isEmpty == false)
-        let toolCalls = turn.toolCalls.isEmpty ? nil : turn.toolCalls
-        if !hasText, toolCalls == nil {
-            return nil
-        }
-        return AIMessage(
-            role: .assistant,
-            content: hasText ? .text(text!) : nil,
-            toolCalls: toolCalls ?? []
-        )
+        turn.asAssistantMessage()
     }
 
     func executeAgentToolCalls(
@@ -37,6 +26,7 @@ extension KeepTalkingClient {
         var executions: [AIOrchestrator.ToolExecution] = []
 
         for toolCall in toolCalls {
+            try Task.checkCancellation()
             let toolCallID =
                 toolCall.id.isEmpty
                 ? UUID().uuidString.lowercased()
@@ -399,6 +389,8 @@ extension KeepTalkingClient {
                         messages: resultMessages
                     )
                 )
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 executions.append(
                     .init(
@@ -568,9 +560,7 @@ extension KeepTalkingClient {
         let fileURL = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         let trimmedName = args["filename"]?.stringValue?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename =
-            (trimmedName?.isEmpty == false)
-            ? trimmedName! : fileURL.lastPathComponent
+        let filename = trimmedName.flatMap { $0.isEmpty ? nil : $0 } ?? fileURL.lastPathComponent
         let mimeType =
             MIMEType.preferredMIMEType(forExtension: fileURL.pathExtension)
             ?? "application/octet-stream"
@@ -586,6 +576,8 @@ extension KeepTalkingClient {
                 "note":
                     "Pass this handle in `input_handles` of a kt_run_action targeting an action on this node.",
             ])
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             return jsonString([
                 "ok": false,
@@ -1109,6 +1101,8 @@ extension KeepTalkingClient {
                     ],
                     context: context
                 )
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 return [
                     toolMessage(
@@ -1205,6 +1199,8 @@ extension KeepTalkingClient {
             )
             runtimeCatalog.append(definitions: definitions, routes: routes)
             return definitions
+        } catch is CancellationError {
+            return []
         } catch {
             onLog?(
                 "[ai] lazy MCP init failed action=\(actionID.uuidString.lowercased()) error=\(error.localizedDescription)"
@@ -1320,30 +1316,15 @@ extension KeepTalkingClient {
     }
 
     func decodeToolArguments(_ raw: String) throws -> [String: Value] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return [:]
-        }
-        guard let data = trimmed.data(using: .utf8) else {
-            throw KeepTalkingClientError.invalidToolArguments(raw)
-        }
-        do {
-            return try JSONDecoder().decode([String: Value].self, from: data)
-        } catch {
-            throw KeepTalkingClientError.invalidToolArguments(raw)
+        try ToolArgumentDecoding.decodeJSONObject(raw) {
+            KeepTalkingClientError.invalidToolArguments($0)
         }
     }
 
     func normalizedSkillFileArguments(_ arguments: [String: Value])
         -> [String: Value]
     {
-        if let nested = arguments["arguments"]?.objectValue {
-            return nested
-        }
-        if let nested = arguments["params"]?.objectValue {
-            return nested
-        }
-        return arguments
+        ToolArgumentDecoding.unwrappingNestedArguments(arguments)
     }
 
     // MARK: - Side note handlers
@@ -1371,6 +1352,8 @@ extension KeepTalkingClient {
                 value: value,
                 in: try context.requireID()
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             return "Error: could not update side note '\(key)': \(error.localizedDescription)"
         }
@@ -1398,6 +1381,8 @@ extension KeepTalkingClient {
             else {
                 return "Side note '\(key)' not found."
             }
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             return "Error: could not archive side note '\(key)': \(error.localizedDescription)"
         }

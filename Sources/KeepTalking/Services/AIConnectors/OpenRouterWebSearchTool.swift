@@ -32,72 +32,15 @@ public enum OpenRouterWebSearchToolError: LocalizedError {
 public struct OpenRouterWebSearchTool: KeepTalkingWebSearchTool, KeepTalkingWebFetchTool {
     public init() {}
 
-    private struct RequestBody: Encodable {
-        struct Message: Encodable {
-            let role: String
-            let content: String
+    private struct WebToolPayload: Encodable {
+        struct Parameters: Encodable {
+            var engine: String? = nil
+            var max_results: Int? = nil
+            var max_content_tokens: Int? = nil
         }
 
-        struct Tool: Encodable {
-            struct Parameters: Encodable {
-                var engine: String? = nil
-                var max_results: Int? = nil
-                var max_content_tokens: Int? = nil
-            }
-            let type: String
-            let parameters: Parameters?
-        }
-
-        let model: String
-        let messages: [Message]
-        let tools: [Tool]
-    }
-
-    private struct ResponseBody: Decodable {
-        struct Choice: Decodable {
-            struct Message: Decodable {
-                let content: MessageContent?
-            }
-
-            let message: Message
-        }
-
-        let choices: [Choice]
-    }
-
-    private struct APIErrorBody: Decodable {
-        struct APIError: Decodable {
-            let message: String
-        }
-
-        let error: APIError
-    }
-
-    private enum MessageContent: Decodable {
-        struct Part: Decodable {
-            let text: String?
-        }
-
-        case string(String)
-        case parts([Part])
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            if let stringValue = try? container.decode(String.self) {
-                self = .string(stringValue)
-                return
-            }
-            self = .parts(try container.decode([Part].self))
-        }
-
-        var textValue: String {
-            switch self {
-                case .string(let value):
-                    return value
-                case .parts(let parts):
-                    return parts.compactMap(\.text).joined(separator: "\n")
-            }
-        }
+        let type: String
+        let parameters: Parameters?
     }
 
     public func makeProvider(
@@ -138,7 +81,7 @@ public struct OpenRouterWebSearchTool: KeepTalkingWebSearchTool, KeepTalkingWebF
         configuration: WebSearchToolConfiguration,
         systemPrompt: String,
         userContent: String,
-        tool: RequestBody.Tool
+        tool: WebToolPayload
     ) async throws -> String {
         let trimmedAPIKey = configuration.apiKey?.trimmingCharacters(
             in: .whitespacesAndNewlines
@@ -163,75 +106,29 @@ public struct OpenRouterWebSearchTool: KeepTalkingWebSearchTool, KeepTalkingWebF
         else {
             throw OpenRouterWebSearchToolError.invalidEndpoint
         }
-        guard baseURL.host?.contains("openrouter.ai") == true else {
+        guard ChatCompletionsWebToolSupport.isAllowedHost(baseURL, domain: "openrouter.ai") else {
             throw OpenRouterWebSearchToolError.unsupportedEndpointHost(
                 baseURL.host
             )
         }
 
-        let requestURL = Self.chatCompletionsURL(from: baseURL)
-        var request = URLRequest(url: requestURL, timeoutInterval: 60)
-        request.httpMethod = "POST"
-        request.setValue(
-            "Bearer \(trimmedAPIKey)",
-            forHTTPHeaderField: "Authorization"
+        let requestURL = ChatCompletionsWebToolSupport.chatCompletionsURL(
+            from: baseURL,
+            ensureV1: true
         )
-        request.setValue(
-            "application/json",
-            forHTTPHeaderField: "Content-Type"
-        )
-        request.httpBody = try JSONEncoder().encode(
-            RequestBody(
+        do {
+            return try await ChatCompletionsWebToolSupport.complete(
+                url: requestURL,
+                apiKey: trimmedAPIKey,
                 model: selectedModel,
-                messages: [
-                    .init(role: "system", content: systemPrompt),
-                    .init(role: "user", content: userContent),
-                ],
-                tools: [tool]
+                systemPrompt: systemPrompt,
+                userContent: userContent,
+                tool: tool
             )
-        )
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
-        guard statusCode == 200 else {
-            let parsed =
-                (try? JSONDecoder().decode(APIErrorBody.self, from: data))
-                .map(\.error.message)
-            let raw = String(data: data, encoding: .utf8)
-            let message =
-                parsed
-                ?? raw
-                ?? HTTPURLResponse.localizedString(forStatusCode: statusCode)
-            throw OpenRouterWebSearchToolError.apiError(
-                statusCode,
-                message
-            )
-        }
-
-        let decoded = try JSONDecoder().decode(ResponseBody.self, from: data)
-        let content =
-            decoded.choices.first?.message.content.map(\.textValue)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let content, !content.isEmpty else {
+        } catch ChatCompletionsWebToolSupport.RequestError.emptyResponse {
             throw OpenRouterWebSearchToolError.emptyResponse
+        } catch ChatCompletionsWebToolSupport.RequestError.apiError(let code, let message) {
+            throw OpenRouterWebSearchToolError.apiError(code, message)
         }
-        return content
-    }
-
-    /// The connector treats the configured endpoint as the host root (e.g.
-    /// `https://openrouter.ai/api`) and lets AIProxy append
-    /// `/v1/chat/completions`. Match that contract here so we share the same
-    /// endpoint string the main connector uses, instead of inventing our own.
-    private static func chatCompletionsURL(from baseURL: URL) -> URL {
-        var url = baseURL
-        if url.path.hasSuffix("/chat/completions") {
-            return url
-        }
-        if !url.path.contains("/v1") {
-            url.appendPathComponent("v1")
-        }
-        url.appendPathComponent("chat")
-        url.appendPathComponent("completions")
-        return url
     }
 }

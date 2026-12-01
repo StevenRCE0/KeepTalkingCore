@@ -96,22 +96,28 @@ extension KeepTalkingIrohTransportHost {
     /// Holds the Bluetooth endpoint always, while the network gate is open,
     /// or for a discovery window.
     private func runBluetoothGate(now: Instant) {
-        let (wanted, discovering, running, flipped) = state.withLockedValue {
-            state -> (Bool, Bool, Bool, Bool?) in
+        let (wanted, discovering, running, flipped, startGeneration) = state.withLockedValue {
+            state -> (Bool, Bool, Bool, Bool?, UInt64?) in
             let failing = state.networkFailure != nil
             let flipped = state.bluetooth.gate.update(failing: failing, now: now)
             let gated = configuration.bluetooth == .always || state.bluetooth.gate.isOpen
             let discovering = !gated && state.bluetooth.discovery.isOpen(at: now)
+            let wanted = gated || discovering
             state.bluetooth.discovering = discovering
-            return (
-                gated || discovering, discovering, state.bluetooth.endpoint != nil || state.bluetooth.starting,
-                flipped
-            )
+            state.bluetooth.wanted = wanted
+            let running = state.bluetooth.endpoint != nil || state.bluetooth.starting
+            var startGeneration: UInt64?
+            if wanted, !running, !state.isShutDown {
+                state.bluetooth.starting = true
+                state.bluetooth.generation &+= 1
+                startGeneration = state.bluetooth.generation
+            }
+            return (wanted, discovering, running, flipped, startGeneration)
         }
         if let flipped { log(flipped ? "network gate open" : "network gate closed") }
-        if wanted, !running {
+        if let startGeneration {
             log(discovering ? "claiming bluetooth to look for nearby context nodes" : "claiming bluetooth")
-            Task { await self.startBluetooth() }
+            Task { await self.startBluetooth(generation: startGeneration) }
         } else if !wanted, running {
             log("releasing bluetooth")
             stopBluetooth()
@@ -120,21 +126,25 @@ extension KeepTalkingIrohTransportHost {
 
     // MARK: - Bluetooth endpoint
 
-    private func startBluetooth() async {
+    private func startBluetooth(generation: UInt64) async {
         let proceed = state.withLockedValue { state -> Bool in
-            guard !state.isShutDown, state.bluetooth.endpoint == nil, !state.bluetooth.starting else {
-                return false
-            }
-            state.bluetooth.starting = true
-            return true
+            !state.isShutDown && state.bluetooth.endpoint == nil
+                && state.bluetooth.starting
+                && state.bluetooth.wanted
+                && state.bluetooth.generation == generation
         }
         guard proceed else { return }
         do {
             let endpoint = try await KeepTalkingIrohBluetoothRadio.shared.claim(for: self)
             let targets = state.withLockedValue { state -> Set<Data>? in
-                state.bluetooth.starting = false
-                // Shut down while claiming: hand the radio straight back.
-                guard !state.isShutDown else { return nil }
+                if state.bluetooth.generation == generation {
+                    state.bluetooth.starting = false
+                }
+                // Shut down or stopped while claiming: hand the radio straight back.
+                guard !state.isShutDown,
+                    state.bluetooth.wanted,
+                    state.bluetooth.generation == generation
+                else { return nil }
                 state.bluetooth.endpoint = endpoint
                 state.bluetooth.failure = nil
                 state.bluetooth.starts += 1
@@ -148,7 +158,9 @@ extension KeepTalkingIrohTransportHost {
             for target in targets { ensureLink(to: target, kind: .bluetooth) }
         } catch {
             let changed = state.withLockedValue { state -> Bool in
-                state.bluetooth.starting = false
+                if state.bluetooth.generation == generation {
+                    state.bluetooth.starting = false
+                }
                 defer { state.bluetooth.failure = error.localizedDescription }
                 return state.bluetooth.failure != error.localizedDescription
             }
@@ -160,6 +172,8 @@ extension KeepTalkingIrohTransportHost {
     /// holder the radio pauses.
     private func stopBluetooth() {
         let closing = mutateLinks(touching: nil) { state -> [LinkIO] in
+            state.bluetooth.generation &+= 1
+            state.bluetooth.starting = false
             state.bluetooth.endpoint = nil
             let ids = state.table.links.filter { $0.value.kind == .bluetooth }.map(\.key)
             return ids.compactMap { id in

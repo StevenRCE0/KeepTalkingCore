@@ -95,11 +95,12 @@ extension KeepTalkingClient {
         // from the first attempt). Captures parameters so it stays callable
         // after the failed entry has been parked.
         let runAIClosure: @Sendable () async throws -> Void = {
-            [self, preparedAttachmentsResult] in
+            [weak client = self, preparedAttachmentsResult] in
             try Task.checkCancellation()
             let preparedAttachments = try preparedAttachmentsResult.get()
             try Task.checkCancellation()
-            _ = try await runAI(
+            guard let client else { throw KeepTalkingClientError.clientDisconnected }
+            _ = try await client.runAI(
                 prompt: prompt,
                 in: context,
                 agent: agent,
@@ -109,14 +110,16 @@ extension KeepTalkingClient {
             )
         }
 
-        let work: @Sendable () async throws -> Void = { [self, preparedAttachmentsResult] in
+        let work: @Sendable () async throws -> Void = {
+            [weak client = self, preparedAttachmentsResult] in
             try Task.checkCancellation()
             let preparedAttachments = try preparedAttachmentsResult.get()
             try Task.checkCancellation()
+            guard let client else { throw KeepTalkingClientError.clientDisconnected }
             // Tag the user's prompt message with this run's `agentTurnID` so
             // the UI can identify it as an AI prompt and apply the purple
             // stroke + shadow treatment — no in-band "@AI " text marker.
-            try await persistAndBroadcastMessage(
+            try await client.persistAndBroadcastMessage(
                 prompt,
                 preparedAttachments: preparedAttachments,
                 in: context,
@@ -131,24 +134,28 @@ extension KeepTalkingClient {
             promptPreview: preview,
             work: work,
             retryWork: runAIClosure,
-            onCompleted: { [self] error in
-                if let error {
-                    let errorMessage = error.localizedDescription
-                    Task { [self] in
-                        await publishAgentRunFailure(
-                            contextID: contextID,
-                            agentTurnID: agentTurnID,
-                            roleName: roleName,
-                            model: agent.main.model,
-                            message: errorMessage
-                        )
+            onCompleted: { [weak client = self, agentRunCompletions = signals.agentRunCompletions] error in
+                if let client {
+                    if let error {
+                        let errorMessage = error.localizedDescription
+                        client.trackBackgroundTask { [weak client] in
+                            guard !Task.isCancelled, let client else { return }
+                            await client.publishAgentRunFailure(
+                                contextID: contextID,
+                                agentTurnID: agentTurnID,
+                                roleName: roleName,
+                                model: agent.main.model,
+                                message: errorMessage
+                            )
+                        }
+                    }
+                    // Cancel any pending continuation this turn was waiting on.
+                    client.trackBackgroundTask { [weak client] in
+                        guard !Task.isCancelled, let client else { return }
+                        await client.cancelStaleContinuations(agentTurnID: agentTurnID, in: contextID)
                     }
                 }
-                // Cancel any pending continuation this turn was waiting on.
-                Task { [self] in
-                    await cancelStaleContinuations(agentTurnID: agentTurnID, in: contextID)
-                }
-                signals.agentRunCompletions.send(
+                agentRunCompletions.send(
                     .init(contextID: contextID, errorDescription: error?.localizedDescription)
                 )
             }
@@ -160,17 +167,17 @@ extension KeepTalkingClient {
     /// the context so the conversation has a permanent record of where the
     /// run was cancelled.
     public func cancelAgentRun(_ runID: UUID) {
-        Task { [self] in
+        let coordinator = agentCoordinator
+        trackBackgroundTask { [coordinator, weak client = self] in
             // Resolve the contextID from the current snapshots BEFORE
             // cancelling — once we cancel, the run vanishes from snapshots.
-            let snapshot = await agentCoordinator.currentSnapshots.first { $0.id == runID }
-            await agentCoordinator.cancel(runID: runID)
-            if let snapshot {
-                await publishAgentRunCancellation(
-                    contextID: snapshot.contextID,
-                    agentTurnID: snapshot.agentTurnID
-                )
-            }
+            let snapshot = await coordinator.currentSnapshots.first { $0.id == runID }
+            await coordinator.cancel(runID: runID)
+            guard !Task.isCancelled, let client, let snapshot else { return }
+            await client.publishAgentRunCancellation(
+                contextID: snapshot.contextID,
+                agentTurnID: snapshot.agentTurnID
+            )
         }
     }
 
@@ -178,12 +185,14 @@ extension KeepTalkingClient {
     /// already in the context from the first attempt, so retry only re-runs
     /// the AI side — no duplicate user message is appended.
     public func retryAgentRun(_ runID: UUID) {
-        Task { await agentCoordinator.retry(runID: runID) }
+        let coordinator = agentCoordinator
+        Task { await coordinator.retry(runID: runID) }
     }
 
     /// Removes a failed agent run from the queue (no further side effects).
     public func dismissAgentRun(_ runID: UUID) {
-        Task { await agentCoordinator.dismiss(runID: runID) }
+        let coordinator = agentCoordinator
+        Task { await coordinator.dismiss(runID: runID) }
     }
 
     /// Executes one already-dequeued durable app queue item.

@@ -116,19 +116,33 @@ public actor KeepTalkingCompanionLink {
     static let maxElucidationsPerCall = 64
     static let elucidationMessageCap = 200
     static let elucidationDetailCap = 4096
+    static let maxCallRecords = 256
     public static let maxScopeOptions = 500
 
     public static let shared = KeepTalkingCompanionLink(socketPath: socketPath())
 
     public nonisolated let socketPath: String
     public let catalogue: KeepTalkingPluginCatalogueStore
+    public struct ConnectionState: Sendable, Equatable {
+        public var isAttached: Bool
+        public var catalogRevision: UInt64
+    }
+
     private var attestor: any KeepTalkingCallAttestor
     public private(set) var isAttached = false
+    nonisolated public let state = KeepTalkingStateSignal<ConnectionState>(
+        .init(isAttached: false, catalogRevision: 0)
+    )
     private var nodes: [UUID: String?] = [:]
     private var proposalHandlers: [UUID: ActionProposalHandler] = [:]
     private var addActionHandlers: [UUID: AddActionUIHandler] = [:]
+    private struct PendingRequest {
+        let continuation: CheckedContinuation<KTPPWire.CompanionMessage, Error>
+        let timeoutTask: Task<Void, Never>
+    }
+
     private var outbox: AsyncStream<KTPPWire.AppMessage>.Continuation?
-    private var pending: [UInt64: CheckedContinuation<KTPPWire.CompanionMessage, Error>] = [:]
+    private var pending: [UInt64: PendingRequest] = [:]
     private var lastRequestID: UInt64 = 0
     private var calls: [String: ActiveCall] = [:]
     private var records: [KTPPCallRecord] = []
@@ -175,6 +189,26 @@ public actor KeepTalkingCompanionLink {
     }
 
     private func emit(_ event: KTPPHostEvent) {
+        switch event {
+            case .log:
+                break
+            case .attached:
+                state.mutate { current in
+                    current.isAttached = true
+                    return ((), true)
+                }
+            case .detached:
+                state.mutate { current in
+                    current.isAttached = false
+                    current.catalogRevision &+= 1
+                    return ((), true)
+                }
+            case .catalogChanged:
+                state.mutate { current in
+                    current.catalogRevision &+= 1
+                    return ((), true)
+                }
+        }
         if case .log = event {
         } else {
             let nodes = Array(nodes.keys)
@@ -231,8 +265,14 @@ public actor KeepTalkingCompanionLink {
     }
 
     public func stop() async {
+        let shouldFlushLeave = outbox != nil && !nodes.isEmpty
         for node in nodes.keys {
             send(KTPPWire.AppMessage(from: node.wire, leave: .init()))
+        }
+        if shouldFlushLeave {
+            outbox?.finish()
+            outbox = nil
+            try? await Task.sleep(for: .milliseconds(50))
         }
         tasks.forEach { $0.cancel() }
         tasks = []
@@ -242,6 +282,8 @@ public actor KeepTalkingCompanionLink {
     private func run() async {
         guard let client = try? KTPPWireClient(socketPath: socketPath) else {
             log("cannot dial the companion at \(socketPath)")
+            tasks.forEach { $0.cancel() }
+            tasks = []
             return
         }
         let connections = Task { try? await client.runConnections() }
@@ -281,8 +323,9 @@ public actor KeepTalkingCompanionLink {
     private func detached() async {
         outbox?.finish()
         outbox = nil
-        for continuation in pending.values {
-            continuation.resume(throwing: KTPPHostError.companionUnavailable)
+        for entry in pending.values {
+            entry.timeoutTask.cancel()
+            entry.continuation.resume(throwing: KTPPHostError.companionUnavailable)
         }
         pending = [:]
         await catalogue.disconnectAll()
@@ -302,18 +345,37 @@ public actor KeepTalkingCompanionLink {
     private func request(
         _ message: KTPPWire.AppMessage, from node: UUID, timeout: TimeInterval, awaiting what: String
     ) async throws -> KTPPWire.CompanionMessage {
+        try Task.checkCancellation()
         guard isAttached, let outbox else { throw KTPPHostError.companionUnavailable }
         lastRequestID += 1
         let id = lastRequestID
-        var message = message
-        message.id = id
-        message.from = node.wire
-        let reply = try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            outbox.yield(message)
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                await self?.fail(id, KTPPHostError.timeout(what))
+        var outboundMessage = message
+        outboundMessage.id = id
+        outboundMessage.from = node.wire
+        let outgoing = outboundMessage
+        let reply: KTPPWire.CompanionMessage = try await withTaskCancellationHandler {
+            return try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<KTPPWire.CompanionMessage, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let timeoutTask = Task { [weak link = self] in
+                    do {
+                        try await Task.sleep(for: .seconds(timeout))
+                    } catch {
+                        return
+                    }
+                    guard let link else { return }
+                    await link.fail(id, KTPPHostError.timeout(what))
+                }
+                pending[id] = PendingRequest(continuation: continuation, timeoutTask: timeoutTask)
+                outbox.yield(outgoing)
+            }
+        } onCancel: {
+            Task { [weak link = self] in
+                guard let link else { return }
+                await link.fail(id, CancellationError())
             }
         }
         if let failure = reply.failure { throw KTPPHostError.pluginRefused(failure.message) }
@@ -321,14 +383,19 @@ public actor KeepTalkingCompanionLink {
     }
 
     private func fail(_ id: UInt64, _ error: Error) {
-        pending.removeValue(forKey: id)?.resume(throwing: error)
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        entry.timeoutTask.cancel()
+        entry.continuation.resume(throwing: error)
     }
 
     /// Handled in arrival order, so an elucidation sent before a call's result
     /// is recorded before the result closes the call.
     private func receive(_ message: KTPPWire.CompanionMessage) async {
         if let replyTo = message.replyTo {
-            pending.removeValue(forKey: replyTo)?.resume(returning: message)
+            if let entry = pending.removeValue(forKey: replyTo) {
+                entry.timeoutTask.cancel()
+                entry.continuation.resume(returning: message)
+            }
         } else if let welcome = message.welcome {
             guard welcome.protocolVersion == KTPPWire.protocolVersion else {
                 log("the companion speaks KTPP v\(welcome.protocolVersion), this build v\(KTPPWire.protocolVersion)")
@@ -516,6 +583,9 @@ public actor KeepTalkingCompanionLink {
                     : nil
             })
         records.append(record)
+        if records.count > Self.maxCallRecords {
+            records.removeFirst(records.count - Self.maxCallRecords)
+        }
         return KTPPCallOutcome(
             content: result.content, isError: result.isError, usage: usage,
             elucidations: finished?.elucidations ?? [], record: record)
@@ -591,8 +661,13 @@ public actor KeepTalkingCompanionLink {
             result = try await actTurn(
                 KTPPActTurnRequest(
                     task: request.task, system: request.system, expects: request.expects,
-                    maxOutputTokens: min(
-                        request.maxOutputTokens ?? Self.defaultActMaxOutputTokens, Self.defaultActMaxOutputTokens),
+                    maxOutputTokens: max(
+                        1,
+                        min(
+                            request.maxOutputTokens ?? Self.defaultActMaxOutputTokens,
+                            Self.defaultActMaxOutputTokens
+                        )
+                    ),
                     attachments: attachments),
                 call.context)
         } catch {

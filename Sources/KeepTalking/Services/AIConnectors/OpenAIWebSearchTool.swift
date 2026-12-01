@@ -1,4 +1,5 @@
 import Foundation
+
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -40,69 +41,11 @@ public enum OpenAIWebSearchToolError: LocalizedError {
 public struct OpenAIWebSearchTool: KeepTalkingWebSearchTool {
     public init() {}
 
-    private struct RequestBody: Encodable {
-        struct Message: Encodable {
-            let role: String
-            let content: String
-        }
-
-        struct Tool: Encodable {
-            let type: String
-            let max_keyword: Int
-            let force_search: Bool
-            let limit: Int
-        }
-
-        let model: String
-        let messages: [Message]
-        let tools: [Tool]
-    }
-
-    private struct ResponseBody: Decodable {
-        struct Choice: Decodable {
-            struct Message: Decodable {
-                let content: MessageContent?
-            }
-
-            let message: Message
-        }
-
-        let choices: [Choice]
-    }
-
-    private struct APIErrorBody: Decodable {
-        struct APIError: Decodable {
-            let message: String
-        }
-
-        let error: APIError
-    }
-
-    private enum MessageContent: Decodable {
-        struct Part: Decodable {
-            let text: String?
-        }
-
-        case string(String)
-        case parts([Part])
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            if let stringValue = try? container.decode(String.self) {
-                self = .string(stringValue)
-                return
-            }
-            self = .parts(try container.decode([Part].self))
-        }
-
-        var textValue: String {
-            switch self {
-                case .string(let value):
-                    return value
-                case .parts(let parts):
-                    return parts.compactMap(\.text).joined(separator: "\n")
-            }
-        }
+    private struct WebSearchToolPayload: Encodable {
+        let type: String
+        let max_keyword: Int
+        let force_search: Bool
+        let limit: Int
     }
 
     public func makeProvider(
@@ -133,70 +76,30 @@ public struct OpenAIWebSearchTool: KeepTalkingWebSearchTool {
                 throw OpenAIWebSearchToolError.invalidEndpoint
             }
 
-            let requestURL = Self.chatCompletionsURL(from: baseURL)
-            var request = URLRequest(url: requestURL, timeoutInterval: 60)
-            request.httpMethod = "POST"
-            request.setValue(
-                "Bearer \(trimmedAPIKey)",
-                forHTTPHeaderField: "Authorization"
+            let requestURL = ChatCompletionsWebToolSupport.chatCompletionsURL(
+                from: baseURL,
+                ensureV1: false
             )
-            request.setValue(
-                "application/json",
-                forHTTPHeaderField: "Content-Type"
-            )
-            request.httpBody = try JSONEncoder().encode(
-                RequestBody(
+            do {
+                return try await ChatCompletionsWebToolSupport.complete(
+                    url: requestURL,
+                    apiKey: trimmedAPIKey,
                     model: selectedModel,
-                    messages: [
-                        .init(
-                            role: "system",
-                            content:
-                                "Use the available web search tool to answer the user's query with current information. Return a concise summary and include source links in markdown."
-                        ),
-                        .init(role: "user", content: query),
-                    ],
-                    tools: [
-                        .init(
-                            type: "web_search",
-                            max_keyword: 3,
-                            force_search: true,
-                            limit: 1
-                        )
-                    ]
+                    systemPrompt:
+                        "Use the available web search tool to answer the user's query with current information. Return a concise summary and include source links in markdown.",
+                    userContent: query,
+                    tool: WebSearchToolPayload(
+                        type: "web_search",
+                        max_keyword: 3,
+                        force_search: true,
+                        limit: 1
+                    )
                 )
-            )
-
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
-            guard statusCode == 200 else {
-                let message =
-                    (try? JSONDecoder().decode(APIErrorBody.self, from: data))
-                    .map(\.error.message)
-                    ?? HTTPURLResponse.localizedString(forStatusCode: statusCode)
-                throw OpenAIWebSearchToolError.apiError(
-                    statusCode,
-                    message
-                )
-            }
-
-            let decoded = try JSONDecoder().decode(ResponseBody.self, from: data)
-            let content =
-                decoded.choices.first?.message.content.map(\.textValue)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let content, !content.isEmpty else {
+            } catch ChatCompletionsWebToolSupport.RequestError.emptyResponse {
                 throw OpenAIWebSearchToolError.emptyResponse
+            } catch ChatCompletionsWebToolSupport.RequestError.apiError(let code, let message) {
+                throw OpenAIWebSearchToolError.apiError(code, message)
             }
-            return content
         }
-    }
-
-    private static func chatCompletionsURL(from baseURL: URL) -> URL {
-        var url = baseURL
-        if url.path.hasSuffix("/chat/completions") {
-            return url
-        }
-        url.appendPathComponent("chat")
-        url.appendPathComponent("completions")
-        return url
     }
 }

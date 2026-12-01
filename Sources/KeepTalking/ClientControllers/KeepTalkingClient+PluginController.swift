@@ -287,19 +287,7 @@ extension KeepTalkingClient {
     /// unregister — the plugin process is untouched and keeps serving its other
     /// instances.
     public func removePluginAction(actionID: UUID) async throws {
-        let node = try await getCurrentNodeInstance()
-        try await Self.removeMCPAction(
-            actionID: actionID,
-            node: node,
-            on: localStore.database,
-            callbackForUnregisteringAction: nil
-        )
-        await invalidateActionToolCatalog(
-            reason: "remove_plugin_action action=\(actionID.uuidString.lowercased())"
-        )
-        await broadcastLocalNodeState(
-            reason: "remove_plugin_action action=\(actionID.uuidString.lowercased())"
-        )
+        try await removeAction(actionID: actionID)
     }
 
     public func forgetPluginCatalogue(_ catalogID: UUID) async {

@@ -138,25 +138,40 @@ extension KeepTalkingCompanionLink {
     static func mappingResourcePaths(
         _ content: [Tool.Content], manifest: KTResourceManifest?
     ) -> [Tool.Content] {
-        let entries = (manifest?.entries ?? [])
-            .compactMap { entry in entry.path.map { (entry, $0.path) } }
-            .sorted { $0.1.count > $1.1.count }
-        guard !entries.isEmpty else { return content }
+        let compiledEntries:
+            [(
+                entry: KTResourceManifest.Entry, path: String, childRegex: NSRegularExpression?,
+                exactRegex: NSRegularExpression?
+            )] = (manifest?.entries ?? [])
+                .compactMap { entry in entry.path.map { (entry, $0.path) } }
+                .sorted { $0.1.count > $1.1.count }
+                .map { entry, path in
+                    let escapedPath = NSRegularExpression.escapedPattern(for: path)
+                    let childRegex =
+                        entry.isDirectory
+                        ? try? NSRegularExpression(pattern: escapedPath + "/([^\\s\"'/]+)")
+                        : nil
+                    let exactRegex = try? NSRegularExpression(
+                        pattern: escapedPath + "(?=$|[\\s\"'`\\)\\],;:/])"
+                    )
+                    return (entry, path, childRegex, exactRegex)
+                }
+        guard !compiledEntries.isEmpty else { return content }
         return content.map { item in
             guard case .text(let text, let annotations, let meta) = item else { return item }
             var mapped = text
-            for (entry, path) in entries where mapped.contains(path) {
-                if entry.isDirectory,
-                    let pattern = try? NSRegularExpression(
-                        pattern: NSRegularExpression.escapedPattern(for: path) + "/([^\\s\"'/]+)")
-                {
-                    mapped = pattern.stringByReplacingMatches(
+            for itemEntry in compiledEntries where mapped.contains(itemEntry.path) {
+                let uri = KTResourceManifest.resourceURI(handle: itemEntry.entry.envKey)
+                if let childRegex = itemEntry.childRegex {
+                    mapped = childRegex.stringByReplacingMatches(
                         in: mapped, range: NSRange(mapped.startIndex..., in: mapped),
-                        withTemplate: NSRegularExpression.escapedTemplate(
-                            for: KTResourceManifest.resourceURI(handle: entry.envKey)) + "/$1")
+                        withTemplate: NSRegularExpression.escapedTemplate(for: uri) + "/$1")
                 }
-                mapped = mapped.replacingOccurrences(
-                    of: path, with: KTResourceManifest.resourceURI(handle: entry.envKey))
+                if let exactRegex = itemEntry.exactRegex {
+                    mapped = exactRegex.stringByReplacingMatches(
+                        in: mapped, range: NSRange(mapped.startIndex..., in: mapped),
+                        withTemplate: NSRegularExpression.escapedTemplate(for: uri))
+                }
             }
             return .text(text: mapped, annotations: annotations, _meta: meta)
         }
@@ -280,12 +295,13 @@ extension KeepTalkingCompanionLink {
                 slots.firstIndex(where: { !$0.isDirectory }) ?? slots.firstIndex(where: \.isDirectory)
             let target: URL
             let destination: String
+            var consumedSlotIndex: Int?
             if let slotIndex, let slotPath = slots[slotIndex].path {
                 let slot = slots[slotIndex]
-                target = slot.isDirectory ? slotPath.appendingPathComponent(file.name) : slotPath
+                target = slot.isDirectory ? uniqueFile(named: file.name, in: slotPath) : slotPath
                 destination = KTResourceManifest.resourceURI(
-                    handle: slot.envKey, child: slot.isDirectory ? file.name : nil)
-                if !slot.isDirectory { slots.remove(at: slotIndex) }
+                    handle: slot.envKey, child: slot.isDirectory ? target.lastPathComponent : nil)
+                if !slot.isDirectory { consumedSlotIndex = slotIndex }
             } else if !file.isText, let runDirectory {
                 target = uniqueFile(named: file.name, in: runDirectory)
                 destination = "a private resource (handle in produced_resources)"
@@ -298,6 +314,9 @@ extension KeepTalkingCompanionLink {
                 try file.data.write(to: target)
             } catch {
                 return [item]
+            }
+            if let consumedSlotIndex {
+                slots.remove(at: consumedSlotIndex)
             }
             let note = Tool.Content.text(
                 text: "[\(file.name) (\(file.data.count) bytes) delivered to \(destination)]",

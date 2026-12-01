@@ -12,11 +12,13 @@ public enum MacOSShortcuts {
                 process.arguments = ["list"]
                 let pipe = Pipe()
                 process.standardOutput = pipe
-                process.standardError = Pipe()
+                process.standardError = FileHandle.nullDevice
                 do {
                     try process.run()
+                    try? pipe.fileHandleForWriting.close()
+                    let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
+                    try? pipe.fileHandleForReading.close()
                     process.waitUntilExit()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
                     let output = String(data: data, encoding: .utf8) ?? ""
                     let names = output.split(separator: "\n")
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

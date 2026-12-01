@@ -2,10 +2,36 @@
 import Foundation
 import Logging
 import MCP
+import NIOConcurrencyHelpers
 
 extension DefaultMCPStdioTransportLauncher {
     static var currentLauncher: (any MCPStdioTransportLaunching)? {
         Launcher()
+    }
+
+    static func extractMessages(from buffer: inout Data) -> [Data] {
+        var messages: [Data] = []
+        while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+            let messageData = buffer[..<newlineIndex]
+            buffer.removeSubrange(...newlineIndex)
+            if !messageData.isEmpty {
+                messages.append(Data(messageData))
+            }
+        }
+        if !buffer.isEmpty, isCompleteJSONMessage(buffer) {
+            messages.append(buffer)
+            buffer.removeAll(keepingCapacity: true)
+        }
+        return messages
+    }
+
+    private static func isCompleteJSONMessage(_ data: Data) -> Bool {
+        do {
+            _ = try JSONSerialization.jsonObject(with: data)
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
@@ -18,6 +44,7 @@ private final class DefaultMCPStdioProcessHandler:
     private let stdoutPipe: Pipe
     private let stderrPipe: Pipe
     private let exitState: DefaultProcessExitState
+    private let terminated = NIOLockedValueBox(false)
 
     init(
         process: Process,
@@ -38,6 +65,12 @@ private final class DefaultMCPStdioProcessHandler:
     }
 
     func terminate() {
+        let alreadyTerminated = terminated.withLockedValue { flag -> Bool in
+            defer { flag = true }
+            return flag
+        }
+        guard !alreadyTerminated else { return }
+
         // Non-blocking: send SIGTERM and escalate to SIGKILL out-of-band if the
         // child ignores it. We deliberately do NOT `waitUntilExit()` — terminate
         // runs on the actor / timeout-cleanup path (ACP) and a SIGTERM-ignoring
@@ -45,22 +78,13 @@ private final class DefaultMCPStdioProcessHandler:
         // happens via the process's terminationHandler set at launch.
         if process.isRunning {
             process.terminate()
-            scheduleForceKill()
+            DefaultProcessExecutionSupport.scheduleForceKill(process)
         }
-        stdinPipe.fileHandleForWriting.closeFile()
-        stdoutPipe.fileHandleForReading.closeFile()
+        stdoutPipe.fileHandleForReading.readabilityHandler = nil
         stderrPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.closeFile()
-    }
-
-    /// Escalates to SIGKILL if the process hasn't exited shortly after SIGTERM.
-    /// Re-checks `isRunning` before killing so a reaped/reused PID is never hit.
-    private func scheduleForceKill() {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) { [self] in
-            guard process.isRunning else { return }
-            let pid = process.processIdentifier
-            if pid > 0 { kill(pid, SIGKILL) }
-        }
+        try? stdinPipe.fileHandleForWriting.close()
+        try? stdoutPipe.fileHandleForReading.close()
+        try? stderrPipe.fileHandleForReading.close()
     }
 }
 
@@ -77,8 +101,8 @@ private struct Launcher: MCPStdioTransportLaunching {
         let stderrPipe = Pipe()
         let exitState = DefaultProcessExitState()
         let mergedEnvironment =
-            DefaultProcessExecutionSupport
-            .mergedEnvironment(
+            await DefaultProcessExecutionSupport
+            .mergedEnvironmentAsync(
                 for: command,
                 environment: environment
             )
@@ -107,12 +131,15 @@ private struct Launcher: MCPStdioTransportLaunching {
         }
 
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else {
+            do {
+                guard let data = try handle.read(upToCount: 65536), !data.isEmpty else {
+                    handle.readabilityHandler = nil
+                    return
+                }
+                stderrHandler(data)
+            } catch {
                 handle.readabilityHandler = nil
-                return
             }
-            stderrHandler(data)
         }
 
         do {
@@ -126,12 +153,15 @@ private struct Launcher: MCPStdioTransportLaunching {
                 stderrPipe: stderrPipe,
                 exitState: exitState
             ).terminate()
+            try? stdinPipe.fileHandleForReading.close()
+            try? stdoutPipe.fileHandleForWriting.close()
+            try? stderrPipe.fileHandleForWriting.close()
             throw error
         }
 
-        stdinPipe.fileHandleForReading.closeFile()
-        stdoutPipe.fileHandleForWriting.closeFile()
-        stderrPipe.fileHandleForWriting.closeFile()
+        try? stdinPipe.fileHandleForReading.close()
+        try? stdoutPipe.fileHandleForWriting.close()
+        try? stderrPipe.fileHandleForWriting.close()
 
         let processHandler = DefaultMCPStdioProcessHandler(
             process: process,
@@ -152,12 +182,16 @@ private struct Launcher: MCPStdioTransportLaunching {
 }
 
 private actor MCPPipeTransport: Transport {
+    private struct ReadState: Sendable {
+        var isConnected = false
+        var pendingData = Data()
+    }
+
     nonisolated let logger: Logger
 
     private let inputHandle: FileHandle
     private let outputHandle: FileHandle
-    private var isConnected = false
-    private var pendingData = Data()
+    private let readState = NIOLockedValueBox(ReadState())
     private let messageStream: AsyncThrowingStream<Data, Swift.Error>
     private let messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
 
@@ -174,38 +208,76 @@ private actor MCPPipeTransport: Transport {
                 SwiftLogNoOpLogHandler()
             }
 
-        var continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation!
-        self.messageStream = AsyncThrowingStream { continuation = $0 }
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: Data.self)
+        self.messageStream = stream
         self.messageContinuation = continuation
     }
 
     func connect() async throws {
-        guard !isConnected else {
-            return
+        let shouldStart = readState.withLockedValue { state -> Bool in
+            guard !state.isConnected else { return false }
+            state.isConnected = true
+            return true
         }
+        guard shouldStart else { return }
 
-        isConnected = true
-        inputHandle.readabilityHandler = { [weak inputHandle] handle in
-            let data = handle.availableData
-            Task {
-                await self.handleReadableData(data)
-                if data.isEmpty {
-                    inputHandle?.readabilityHandler = nil
+        inputHandle.readabilityHandler = { [readState, continuation = messageContinuation] handle in
+            let chunk: Data?
+            do {
+                chunk = try handle.read(upToCount: 65536)
+            } catch {
+                handle.readabilityHandler = nil
+                let shouldFinish = readState.withLockedValue { state -> Bool in
+                    guard state.isConnected else { return false }
+                    state.isConnected = false
+                    state.pendingData.removeAll(keepingCapacity: false)
+                    return true
                 }
+                if shouldFinish {
+                    continuation.finish()
+                }
+                return
+            }
+
+            guard let data = chunk, !data.isEmpty else {
+                handle.readabilityHandler = nil
+                let shouldFinish = readState.withLockedValue { state -> Bool in
+                    guard state.isConnected else { return false }
+                    state.isConnected = false
+                    state.pendingData.removeAll(keepingCapacity: false)
+                    return true
+                }
+                if shouldFinish {
+                    continuation.finish()
+                }
+                return
+            }
+
+            let messages = readState.withLockedValue { state -> [Data] in
+                guard state.isConnected else { return [] }
+                state.pendingData.append(data)
+                return DefaultMCPStdioTransportLauncher.extractMessages(from: &state.pendingData)
+            }
+            for message in messages {
+                continuation.yield(message)
             }
         }
     }
 
     func disconnect() async {
-        guard isConnected else {
-            return
+        let shouldFinish = readState.withLockedValue { state -> Bool in
+            guard state.isConnected else { return false }
+            state.isConnected = false
+            state.pendingData.removeAll(keepingCapacity: false)
+            return true
         }
-        isConnected = false
+        guard shouldFinish else { return }
         inputHandle.readabilityHandler = nil
         messageContinuation.finish()
     }
 
     func send(_ data: Data) async throws {
+        let isConnected = readState.withLockedValue { $0.isConnected }
         guard isConnected else {
             throw MCPError.internalError("Pipe transport is not connected")
         }
@@ -217,55 +289,6 @@ private actor MCPPipeTransport: Transport {
 
     func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         messageStream
-    }
-
-    private func handleReadableData(_ data: Data) async {
-        guard isConnected else {
-            return
-        }
-
-        if data.isEmpty {
-            inputHandle.readabilityHandler = nil
-            messageContinuation.finish()
-            return
-        }
-
-        pendingData.append(data)
-
-        while let message = extractNextMessage() {
-            messageContinuation.yield(message)
-        }
-    }
-
-    private func extractNextMessage() -> Data? {
-        if let newlineIndex = pendingData.firstIndex(of: UInt8(ascii: "\n")) {
-            let messageData = pendingData[..<newlineIndex]
-            pendingData.removeSubrange(...newlineIndex)
-            guard !messageData.isEmpty else {
-                return extractNextMessage()
-            }
-            return Data(messageData)
-        }
-
-        guard !pendingData.isEmpty else {
-            return nil
-        }
-
-        if isCompleteJSONMessage(pendingData) {
-            defer { pendingData.removeAll(keepingCapacity: true) }
-            return pendingData
-        }
-
-        return nil
-    }
-
-    private func isCompleteJSONMessage(_ data: Data) -> Bool {
-        do {
-            _ = try JSONSerialization.jsonObject(with: data)
-            return true
-        } catch {
-            return false
-        }
     }
 }
 #endif

@@ -45,7 +45,11 @@ public enum KeepTalkingDatabaseActivity {
     }
 
     static func end() {
-        let observer = state.withLockedValue { state in
+        let observer = state.withLockedValue { state -> (@Sendable () -> Void)? in
+            guard state.inFlight > 0 else {
+                assertionFailure("KeepTalkingDatabaseActivity.end() called with inFlight == 0")
+                return nil
+            }
             state.inFlight -= 1
             return state.inFlight == 0 ? state.observer : nil
         }
@@ -118,7 +122,7 @@ struct ActivityReportingDatabase: Database, SQLDatabase {
         _ closure: @escaping @Sendable (any Database) -> EventLoopFuture<T>
     ) -> @Sendable (any Database) -> EventLoopFuture<T> {
         { database in
-            DatabaseGateContext.$isHoldingPermit.withValue(true) { closure(database) }
+            DatabaseGateContext.$heldPermit.withValue(.write) { closure(database) }
         }
     }
 
@@ -161,12 +165,14 @@ struct ActivityReportingDatabase: Database, SQLDatabase {
         isWrite: Bool,
         _ operation: @escaping @Sendable () -> EventLoopFuture<T>
     ) -> EventLoopFuture<T> {
-        if DatabaseGateContext.isHoldingPermit {
-            return bypassing(isWrite: isWrite, operation)
+        let currentPermit = DatabaseGateContext.heldPermit
+        if currentPermit != .none {
+            return bypassing(heldPermit: currentPermit, isWrite: isWrite, operation)
         }
         let lane = KeepTalkingDatabaseLane.current
+        let permitKind: DatabaseGateContext.PermitKind = isWrite ? .write : .read
         if let permit = gate.tryAcquire(lane: lane, isWrite: isWrite) {
-            return DatabaseGateContext.$isHoldingPermit.withValue(true) { operation() }
+            return DatabaseGateContext.$heldPermit.withValue(permitKind) { operation() }
                 .always { _ in release(permit) }
         }
         // The task inherits the caller's task-locals and priority; the wait
@@ -175,36 +181,51 @@ struct ActivityReportingDatabase: Database, SQLDatabase {
             let permit = await gate.acquire(lane: lane, isWrite: isWrite)
             noteWait(permit)
             defer { release(permit) }
-            return try await DatabaseGateContext.$isHoldingPermit.withValue(true) {
-                UnsafeSendableBox(try await operation().get())
+            return try await DatabaseGateContext.$heldPermit.withValue(permitKind) {
+                try await operation().get()
             }
-        }.map(\.value)
+        }
     }
 
     private func gated<T>(
         isWrite: Bool,
         _ operation: () async throws -> T
     ) async throws -> T {
-        if DatabaseGateContext.isHoldingPermit {
+        let currentPermit = DatabaseGateContext.heldPermit
+        if currentPermit != .none {
             #if DEBUG
-            if isWrite { logBypassedWrite() }
+            if isWrite {
+                if currentPermit == .read {
+                    assertionFailure("Write attempted while holding a read database permit")
+                } else {
+                    logBypassedWrite()
+                }
+            }
             #endif
             return try await operation()
         }
         let permit = await gate.acquire(lane: .current, isWrite: isWrite)
         noteWait(permit)
         defer { release(permit) }
-        return try await DatabaseGateContext.$isHoldingPermit.withValue(true) {
+        let permitKind: DatabaseGateContext.PermitKind = isWrite ? .write : .read
+        return try await DatabaseGateContext.$heldPermit.withValue(permitKind) {
             try await operation()
         }
     }
 
     private func bypassing<T>(
+        heldPermit: DatabaseGateContext.PermitKind,
         isWrite: Bool,
         _ operation: () -> EventLoopFuture<T>
     ) -> EventLoopFuture<T> {
         #if DEBUG
-        if isWrite { logBypassedWrite() }
+        if isWrite {
+            if heldPermit == .read {
+                assertionFailure("Write attempted while holding a read database permit")
+            } else {
+                logBypassedWrite()
+            }
+        }
         #endif
         return operation()
     }
@@ -239,12 +260,4 @@ struct ActivityReportingDatabase: Database, SQLDatabase {
         base.logger.debug("database write inside a held block bypassed the gate")
     }
     #endif
-}
-
-/// Carries a non-`Sendable` result across `makeFutureWithTask`, which requires
-/// one. Fluent's `transaction<T>` puts no bound on `T`; the value crosses no
-/// isolation the caller had not already crossed.
-private struct UnsafeSendableBox<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
 }

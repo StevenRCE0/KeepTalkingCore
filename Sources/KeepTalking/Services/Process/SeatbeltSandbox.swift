@@ -5,6 +5,7 @@ import Foundation
 enum SeatbeltSandboxError: Error {
     case noConstraints
     case profileEncodingFailed
+    case invalidProfile
 }
 
 /// macOS sandbox backend using `sandbox-exec` (seatbelt) for process confinement.
@@ -25,9 +26,12 @@ public struct SeatbeltSandbox: ProcessSandboxing {
             throw SeatbeltSandboxError.noConstraints
         }
 
+        let resources =
+            [descriptor.object?.resource].compactMap { $0 }
+            + (descriptor.additionalResources ?? [])
         let profile = compileProfile(
             verbs: verbs,
-            resource: descriptor.object?.resource,
+            resources: resources,
             directories: descriptor.directories,
             directoryDirections: descriptor.directoryDirections
         )
@@ -44,7 +48,9 @@ public struct SeatbeltSandbox: ProcessSandboxing {
     public func apply(policy: KTSandboxPolicy, to process: Process) throws {
         guard let profile = String(data: policy.platformPayload, encoding: .utf8),
             !profile.isEmpty
-        else { return }
+        else {
+            throw SeatbeltSandboxError.invalidProfile
+        }
 
         let originalExecutable = process.executableURL?.path ?? "/usr/bin/env"
         let originalArguments = process.arguments ?? []
@@ -92,17 +98,17 @@ public struct SeatbeltSandbox: ProcessSandboxing {
 
     private func compileProfile(
         verbs: Set<KeepTalkingActionVerb>,
-        resource: KeepTalkingActionResource?,
+        resources: [KeepTalkingActionResource],
         directories: [String: URL]?,
         directoryDirections: [String: KeepTalkingResourceDirection]? = nil
     ) -> String {
         var rules: [String] = []
 
         // Baseline: always allow basic process operations
-        rules.append(contentsOf: baselineRules())
+        rules.append(contentsOf: baselineRules(verbs: verbs))
 
-        // Verb-specific rules scoped to the resource
-        if let resource {
+        // Verb-specific rules scoped to every declared resource
+        for resource in resources {
             switch resource {
                 case .filePaths(let urls):
                     // Canonicalise via realpath: seatbelt matches against the
@@ -139,10 +145,14 @@ public struct SeatbeltSandbox: ProcessSandboxing {
                     if verbs.contains(.execute) {
                         for command in commandSets {
                             guard let executable = command.first else { continue }
-                            let resolved = URL(fileURLWithPath: executable).standardizedFileURL.path
-                            rules.append("(allow process-exec (literal \"\(escapeSeatbelt(resolved))\"))")
-                            // Allow reading the executable
-                            rules.append("(allow file-read* (literal \"\(escapeSeatbelt(resolved))\"))")
+                            let executableURL = URL(fileURLWithPath: executable)
+                            let canonical = canonicalPath(executableURL)
+                            let standardized = executableURL.standardizedFileURL.path
+                            for path in Set([canonical, standardized]).sorted() {
+                                rules.append("(allow process-exec (literal \"\(escapeSeatbelt(path))\"))")
+                                // Allow reading the executable
+                                rules.append("(allow file-read* (literal \"\(escapeSeatbelt(path))\"))")
+                            }
                         }
                     }
             }
@@ -179,18 +189,15 @@ public struct SeatbeltSandbox: ProcessSandboxing {
         return "(version 1)\n(deny default)\n" + rules.joined(separator: "\n")
     }
 
-    private func baselineRules() -> [String] {
-        let tmpdir = DefaultProcessExecutionSupport.resolveWritableTempDirectory(
+    private func baselineRules(verbs: Set<KeepTalkingActionVerb>) -> [String] {
+        let rawTmpdir = DefaultProcessExecutionSupport.resolveWritableTempDirectory(
             environment: ProcessInfo.processInfo.environment
         )
-        return [
+        let tmpdir = canonicalPath(URL(fileURLWithPath: rawTmpdir))
+        var rules = [
             // Low-level system foundation. dyld + any real binary need a set of
-            // mach services, shared-cache reads, and syscalls that a hand-rolled
-            // allow-list misses on modern macOS — without this even `/bin/cat`
-            // aborts with SIGABRT before running. `bsd.sb` provides exactly that
-            // floor while leaving `(deny default)` in force for files and network,
-            // so confinement is unchanged (ungranted reads/writes and network stay
-            // denied; the explicit grants below re-open only what the action needs).
+            // mach services, shared-cache reads, and syscalls that `bsd.sb`
+            // provides while leaving `(deny default)` in force for files and network.
             "(import \"bsd.sb\")",
 
             // Process metadata and basic syscalls. `bsd.sb` does NOT grant
@@ -198,9 +205,8 @@ public struct SeatbeltSandbox: ProcessSandboxing {
             // with "fork failed: operation not permitted".
             "(allow process-fork)",
             "(allow sysctl-read)",
-            "(allow mach-lookup)",
 
-            // Temp directory access
+            // Temp directory access (realpath-canonicalised so /var → /private/var)
             "(allow file-read* (subpath \"\(escapeSeatbelt(tmpdir))\"))",
             "(allow file-write* (subpath \"\(escapeSeatbelt(tmpdir))\"))",
 
@@ -215,6 +221,23 @@ public struct SeatbeltSandbox: ProcessSandboxing {
             "(allow file-read* (literal \"/dev/null\"))",
             "(allow file-read* (literal \"/dev/urandom\"))",
         ]
+
+        // `bsd.sb` (`system.sb`) already grants baseline system Mach services.
+        // Only open DNS/network/SecurityServer Mach lookups when the action has
+        // network capability rather than granting unfiltered `(allow mach-lookup)`.
+        if verbs.contains(.network) || verbs.contains(.callTool) {
+            let networkMachServices = [
+                "com.apple.dnssd.service",
+                "com.apple.SystemConfiguration.configd",
+                "com.apple.SystemConfiguration.DNSConfiguration",
+                "com.apple.networkd",
+                "com.apple.SecurityServer",
+            ]
+            for service in networkMachServices {
+                rules.append("(allow mach-lookup (global-name \"\(escapeSeatbelt(service))\"))")
+            }
+        }
+        return rules
     }
 
     /// Exec grants for the execution environment (active only with the `execute`

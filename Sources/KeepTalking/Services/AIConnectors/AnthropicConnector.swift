@@ -49,7 +49,7 @@ public actor AnthropicConnector: AIConnector {
     private let service: AnthropicService
     private let imageFitter = AIImageInputFitter()
     private let apiKey: String
-    private let modelsURL: URL
+    let modelsURL: URL
 
     public nonisolated let capabilities: AIConnectorCapabilities = .init(
         supportsNativeToolCalling: true,
@@ -102,7 +102,7 @@ public actor AnthropicConnector: AIConnector {
             unprotectedAPIKey: key,
             baseURL: endpointURL.absoluteString
         )
-        self.modelsURL = endpointURL.appendingPathComponent("v1/models")
+        self.modelsURL = ConnectorModelListSupport.modelsURL(from: endpointURL)
     }
 
     /// The Messages API has no mid-conversation system role.
@@ -121,29 +121,13 @@ public actor AnthropicConnector: AIConnector {
     /// Anthropic's `/v1/models` endpoint requires the same `x-api-key` and
     /// `anthropic-version` headers as Messages does.
     public func listModels() async throws -> [String] {
-        struct ModelItem: Decodable { let id: String }
-        struct ModelList: Decodable { let data: [ModelItem] }
-        struct APIErrorDetail: Decodable { let message: String }
-        struct APIErrorWrapper: Decodable { let error: APIErrorDetail }
-
-        var request = URLRequest(url: modelsURL, timeoutInterval: 30)
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
-        guard statusCode == 200 else {
-            let message =
-                (try? JSONDecoder().decode(APIErrorWrapper.self, from: data))
-                .map(\.error.message)
-                ?? HTTPURLResponse.localizedString(forStatusCode: statusCode)
-            throw AIProxyError.unsuccessfulRequest(
-                statusCode: statusCode,
-                responseBody: message
-            )
-        }
-        let result = try JSONDecoder().decode(ModelList.self, from: data)
-        return result.data.map(\.id).sorted()
+        try await ConnectorModelListSupport.listModels(
+            url: modelsURL,
+            headers: [
+                "x-api-key": apiKey,
+                "anthropic-version": "2023-06-01",
+            ]
+        )
     }
 
     // MARK: - completeTurn
@@ -527,7 +511,10 @@ public actor AnthropicConnector: AIConnector {
             case .anthropic:
                 return env["KT_ANTHROPIC_ENDPOINT"]
                     ?? env["ANTHROPIC_BASE_URL"]
-            case .custom:
+            case .custom(let baseURL):
+                if !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return nil
+                }
                 return env["KT_ANTHROPIC_ENDPOINT"]
                     ?? env["ANTHROPIC_BASE_URL"]
         }

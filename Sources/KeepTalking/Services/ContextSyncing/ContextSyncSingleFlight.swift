@@ -1,16 +1,20 @@
 import Foundation
+import NIOConcurrencyHelpers
 
-final class KeepTalkingContextSyncSingleFlight: @unchecked Sendable {
-    private struct Flight {
+final class KeepTalkingContextSyncSingleFlight: Sendable {
+    private struct Flight: Sendable {
         let id: UUID
         let task: Task<Void, Never>
     }
 
-    private let lock = NSLock()
-    private var flights: [UUID: Flight] = [:]
-    private var draining: [UUID: Flight] = [:]
-    private var isOpen = true
-    private var activeGeneration: UInt64?
+    private struct State: Sendable {
+        var flights: [UUID: Flight] = [:]
+        var draining: [UUID: Flight] = [:]
+        var isOpen = true
+        var activeGeneration: UInt64?
+    }
+
+    private let state = NIOLockedValueBox(State())
 
     func run(
         for peer: UUID,
@@ -18,15 +22,15 @@ final class KeepTalkingContextSyncSingleFlight: @unchecked Sendable {
         operation: @escaping @Sendable () async -> Void
     ) async {
         guard
-            let flight = lock.withLock({ () -> Flight? in
+            let flight = state.withLockedValue({ state -> Flight? in
                 guard
-                    isOpen,
-                    generation == nil || generation == activeGeneration
+                    state.isOpen,
+                    generation == nil || generation == state.activeGeneration
                 else { return nil }
-                if let flight = flights[peer] {
+                if let flight = state.flights[peer] {
                     return flight
                 }
-                let predecessor = draining.removeValue(forKey: peer)?.task
+                let predecessor = state.draining.removeValue(forKey: peer)?.task
                 let flight = Flight(
                     id: UUID(),
                     task: Task {
@@ -37,38 +41,38 @@ final class KeepTalkingContextSyncSingleFlight: @unchecked Sendable {
                         await operation()
                     }
                 )
-                flights[peer] = flight
+                state.flights[peer] = flight
                 return flight
             })
         else { return }
 
         await flight.task.value
-        lock.withLock {
-            if flights[peer]?.id == flight.id {
-                flights[peer] = nil
+        state.withLockedValue { state in
+            if state.flights[peer]?.id == flight.id {
+                state.flights[peer] = nil
             }
-            if draining[peer]?.id == flight.id {
-                draining[peer] = nil
+            if state.draining[peer]?.id == flight.id {
+                state.draining[peer] = nil
             }
         }
     }
 
     func open(generation: UInt64? = nil) {
-        lock.withLock {
-            activeGeneration = generation
-            isOpen = true
+        state.withLockedValue { state in
+            state.activeGeneration = generation
+            state.isOpen = true
         }
     }
 
     func cancelAll() {
-        let tasks = lock.withLock {
-            isOpen = false
-            activeGeneration = nil
-            let tasks = flights.values.map(\.task)
-            for (peer, flight) in flights {
-                draining[peer] = flight
+        let tasks = state.withLockedValue { state in
+            state.isOpen = false
+            state.activeGeneration = nil
+            let tasks = state.flights.values.map(\.task)
+            for (peer, flight) in state.flights {
+                state.draining[peer] = flight
             }
-            flights.removeAll()
+            state.flights.removeAll()
             return tasks
         }
         tasks.forEach { $0.cancel() }

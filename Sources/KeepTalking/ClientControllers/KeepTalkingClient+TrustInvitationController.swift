@@ -81,7 +81,7 @@ extension KeepTalkingClient {
     public func setIncomingTrustHandler(
         _ handler: KeepTalkingIncomingTrustHandler?
     ) {
-        trustQueue.sync { incomingTrustHandler = handler }
+        trustState.withLockedValue { $0.incomingHandler = handler }
     }
 
     /// Initiate a bidirectional trust handshake with `peerNodeID` over the
@@ -124,7 +124,7 @@ extension KeepTalkingClient {
                 continuation: continuation,
                 timeoutTask: makeTimeoutTask(sessionID: sessionID)
             )
-            trustQueue.sync { pendingTrustSessions[sessionID] = session }
+            trustState.withLockedValue { $0.pendingSessions[sessionID] = session }
 
             let payload = KeepTalkingTrustRequestPayload(
                 sessionID: sessionID,
@@ -138,9 +138,10 @@ extension KeepTalkingClient {
             do {
                 try sendEnvelope(payload)
             } catch {
-                _ = takePendingSession(sessionID: sessionID)?.timeoutTask?.cancel()
-                trustQueue.sync { pendingTrustSessions[sessionID] = nil }
-                continuation.resume(throwing: error)
+                if let taken = takePendingSession(sessionID: sessionID) {
+                    taken.timeoutTask?.cancel()
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }

@@ -528,20 +528,7 @@ public struct AudioInterfaceAgent: Sendable {
         }
         transcript.append(.user(parts: [.inputAudio(data: audioData, format: inputFormat)]))
 
-        let streamHandler: AIStreamingAudioHandler? = audioOutputHandler.map { handler in
-            AIStreamingAudioHandler { chunk in
-                await handler(AIAudioOutput(data: chunk))
-            }
-        }
-
-        let turnConfig = AITurnConfiguration(
-            modalities: ["text", "audio"],
-            audioOutput: AIAudioOutputConfig(
-                voice: configuration.voice,
-                format: configuration.audioFormat
-            ),
-            streamingAudioHandler: streamHandler
-        )
+        let turnConfig = audioTurnConfiguration(audioOutputHandler: audioOutputHandler)
 
         var ackAudio: AIAudioOutput?
 
@@ -659,6 +646,46 @@ public struct AudioInterfaceAgent: Sendable {
         )
     }
 
+    private func audioTurnConfiguration(
+        audioOutputHandler: AudioOutputHandler?
+    ) -> AITurnConfiguration {
+        let streamHandler: AIStreamingAudioHandler? = audioOutputHandler.map { handler in
+            AIStreamingAudioHandler { chunk in
+                await handler(AIAudioOutput(data: chunk))
+            }
+        }
+        // No maxOutputTokens cap: on an audio model that ceiling counts audio
+        // tokens too, so a small value truncates the spoken output mid-word.
+        return AITurnConfiguration(
+            modalities: ["text", "audio"],
+            audioOutput: AIAudioOutputConfig(
+                voice: configuration.voice,
+                format: configuration.audioFormat
+            ),
+            streamingAudioHandler: streamHandler
+        )
+    }
+
+    private func completeSpokenTurn(
+        systemPrompt: String,
+        userMessage: String,
+        connector: any AIConnector,
+        audioOutputHandler: AudioOutputHandler?
+    ) async throws -> AITurnResult {
+        try await connector.completeTurn(
+            messages: [
+                .system(systemPrompt),
+                .user(userMessage),
+            ],
+            tools: [],
+            model: configuration.audioModel,
+            toolChoice: nil,
+            stage: .execution,
+            configuration: audioTurnConfiguration(audioOutputHandler: audioOutputHandler),
+            toolExecutor: nil
+        )
+    }
+
     // MARK: - Rephrase for speech (Phase 3)
 
     private func rephraseForSpeech(
@@ -670,34 +697,11 @@ public struct AudioInterfaceAgent: Sendable {
         log(
             "rephrase: intent=\"\(intent)\", response=\(delegateResponse.count) chars, model=\(configuration.audioModel)"
         )
-        let messages: [AIMessage] = [
-            .system(configuration.rephraseSystemPrompt),
-            .user("The user asked: \(intent)\n\nAgent response:\n\(delegateResponse)"),
-        ]
-
-        let streamHandler: AIStreamingAudioHandler? = audioOutputHandler.map { handler in
-            AIStreamingAudioHandler { chunk in
-                await handler(AIAudioOutput(data: chunk))
-            }
-        }
-
-        let turnConfig = AITurnConfiguration(
-            modalities: ["text", "audio"],
-            audioOutput: AIAudioOutputConfig(
-                voice: configuration.voice,
-                format: configuration.audioFormat
-            ),
-            streamingAudioHandler: streamHandler
-        )
-
-        let result = try await connector.completeTurn(
-            messages: messages,
-            tools: [],
-            model: configuration.audioModel,
-            toolChoice: nil,
-            stage: .execution,
-            configuration: turnConfig,
-            toolExecutor: nil
+        let result = try await completeSpokenTurn(
+            systemPrompt: configuration.rephraseSystemPrompt,
+            userMessage: "The user asked: \(intent)\n\nAgent response:\n\(delegateResponse)",
+            connector: connector,
+            audioOutputHandler: audioOutputHandler
         )
         log(
             "rephrase result: text=\(result.assistantText?.count ?? 0) chars, audio=\(result.audioOutput?.data?.count ?? 0) bytes, audioID=\(result.audioOutput?.id ?? "nil")"
@@ -714,30 +718,11 @@ public struct AudioInterfaceAgent: Sendable {
         connector: any AIConnector,
         audioOutputHandler: AudioOutputHandler? = nil
     ) async throws -> AITurnResult {
-        let streamHandler: AIStreamingAudioHandler? = audioOutputHandler.map { handler in
-            AIStreamingAudioHandler { chunk in
-                await handler(AIAudioOutput(data: chunk))
-            }
-        }
-        let turnConfig = AITurnConfiguration(
-            modalities: ["text", "audio"],
-            audioOutput: AIAudioOutputConfig(
-                voice: configuration.voice,
-                format: configuration.audioFormat
-            ),
-            streamingAudioHandler: streamHandler
-        )
-        return try await connector.completeTurn(
-            messages: [
-                .system(configuration.deferralSystemPrompt),
-                .user("Context for the user: \(reason)"),
-            ],
-            tools: [],
-            model: configuration.audioModel,
-            toolChoice: nil,
-            stage: .execution,
-            configuration: turnConfig,
-            toolExecutor: nil
+        try await completeSpokenTurn(
+            systemPrompt: configuration.deferralSystemPrompt,
+            userMessage: "Context for the user: \(reason)",
+            connector: connector,
+            audioOutputHandler: audioOutputHandler
         )
     }
 
@@ -761,28 +746,11 @@ public struct AudioInterfaceAgent: Sendable {
         connector: any AIConnector,
         audioOutputHandler: @escaping AudioOutputHandler
     ) async throws {
-        let streamHandler = AIStreamingAudioHandler { chunk in
-            await audioOutputHandler(AIAudioOutput(data: chunk))
-        }
-        let turnConfig = AITurnConfiguration(
-            modalities: ["text", "audio"],
-            audioOutput: AIAudioOutputConfig(
-                voice: configuration.voice,
-                format: configuration.audioFormat
-            ),
-            streamingAudioHandler: streamHandler
-        )
-        _ = try await connector.completeTurn(
-            messages: [
-                .system(configuration.rephraseSystemPrompt),
-                .user(text),
-            ],
-            tools: [],
-            model: configuration.audioModel,
-            toolChoice: nil,
-            stage: .execution,
-            configuration: turnConfig,
-            toolExecutor: nil
+        _ = try await completeSpokenTurn(
+            systemPrompt: configuration.rephraseSystemPrompt,
+            userMessage: text,
+            connector: connector,
+            audioOutputHandler: audioOutputHandler
         )
     }
 
@@ -797,34 +765,13 @@ public struct AudioInterfaceAgent: Sendable {
         connector: any AIConnector,
         audioOutputHandler: @escaping AudioOutputHandler
     ) async {
-        let streamHandler = AIStreamingAudioHandler { chunk in
-            await audioOutputHandler(AIAudioOutput(data: chunk))
-        }
-        // No maxOutputTokens cap: on an audio model that ceiling counts audio
-        // tokens too, so a small value truncates the spoken ack mid-word — the
-        // exact "only a few vowels" failure we're fixing. Brevity is steered by
-        // the prompt instead, matching `rephraseForSpeech`.
-        let turnConfig = AITurnConfiguration(
-            modalities: ["text", "audio"],
-            audioOutput: AIAudioOutputConfig(
-                voice: configuration.voice,
-                format: configuration.audioFormat
-            ),
-            streamingAudioHandler: streamHandler
-        )
         log("phase 2: speaking delegation ack…")
         do {
-            _ = try await connector.completeTurn(
-                messages: [
-                    .system(configuration.ackSystemPrompt),
-                    .user("The user's request: \(intent)"),
-                ],
-                tools: [],
-                model: configuration.audioModel,
-                toolChoice: nil,
-                stage: .execution,
-                configuration: turnConfig,
-                toolExecutor: nil
+            _ = try await completeSpokenTurn(
+                systemPrompt: configuration.ackSystemPrompt,
+                userMessage: "The user's request: \(intent)",
+                connector: connector,
+                audioOutputHandler: audioOutputHandler
             )
             log("delegation ack spoken")
         } catch is CancellationError {
@@ -845,17 +792,11 @@ public struct AudioInterfaceAgent: Sendable {
 
 public enum AudioInterfaceAgentError: Error, LocalizedError {
     case intentExtractionFailed
-    case delegateFailed(underlying: any Error)
-    case audioModelFailed(underlying: any Error)
 
     public var errorDescription: String? {
         switch self {
             case .intentExtractionFailed:
                 return "Audio bridge failed to extract user intent after maximum turns."
-            case .delegateFailed(let e):
-                return "Main agent delegation failed: \(e.localizedDescription)"
-            case .audioModelFailed(let e):
-                return "Audio model call failed: \(e.localizedDescription)"
         }
     }
 }

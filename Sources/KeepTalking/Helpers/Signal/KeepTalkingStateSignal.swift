@@ -69,6 +69,25 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
         }
         notifyObservers()
     }
+
+    /// Atomically transforms `current` under the lock, emitting and notifying
+    /// observers only when `emit` is true.
+    @discardableResult
+    func mutate<Result>(
+        _ body: (inout Value) -> (result: Result, emit: Bool)
+    ) -> Result {
+        let outcome = state.withLockedValue { current -> (result: Result, emit: Bool) in
+            let (result, emit) = body(&current)
+            if emit {
+                signal.send(current)
+            }
+            return (result, emit)
+        }
+        if outcome.emit {
+            notifyObservers()
+        }
+        return outcome.result
+    }
 }
 
 extension KeepTalkingStateSignal where Value: Equatable {

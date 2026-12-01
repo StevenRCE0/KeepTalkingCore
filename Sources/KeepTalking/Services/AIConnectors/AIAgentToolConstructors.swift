@@ -4,6 +4,12 @@ import MCP
 
 /// Includes tool normalisation and predefined meta tools.
 extension KeepTalkingClient {
+    private struct MCPProxyToolDescriptor {
+        let name: String
+        let description: String?
+        let inputSchema: Value?
+    }
+
     func mcpProxyDefinitions(
         for action: KeepTalkingAction,
         ownerNodeID: UUID,
@@ -24,71 +30,15 @@ extension KeepTalkingClient {
             )
         }
 
-        let tools = try await mcpManager.listActionTools(action: action).sorted {
-            $0.name < $1.name
-        }
-        guard !tools.isEmpty else {
-            let fallbackDescription =
-                action.descriptor?.action?.description
-                ?? bundle.indexDescription
-            return [
-                KeepTalkingActionToolDefinition(
-                    functionName:
-                        KeepTalkingActionToolDefinition.normalizedFunctionName(
-                            ownerNodeID: ownerNodeID,
-                            actionID: actionID,
-                            targetName: bundle.name
-                        ),
-                    actionID: actionID,
-                    ownerNodeID: ownerNodeID,
-                    source: .mcp,
-                    targetName: bundle.name,
-                    displayName: bundle.name,
-                    supportsWakeAssist: action.blockingAuthorisation == true,
-                    description: mcpProxyToolDescription(
-                        originalToolName: bundle.name,
-                        originalToolDescription: fallbackDescription,
-                        fallbackDescription: fallbackDescription
-                    ),
-                    parameters: KeepTalkingActionToolDefinition
-                        .permissiveObjectParameters
-                )
-            ]
-        }
-
-        let fallbackDescription =
-            action.descriptor?.action?.description
-            ?? bundle.indexDescription
-
-        return tools.map { tool in
-            let selectedToolName = tool.name.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            return KeepTalkingActionToolDefinition(
-                functionName:
-                    KeepTalkingActionToolDefinition.normalizedFunctionName(
-                        ownerNodeID: ownerNodeID,
-                        actionID: actionID,
-                        targetName: selectedToolName.isEmpty
-                            ? nil
-                            : selectedToolName
-                    ),
-                actionID: actionID,
-                ownerNodeID: ownerNodeID,
-                source: .mcp,
-                targetName: selectedToolName.isEmpty ? nil : selectedToolName,
-                displayName: selectedToolName.isEmpty ? bundle.name : selectedToolName,
-                supportsWakeAssist: action.blockingAuthorisation == true,
-                description: mcpProxyToolDescription(
-                    originalToolName: selectedToolName.isEmpty
-                        ? bundle.name
-                        : selectedToolName,
-                    originalToolDescription: tool.description,
-                    fallbackDescription: fallbackDescription
-                ),
-                parameters: openAIParameters(from: tool.inputSchema)
-            )
-        }
+        let tools = try await mcpManager.listActionTools(action: action)
+            .map { MCPProxyToolDescriptor(name: $0.name, description: $0.description, inputSchema: $0.inputSchema) }
+        return buildMCPProxyDefinitions(
+            actionID: actionID,
+            ownerNodeID: ownerNodeID,
+            action: action,
+            bundle: bundle,
+            tools: tools
+        )
     }
 
     func mcpProxyDefinitionsForRemoteAction(
@@ -98,10 +48,29 @@ extension KeepTalkingClient {
         bundle: KeepTalkingMCPBundle,
         remoteTools: [KeepTalkingActionCatalogMCPTool]
     ) -> [KeepTalkingActionToolDefinition] {
+        let tools = remoteTools.map {
+            MCPProxyToolDescriptor(name: $0.name, description: $0.description, inputSchema: $0.inputSchema)
+        }
+        return buildMCPProxyDefinitions(
+            actionID: actionID,
+            ownerNodeID: ownerNodeID,
+            action: action,
+            bundle: bundle,
+            tools: tools
+        )
+    }
+
+    private func buildMCPProxyDefinitions(
+        actionID: UUID,
+        ownerNodeID: UUID,
+        action: KeepTalkingAction,
+        bundle: KeepTalkingMCPBundle,
+        tools: [MCPProxyToolDescriptor]
+    ) -> [KeepTalkingActionToolDefinition] {
         let fallbackDescription =
             action.descriptor?.action?.description
             ?? bundle.indexDescription
-        let sortedTools = remoteTools.sorted { $0.name < $1.name }
+        let sortedTools = tools.sorted { $0.name < $1.name }
 
         guard !sortedTools.isEmpty else {
             return [

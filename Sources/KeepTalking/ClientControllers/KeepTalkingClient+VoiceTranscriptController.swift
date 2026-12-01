@@ -84,7 +84,7 @@ extension KeepTalkingClient {
             case .realtime:
                 let trimmedName = localVoiceAgentName?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let agentName = (trimmedName?.isEmpty == false ? trimmedName! : "ai")
+                let agentName = trimmedName.flatMap { $0.isEmpty ? nil : $0 } ?? "ai"
                 sender = .autonomous(name: agentName, node: author, model: nil)
         }
         ensureVoiceCall(sessionID: sessionID, contextID: contextID, participant: author)
@@ -279,7 +279,10 @@ extension KeepTalkingClient {
         return
             order
             .compactMap { sessionID -> KeepTalkingVoiceTranscriptSessionSummary? in
-                guard let group = grouped[sessionID], !group.isEmpty else { return nil }
+                guard let group = grouped[sessionID],
+                    let first = group.first,
+                    let last = group.last
+                else { return nil }
                 var authorOrder: [UUID] = []
                 var seenAuthors = Set<UUID>()
                 var byteCount = 0
@@ -293,8 +296,8 @@ extension KeepTalkingClient {
                     sessionID: sessionID,
                     contextID: contextID,
                     lineCount: group.count,
-                    firstAt: group.first!.timestamp,
-                    lastAt: group.last!.timestamp,
+                    firstAt: first.timestamp,
+                    lastAt: last.timestamp,
                     authors: authorOrder,
                     textByteCount: byteCount
                 )

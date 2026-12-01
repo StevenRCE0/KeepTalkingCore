@@ -85,6 +85,11 @@ public final class KeepTalkingClientSignals: Sendable {
     /// or was swept out of a call. Carries the context; re-read the set via
     /// `voiceCallPresence.participants(in:)`. Driven by the presence registry.
     public let voiceCallPresenceChanges = KeepTalkingSignal<UUID>()
+    /// Observation-tracked participants by context, shared with `voiceCallPresence`.
+    public let voiceCallPresenceByContext = KeepTalkingStateSignal<
+        [UUID: Set<KeepTalkingVoiceCallPresenceRegistry.Participant>]
+    >([:])
+    public let workspaceFollowMode = KeepTalkingStateSignal<KeepTalkingWorkspaceFollowMode>(.free)
     public let workspaceChanges = KeepTalkingSignal<KeepTalkingWorkspaceChange>()
     public let workspaceStages = KeepTalkingSignal<KeepTalkingWorkspacePendingStage>()
     public let workspaceViewports = KeepTalkingSignal<KeepTalkingWorkspaceViewportUpdate>()

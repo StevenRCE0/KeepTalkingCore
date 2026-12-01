@@ -10,7 +10,7 @@ import NIOConcurrencyHelpers
 /// Rust allows one global subscriber per process: the first `install`
 /// wins and later calls return false.
 @_spi(TransportLab)
-public final class KeepTalkingIrohLog: LogSink, @unchecked Sendable {
+public final class KeepTalkingIrohLog: LogSink, Sendable {
     public static let shared = KeepTalkingIrohLog()
     /// Bluetooth transport and its BLE backend at debug, everything else at
     /// warn. blew's Apple central stays at info: its debug level logs every
@@ -26,13 +26,29 @@ public final class KeepTalkingIrohLog: LogSink, @unchecked Sendable {
     }
 
     private let buffer = NIOLockedValueBox(Buffer())
-    private let clock: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        return formatter
-    }()
 
     private init() {}
+
+    private static func formatTimestamp(_ date: Date = Date()) -> String {
+        let components = Calendar.current.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        let hour = twoDigits(components.hour ?? 0)
+        let minute = twoDigits(components.minute ?? 0)
+        let second = twoDigits(components.second ?? 0)
+        let millis = threeDigits((components.nanosecond ?? 0) / 1_000_000)
+        return "\(hour):\(minute):\(second).\(millis)"
+    }
+
+    private static func twoDigits(_ value: Int) -> String {
+        let clamped = max(0, min(99, value))
+        return clamped < 10 ? "0\(clamped)" : "\(clamped)"
+    }
+
+    private static func threeDigits(_ value: Int) -> String {
+        let clamped = max(0, min(999, value))
+        if clamped < 10 { return "00\(clamped)" }
+        if clamped < 100 { return "0\(clamped)" }
+        return "\(clamped)"
+    }
 
     public var isInstalled: Bool { buffer.withLockedValue { $0.installed } }
 
@@ -62,7 +78,7 @@ public final class KeepTalkingIrohLog: LogSink, @unchecked Sendable {
     // MARK: - LogSink
 
     public func line(line: String) {
-        let stamped = "\(clock.string(from: Date())) \(line)"
+        let stamped = "\(Self.formatTimestamp()) \(line)"
         buffer.withLockedValue { buffer in
             buffer.total += 1
             buffer.lines.append(stamped)

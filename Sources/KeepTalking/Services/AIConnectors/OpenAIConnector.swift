@@ -44,7 +44,7 @@ public actor OpenAIConnector: AIConnector {
     private let backend: OpenAIConnectorBackend
     private let imageFitter = AIImageInputFitter()
     private let apiKey: String
-    private let modelsURL: URL
+    let modelsURL: URL
     public nonisolated let capabilities: AIConnectorCapabilities = .init(
         supportsNativeToolCalling: true,
         supportsThinking: true
@@ -102,7 +102,7 @@ public actor OpenAIConnector: AIConnector {
             unprotectedAPIKey: key,
             baseURL: endpointURL.absoluteString
         )
-        self.modelsURL = endpointURL.appendingPathComponent("v1/models")
+        self.modelsURL = ConnectorModelListSupport.modelsURL(from: endpointURL)
     }
 
     /// OpenRouter forwards images to the model's vendor, so its limits are
@@ -143,28 +143,10 @@ public actor OpenAIConnector: AIConnector {
     // MARK: - listModels
 
     public func listModels() async throws -> [String] {
-        struct ModelItem: Decodable { let id: String }
-        struct ModelList: Decodable { let data: [ModelItem] }
-        struct APIErrorDetail: Decodable { let message: String }
-        struct APIErrorWrapper: Decodable { let error: APIErrorDetail }
-
-        var request = URLRequest(url: modelsURL, timeoutInterval: 30)
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
-        guard statusCode == 200 else {
-            let message =
-                (try? JSONDecoder().decode(APIErrorWrapper.self, from: data))
-                .map(\.error.message)
-                ?? HTTPURLResponse.localizedString(forStatusCode: statusCode)
-            throw AIProxyError.unsuccessfulRequest(
-                statusCode: statusCode,
-                responseBody: message
-            )
-        }
-        let result = try JSONDecoder().decode(ModelList.self, from: data)
-        return result.data.map(\.id).sorted()
+        try await ConnectorModelListSupport.listModels(
+            url: modelsURL,
+            headers: ["Authorization": "Bearer \(apiKey)"]
+        )
     }
 
     // MARK: - completeTurn
@@ -303,77 +285,82 @@ public actor OpenAIConnector: AIConnector {
         body: OpenAIChatCompletionRequestBody,
         streamingAudioHandler: AIStreamingAudioHandler? = nil
     ) async throws -> AITurnResult {
-        let stream = try await service.streamingChatCompletionRequest(
-            body: body,
-            secondsToWait: Self.defaultTimeoutSeconds
-        )
+        try await awaitTurnRequest(
+            wallClockSeconds: Self.wallClockTimeoutSeconds
+        ) { [service] in
+            let stream = try await service.streamingChatCompletionRequest(
+                body: body,
+                secondsToWait: Self.defaultTimeoutSeconds
+            )
 
-        var turnText = ""
-        let turnThinking: String? = nil
-        var turnToolCalls: [StreamToolCallAccumulator] = []
-        var audioID: String? = nil
-        var audioBase64 = ""
-        var audioTranscript = ""
-        var audioExpiresAt: Int? = nil
+            var turnText = ""
+            let turnThinking: String? = nil
+            var turnToolCalls: [StreamToolCallAccumulator] = []
+            var audioID: String? = nil
+            var audioBase64 = ""
+            var audioTranscript = ""
+            var audioExpiresAt: Int? = nil
 
-        for try await chunk in stream {
-            try Task.checkCancellation()
-            for choice in chunk.choices {
-                if let content = choice.delta.content {
-                    turnText += content
-                }
-                if let tcs = choice.delta.toolCalls {
-                    for tc in tcs {
-                        let idx = tc.index ?? 0
-                        while turnToolCalls.count <= idx {
-                            turnToolCalls.append(.init())
-                        }
-                        if let id = tc.id { turnToolCalls[idx].id = id }
-                        if let fn = tc.function {
-                            if let n = fn.name { turnToolCalls[idx].name += n }
-                            if let a = fn.arguments { turnToolCalls[idx].arguments += a }
+            for try await chunk in stream {
+                try Task.checkCancellation()
+                for choice in chunk.choices {
+                    if let content = choice.delta.content {
+                        turnText += content
+                    }
+                    if let tcs = choice.delta.toolCalls {
+                        for tc in tcs {
+                            let idx = tc.index ?? 0
+                            guard idx >= 0, idx < 256 else { continue }
+                            while turnToolCalls.count <= idx {
+                                turnToolCalls.append(.init())
+                            }
+                            if let id = tc.id { turnToolCalls[idx].id = id }
+                            if let fn = tc.function {
+                                if let n = fn.name { turnToolCalls[idx].name += n }
+                                if let a = fn.arguments { turnToolCalls[idx].arguments += a }
+                            }
                         }
                     }
-                }
-                if let audio = choice.delta.audio {
-                    if let id = audio.id { audioID = id }
-                    if let d = audio.data {
-                        audioBase64 += d
-                        if let handler = streamingAudioHandler,
-                            let decoded = Data(base64Encoded: d), !decoded.isEmpty
-                        {
-                            await handler.emit(decoded)
+                    if let audio = choice.delta.audio {
+                        if let id = audio.id { audioID = id }
+                        if let d = audio.data {
+                            audioBase64 += d
+                            if let handler = streamingAudioHandler,
+                                let decoded = Data(base64Encoded: d), !decoded.isEmpty
+                            {
+                                await handler.emit(decoded)
+                            }
                         }
+                        if let t = audio.transcript { audioTranscript += t }
+                        if let e = audio.expiresAt { audioExpiresAt = e }
                     }
-                    if let t = audio.transcript { audioTranscript += t }
-                    if let e = audio.expiresAt { audioExpiresAt = e }
                 }
             }
-        }
 
-        let resolvedToolCalls: [AIToolCall] = turnToolCalls.compactMap { accum in
-            guard !accum.name.isEmpty else { return nil }
-            return AIToolCall(id: accum.id, name: accum.name, argumentsJSON: accum.arguments)
-        }
+            let resolvedToolCalls: [AIToolCall] = turnToolCalls.compactMap { accum in
+                guard !accum.name.isEmpty else { return nil }
+                return AIToolCall(id: accum.id, name: accum.name, argumentsJSON: accum.arguments)
+            }
 
-        let audioOutput: AIAudioOutput?
-        if audioID != nil || !audioBase64.isEmpty {
-            audioOutput = AIAudioOutput(
-                id: audioID,
-                data: audioBase64.isEmpty ? nil : Data(base64Encoded: audioBase64),
-                transcript: audioTranscript.isEmpty ? nil : audioTranscript,
-                expiresAt: audioExpiresAt
+            let audioOutput: AIAudioOutput?
+            if audioID != nil || !audioBase64.isEmpty {
+                audioOutput = AIAudioOutput(
+                    id: audioID,
+                    data: audioBase64.isEmpty ? nil : Data(base64Encoded: audioBase64),
+                    transcript: audioTranscript.isEmpty ? nil : audioTranscript,
+                    expiresAt: audioExpiresAt
+                )
+            } else {
+                audioOutput = nil
+            }
+
+            return AITurnResult(
+                assistantText: turnText.isEmpty ? nil : turnText,
+                thinking: turnThinking,
+                toolCalls: resolvedToolCalls,
+                audioOutput: audioOutput
             )
-        } else {
-            audioOutput = nil
         }
-
-        return AITurnResult(
-            assistantText: turnText.isEmpty ? nil : turnText,
-            thinking: turnThinking,
-            toolCalls: resolvedToolCalls,
-            audioOutput: audioOutput
-        )
     }
 
     private struct StreamToolCallAccumulator {
@@ -504,7 +491,10 @@ public actor OpenAIConnector: AIConnector {
                 return env["KT_OPENAI_ENDPOINT"]
                     ?? env["OPENAI_ENDPOINT"]
                     ?? env["OPENAI_BASE_URL"]
-            case .custom:
+            case .custom(let baseURL):
+                if !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return nil
+                }
                 return env["KT_OPENAI_ENDPOINT"]
                     ?? env["OPENAI_ENDPOINT"]
                     ?? env["OPENAI_BASE_URL"]

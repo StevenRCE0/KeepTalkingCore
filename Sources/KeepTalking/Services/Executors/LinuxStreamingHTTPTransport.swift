@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 import Logging
 import MCP
+import NIOConcurrencyHelpers
 
 /// Streamable HTTP for Linux, where swift-sdk's `HTTPClientTransport` cannot
 /// stream.
@@ -32,10 +33,15 @@ actor LinuxStreamingHTTPTransport: Transport {
     private let authorizer: (any HTTPClientAuthorizer)?
     private let requestModifier: @Sendable (URLRequest) -> URLRequest
 
+    private struct TrackedStream {
+        let task: Task<Void, Never>
+        let response: LinuxStreamingResponse
+    }
+
     private var isConnected = false
     private var sessionID: String?
     private var protocolVersion: String?
-    private var streams: [Int: Task<Void, Never>] = [:]
+    private var streams: [Int: TrackedStream] = [:]
     private var nextStreamID = 0
 
     private let messageStream: AsyncThrowingStream<Data, Swift.Error>
@@ -61,9 +67,11 @@ actor LinuxStreamingHTTPTransport: Transport {
     }
 
     func disconnect() async {
-        guard isConnected else { return }
         isConnected = false
-        for task in streams.values { task.cancel() }
+        for entry in streams.values {
+            entry.task.cancel()
+            entry.response.cancel()
+        }
         streams.removeAll()
         messageContinuation.finish()
     }
@@ -99,6 +107,10 @@ actor LinuxStreamingHTTPTransport: Transport {
                 throw MCPError.internalError("Transport not connected")
             }
             let opened = try await LinuxHTTPSessions.streamer.open(request(for: data))
+            guard isConnected else {
+                opened.cancel()
+                throw MCPError.internalError("Transport not connected")
+            }
             let response = opened.response
             let status = response.statusCode
 
@@ -184,30 +196,40 @@ actor LinuxStreamingHTTPTransport: Transport {
     /// it has carried the reply to `requestID`, when the server ends it, or on
     /// disconnect.
     private func track(stream opened: LinuxStreamingResponse, closingOn requestID: String?) {
+        guard isConnected else {
+            opened.cancel()
+            return
+        }
         let id = nextStreamID
         nextStreamID += 1
-        streams[id] = Task { [weak self] in
+        let task = Task { [weak transport = self] in
+            defer { opened.cancel() }
             var parser = ServerSentEventParser()
             do {
                 for try await chunk in opened.body {
+                    try Task.checkCancellation()
+                    guard let transport else { return }
                     for event in parser.feed(chunk) {
                         let payload = Data(event.utf8)
-                        await self?.deliver(payload)
+                        await transport.deliver(payload)
                         if let requestID, Self.isReply(payload, to: requestID) {
-                            opened.cancel()
-                            await self?.untrack(id)
+                            await transport.untrack(id)
                             return
                         }
                     }
                 }
+                guard let transport else { return }
                 for event in parser.finish() {
-                    await self?.deliver(Data(event.utf8))
+                    await transport.deliver(Data(event.utf8))
                 }
+            } catch is CancellationError {
+                // Cancelled cleanly on disconnect.
             } catch {
-                self?.logger.debug("Event stream ended: \(error)")
+                transport?.logger.debug("Event stream ended: \(error)")
             }
-            await self?.untrack(id)
+            await transport?.untrack(id)
         }
+        streams[id] = TrackedStream(task: task, response: opened)
     }
 
     private func untrack(_ id: Int) {
@@ -376,11 +398,20 @@ final class LinuxStreamingSession: NSObject, URLSessionDataDelegate, @unchecked 
     private var pending: [Int: Pending] = [:]
     private let configuration: URLSessionConfiguration
     private let allowsRedirect: (@Sendable (URLRequest) -> Bool)?
-    private lazy var session: URLSession = {
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-    }()
+    private var _session: URLSession?
+
+    private func activeSession() -> URLSession {
+        lock.withLock {
+            if let _session {
+                return _session
+            }
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            let created = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+            _session = created
+            return created
+        }
+    }
 
     /// Never invalidate one: corelibs aborts when a session that completed a
     /// request is invalidated and then freed (swift-corelibs-foundation
@@ -392,32 +423,65 @@ final class LinuxStreamingSession: NSObject, URLSessionDataDelegate, @unchecked 
         configuration: URLSessionConfiguration? = nil,
         allowsRedirect: (@Sendable (URLRequest) -> Bool)? = nil
     ) {
-        self.configuration = configuration ?? {
-            let configuration = URLSessionConfiguration.default
-            // An event stream may sit idle between messages for longer than
-            // the default 60 s; how long to wait is the caller's timeout.
-            configuration.timeoutIntervalForRequest = 3600
-            return configuration
-        }()
+        self.configuration =
+            configuration
+            ?? {
+                let configuration = URLSessionConfiguration.default
+                // An event stream may sit idle between messages for longer than
+                // the default 60 s; how long to wait is the caller's timeout.
+                configuration.timeoutIntervalForRequest = 3600
+                return configuration
+            }()
         self.allowsRedirect = allowsRedirect
         super.init()
     }
 
     /// Starts `request` and returns once its response headers are in.
     func open(_ request: URLRequest) async throws -> LinuxStreamingResponse {
-        let task = session.dataTask(with: request)
+        try Task.checkCancellation()
+        let task = activeSession().dataTask(with: request)
         let (body, bodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+        bodyContinuation.onTermination = { termination in
+            if case .cancelled = termination {
+                task.cancel()
+            }
+        }
+        let cancelledBox = NIOLockedValueBox(false)
+        let taskID = task.taskIdentifier
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock {
-                    pending[task.taskIdentifier] = Pending(
-                        opened: continuation, body: body,
-                        bodyContinuation: bodyContinuation, task: task)
+                let shouldResumeTask = lock.withLock { () -> Bool in
+                    let earlyCancel = cancelledBox.withLockedValue { $0 } || Task.isCancelled
+                    if earlyCancel {
+                        cancelledBox.withLockedValue { $0 = true }
+                        return false
+                    }
+                    pending[taskID] = Pending(
+                        opened: continuation,
+                        body: body,
+                        bodyContinuation: bodyContinuation,
+                        task: task
+                    )
+                    return true
                 }
-                task.resume()
+                if shouldResumeTask {
+                    task.resume()
+                } else {
+                    bodyContinuation.finish()
+                    continuation.resume(throwing: CancellationError())
+                }
             }
         } onCancel: {
+            let removed = lock.withLock { () -> Pending? in
+                cancelledBox.withLockedValue { $0 = true }
+                return pending.removeValue(forKey: taskID)
+            }
             task.cancel()
+            if let removed {
+                removed.opened?.resume(throwing: CancellationError())
+                removed.bodyContinuation.finish()
+            }
         }
     }
 
@@ -427,19 +491,40 @@ final class LinuxStreamingSession: NSObject, URLSessionDataDelegate, @unchecked 
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        let opened: (CheckedContinuation<LinuxStreamingResponse, Swift.Error>, LinuxStreamingResponse)? =
-            lock.withLock {
-                guard var entry = pending[dataTask.taskIdentifier],
-                    let continuation = entry.opened
-                else { return nil }
-                entry.opened = nil
-                pending[dataTask.taskIdentifier] = entry
-                guard let http = response as? HTTPURLResponse else { return nil }
-                return (continuation, LinuxStreamingResponse(response: http, body: entry.body, task: entry.task))
+        enum DispositionDecision {
+            case allow(CheckedContinuation<LinuxStreamingResponse, Swift.Error>, LinuxStreamingResponse)
+            case rejectNonHTTP(
+                CheckedContinuation<LinuxStreamingResponse, Swift.Error>,
+                AsyncThrowingStream<Data, Swift.Error>.Continuation
+            )
+            case ignore
+        }
+
+        let decision = lock.withLock { () -> DispositionDecision in
+            guard var entry = pending[dataTask.taskIdentifier],
+                let continuation = entry.opened
+            else {
+                return .ignore
             }
-        completionHandler(.allow)
-        if let (continuation, value) = opened {
-            continuation.resume(returning: value)
+            guard let http = response as? HTTPURLResponse else {
+                pending.removeValue(forKey: dataTask.taskIdentifier)
+                return .rejectNonHTTP(continuation, entry.bodyContinuation)
+            }
+            entry.opened = nil
+            pending[dataTask.taskIdentifier] = entry
+            return .allow(continuation, LinuxStreamingResponse(response: http, body: entry.body, task: entry.task))
+        }
+
+        switch decision {
+            case .allow(let continuation, let value):
+                completionHandler(.allow)
+                continuation.resume(returning: value)
+            case .rejectNonHTTP(let continuation, let bodyContinuation):
+                completionHandler(.cancel)
+                bodyContinuation.finish()
+                continuation.resume(throwing: MCPError.internalError("Invalid HTTP response"))
+            case .ignore:
+                completionHandler(.cancel)
         }
     }
 

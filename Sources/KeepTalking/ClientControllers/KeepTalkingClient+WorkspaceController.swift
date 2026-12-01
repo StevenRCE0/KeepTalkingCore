@@ -5,23 +5,28 @@ extension KeepTalkingClient {
     // MARK: - What the model reads
 
     public func setWorkspaceProviders(_ providers: [any KeepTalkingWorkspaceProviding]) {
-        workspaceProviders = providers
+        workspaceState.withLockedValue { $0.providers = providers }
     }
 
     public func recordWorkspaceLift(manifest: KeepTalkingWorkspaceManifest, snapshot: KeepTalkingWorkspaceSnapshot) {
-        workspaceLiftCache[manifest.schema] = KeepTalkingWorkspaceSection(manifest: manifest, snapshot: snapshot)
+        workspaceState.withLockedValue {
+            $0.liftCache[manifest.schema] = KeepTalkingWorkspaceSection(manifest: manifest, snapshot: snapshot)
+        }
     }
 
     public func forgetWorkspaceLift(schema: String) {
-        workspaceLiftCache.removeValue(forKey: schema)
+        workspaceState.withLockedValue { _ = $0.liftCache.removeValue(forKey: schema) }
     }
 
     func workspaceSections(
         policy: KeepTalkingWorkspacePromptPolicy = .default
     ) async -> [KeepTalkingWorkspaceSection] {
-        let providers = workspaceProviders
-        let cached = workspaceLiftCache.filter { schema, _ in
-            !providers.contains { $0.manifest.schema == schema }
+        let (providers, cached) = workspaceState.withLockedValue { state in
+            let providers = state.providers
+            let cached = state.liftCache.filter { schema, _ in
+                !providers.contains { $0.manifest.schema == schema }
+            }
+            return (providers, cached)
         }
         guard !providers.isEmpty || !cached.isEmpty else { return [] }
         let budget = policy.perProviderBudget(providerCount: providers.count + cached.count)
@@ -196,7 +201,7 @@ extension KeepTalkingClient {
 
     func handleIncomingWorkspaceViewport(_ payload: KeepTalkingWorkspaceViewportPayload) {
         guard payload.from != config.node, payload.contextID == config.contextID else { return }
-        guard case .following(let leader) = workspaceFollowMode, leader == payload.from else { return }
+        guard case .following(let leader) = signals.workspaceFollowMode.current, leader == payload.from else { return }
         signals.workspaceViewports.send(
             KeepTalkingWorkspaceViewportUpdate(
                 contextID: payload.contextID, schema: payload.schema, from: payload.from, state: payload.state))
@@ -290,11 +295,11 @@ extension KeepTalkingClient {
     // MARK: - Viewport
 
     public func setWorkspaceFollowMode(_ mode: KeepTalkingWorkspaceFollowMode) {
-        workspaceFollowMode = mode
+        signals.workspaceFollowMode.send(ifChanged: mode)
     }
 
     public func publishWorkspaceViewport(schema: String, _ state: KeepTalkingWorkspaceViewport) {
-        guard workspaceFollowMode == .broadcasting else { return }
+        guard signals.workspaceFollowMode.current == .broadcasting else { return }
         try? sendEnvelope(
             KeepTalkingWorkspaceViewportPayload(
                 from: config.node, contextID: config.contextID, schema: schema, state: state))
@@ -305,12 +310,14 @@ extension KeepTalkingClient {
 
 extension KeepTalkingClient {
     func workspaceTools() -> [KeepTalkingActionToolDefinition] {
-        let live = workspaceProviders.map(\.manifest)
-        let known =
-            live
-            + workspaceLiftCache.values.map(\.manifest).filter { cached in
+        let (live, cachedManifests) = workspaceState.withLockedValue { state in
+            let live = state.providers.map(\.manifest)
+            let cached = state.liftCache.values.map(\.manifest).filter { cached in
                 !live.contains { $0.schema == cached.schema }
             }
+            return (live, cached)
+        }
+        let known = live + cachedManifests
         guard !known.isEmpty else { return [] }
         var tools = [makeWorkspaceSnapshotTool(manifests: known)]
         let writable = live.filter { !$0.mutations.isEmpty }
@@ -319,8 +326,12 @@ extension KeepTalkingClient {
     }
 
     private func workspaceProvider(schema: String?) -> (any KeepTalkingWorkspaceProviding)? {
-        guard let schema else { return workspaceProviders.count == 1 ? workspaceProviders.first : nil }
-        return workspaceProviders.first { $0.manifest.schema == schema }
+        workspaceState.withLockedValue { state in
+            guard let schema else {
+                return state.providers.count == 1 ? state.providers.first : nil
+            }
+            return state.providers.first { $0.manifest.schema == schema }
+        }
     }
 
     // MARK: - Resources
@@ -470,7 +481,9 @@ extension KeepTalkingClient {
         let granularity =
             KeepTalkingWorkspaceGranularity(rawValue: args["granularity"]?.stringValue ?? "") ?? .full
         guard let provider = workspaceProvider(schema: schema) else {
-            if let schema, let cached = workspaceLiftCache[schema] {
+            if let schema,
+                let cached = workspaceState.withLockedValue({ $0.liftCache[schema] })
+            {
                 return Self.workspaceSnapshotPayload(
                     cached.manifest, cached.snapshot, note: "from the last lift; no page is open")
             }

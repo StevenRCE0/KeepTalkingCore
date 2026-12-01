@@ -1,26 +1,14 @@
 import Foundation
 
-public struct KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope: KeepTalkingEnvelope {
+public struct KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope:
+    KeepTalkingAsymmetricEncryptedEnvelope
+{
     public static var kind: KeepTalkingEnvelopeKind { .encryptedAgentTurnContinuationResponse }
 
     public let payload: KeepTalkingAsymmetricCipherEnvelope
 
     public init(_ payload: KeepTalkingAsymmetricCipherEnvelope) {
         self.payload = payload
-    }
-
-    public var targetPeerNodeID: UUID? {
-        payload.recipientNodeID
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        payload = try container.decode(KeepTalkingAsymmetricCipherEnvelope.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(payload)
     }
 }
 

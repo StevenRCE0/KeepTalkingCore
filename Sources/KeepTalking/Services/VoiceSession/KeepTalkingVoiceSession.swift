@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 /// Group voice over the context's room. **N-peer from the start.**
 ///
@@ -23,7 +24,7 @@ import Foundation
 /// and members outside the call see neither. Frames are opaque `Data`; a
 /// multimodal agent can hook `onInboundFrame` and `broadcast(_:)` to get the
 /// same seam.
-public final class KeepTalkingVoiceSession: @unchecked Sendable {
+public final class KeepTalkingVoiceSession: Sendable {
     public enum PeerState: Sendable, Equatable {
         /// In the call; no audio heard from it lately.
         case joined
@@ -36,40 +37,71 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
         public let state: PeerState
     }
 
+    public struct State: Sendable, Equatable {
+        public var isRunning: Bool
+        public var peers: [Peer]
+    }
+
     public typealias LogHandler = @Sendable (String) -> Void
     public typealias FrameHandler = @Sendable (Data, _ from: UUID) -> Void
     public typealias PeersChangedHandler = @Sendable ([Peer]) -> Void
     public typealias StoppedHandler = @Sendable () -> Void
 
-    public var onLog: LogHandler?
-    public var onInboundFrame: FrameHandler?
-    public var onPeersChanged: PeersChangedHandler?
+    public var onLog: LogHandler? {
+        get { internalState.withLockedValue { $0.onLog } }
+        set { internalState.withLockedValue { $0.onLog = newValue } }
+    }
+    public var onInboundFrame: FrameHandler? {
+        get { internalState.withLockedValue { $0.onInboundFrame } }
+        set { internalState.withLockedValue { $0.onInboundFrame = newValue } }
+    }
+    public var onPeersChanged: PeersChangedHandler? {
+        get { internalState.withLockedValue { $0.onPeersChanged } }
+        set { internalState.withLockedValue { $0.onPeersChanged = newValue } }
+    }
     /// Fires once when the session transitions running → stopped. The client wires
     /// this to drop its `activeVoiceSession` reference so "are we in a call?" stays
     /// accurate after teardown.
-    public var onStopped: StoppedHandler?
+    public var onStopped: StoppedHandler? {
+        get { internalState.withLockedValue { $0.onStopped } }
+        set { internalState.withLockedValue { $0.onStopped = newValue } }
+    }
 
     public let localNodeID: UUID
-    public private(set) var isRunning: Bool = false
+    public let state = KeepTalkingStateSignal<State>(.init(isRunning: false, peers: []))
+
+    public var isRunning: Bool {
+        internalState.withLockedValue { $0.isRunning }
+    }
 
     public var peers: [Peer] {
         let now = Date()
-        return lock.withLock {
-            peerEntries.values.map { Peer(nodeID: $0.nodeID, state: $0.state(now: now)) }
+        return internalState.withLockedValue { state in
+            Self.snapshotPeers(from: state.peerEntries, now: now)
         }
+    }
+
+    private struct InternalState: Sendable {
+        var onLog: LogHandler?
+        var onInboundFrame: FrameHandler?
+        var onPeersChanged: PeersChangedHandler?
+        var onStopped: StoppedHandler?
+        var isRunning = false
+        var peerEntries: [UUID: PeerEntry] = [:]
+        /// Peers last reported as `receiving`, so a change is reported once.
+        var reportedReceiving: Set<UUID> = []
+        var outboundFrameCounter: UInt64 = 0
+        var heartbeatTask: Task<Void, Never>?
+        var sessionID = UUID()
     }
 
     private let config: KeepTalkingConfig
     private let sendEnvelope: @Sendable (any KeepTalkingEnvelope) throws -> Void
     private let sendDatagram: @Sendable (Data) throws -> Void
-    private let lock = NSLock()
-    private var peerEntries: [UUID: PeerEntry] = [:]
-    /// Peers last reported as `receiving`, so a change is reported once.
-    private var reportedReceiving: Set<UUID> = []
+    private let internalState = NIOLockedValueBox(InternalState())
     /// When non-nil, every datagram is AES-GCM sealed with a key derived from
     /// this secret and the session id; datagrams that don't open are dropped.
     private let frameSecret: Data?
-    private var outboundFrameCounter: UInt64 = 0
 
     /// Heartbeat interval — re-broadcasts `voice.started` and checks
     /// peer freshness. Voice is real-time, so we run much tighter than
@@ -81,9 +113,7 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     /// A peer whose audio stopped this long ago reads `joined` again.
     private static let receivingWindow: TimeInterval = 3
 
-    private var heartbeatTask: Task<Void, Never>?
-
-    private struct PeerEntry {
+    private struct PeerEntry: Sendable {
         let nodeID: UUID
         /// Ticks since the last `voice.started` from this peer. Reset to 0
         /// on every inbound `started`; incremented each heartbeat tick.
@@ -94,6 +124,15 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
             guard let lastAudioAt, now.timeIntervalSince(lastAudioAt) < receivingWindow else { return .joined }
             return .receiving
         }
+    }
+
+    private static func snapshotPeers(
+        from peerEntries: [UUID: PeerEntry],
+        now: Date = Date()
+    ) -> [Peer] {
+        peerEntries.values
+            .map { Peer(nodeID: $0.nodeID, state: $0.state(now: now)) }
+            .sorted { $0.nodeID.uuidString < $1.nodeID.uuidString }
     }
 
     public init(
@@ -117,15 +156,14 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     /// minimum by adopting any lower id it sees on a peer's `started`. Settles
     /// within the opening `started` exchange, well before the first
     /// (endpointed) transcript line.
-    private var _sessionID = UUID()
-    public var sessionID: UUID { lock.withLock { _sessionID } }
+    public var sessionID: UUID { internalState.withLockedValue { $0.sessionID } }
 
     /// Adopt `candidate` if it's lower than ours, and re-announce so peers
     /// converge. Lowering-only ⇒ terminates at the global minimum.
     private func adoptSessionIDIfLower(_ candidate: UUID) {
-        let changed: Bool = lock.withLock {
-            guard candidate.uuidString < _sessionID.uuidString else { return false }
-            _sessionID = candidate
+        let changed: Bool = internalState.withLockedValue { state in
+            guard candidate.uuidString < state.sessionID.uuidString else { return false }
+            state.sessionID = candidate
             return true
         }
         guard changed else { return }
@@ -136,38 +174,49 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     // MARK: - Lifecycle
 
     public func start() async throws {
-        guard !isRunning else { return }
-        isRunning = true
+        let (started, snapshot) = internalState.withLockedValue { state -> (Bool, State) in
+            guard !state.isRunning else {
+                return (false, State(isRunning: true, peers: Self.snapshotPeers(from: state.peerEntries)))
+            }
+            state.isRunning = true
+            return (true, State(isRunning: true, peers: Self.snapshotPeers(from: state.peerEntries)))
+        }
+        guard started else { return }
+        state.send(ifChanged: snapshot)
         emitLog("starting voice session context=\(config.contextID.uuidString.prefix(8))")
         broadcastStarted()
         startHeartbeat()
     }
 
     public func stop() {
-        let wasRunning = isRunning
-        heartbeatTask?.cancel()
-        heartbeatTask = nil
-        if isRunning {
+        let outcome = internalState.withLockedValue {
+            state -> (wasRunning: Bool, task: Task<Void, Never>?, onStopped: StoppedHandler?) in
+            let wasRunning = state.isRunning
+            let task = state.heartbeatTask
+            state.heartbeatTask = nil
+            state.isRunning = false
+            state.peerEntries.removeAll()
+            state.reportedReceiving.removeAll()
+            return (wasRunning, task, wasRunning ? state.onStopped : nil)
+        }
+        outcome.task?.cancel()
+        if outcome.wasRunning {
             broadcastEnded()
         }
-        lock.withLock {
-            peerEntries.removeAll()
-            reportedReceiving.removeAll()
-        }
-        isRunning = false
+        state.send(ifChanged: State(isRunning: false, peers: []))
         emitPeersChanged()
         emitLog("stopped")
         // Let the client drop its `activeVoiceSession` so it no longer believes
         // it's in the call (otherwise it keeps re-asserting presence on peers'
         // leaves and nothing ever seals). Only on a real running → stopped edge.
-        if wasRunning { onStopped?() }
+        outcome.onStopped?()
     }
 
     // MARK: - Audio out
 
     /// Sends a frame to everyone in the call.
     public func broadcast(_ payload: Data) {
-        guard lock.withLock({ !peerEntries.isEmpty }) else { return }
+        guard internalState.withLockedValue({ !$0.peerEntries.isEmpty }) else { return }
         sendFrame(payload, to: nil)
     }
 
@@ -175,7 +224,7 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     /// only `nodeID` opens it as meant for it. The agent integration uses
     /// this to whisper to a single listener.
     public func send(_ payload: Data, to nodeID: UUID) {
-        guard lock.withLock({ peerEntries[nodeID] != nil }) else { return }
+        guard internalState.withLockedValue({ $0.peerEntries[nodeID] != nil }) else { return }
         sendFrame(payload, to: nodeID)
     }
 
@@ -196,15 +245,17 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
         guard frame.target == nil || frame.target == localNodeID else { return true }
         // Audio from someone we haven't seen announce: their `started` was
         // lost or is still on its way. Their audio is proof enough.
-        if lock.withLock({ peerEntries[frame.sender] == nil }) {
+        if internalState.withLockedValue({ $0.peerEntries[frame.sender] == nil }) {
             handlePeerStarted(nodeID: frame.sender)
         }
-        let startedReceiving = lock.withLock { () -> Bool in
-            peerEntries[frame.sender]?.lastAudioAt = Date()
-            return reportedReceiving.insert(frame.sender).inserted
+        let startedReceiving = internalState.withLockedValue { state -> Bool in
+            guard state.isRunning else { return false }
+            state.peerEntries[frame.sender]?.lastAudioAt = Date()
+            return state.reportedReceiving.insert(frame.sender).inserted
         }
         if startedReceiving { emitPeersChanged() }
-        onInboundFrame?(frame.payload, frame.sender)
+        let handler = internalState.withLockedValue { $0.onInboundFrame }
+        handler?(frame.payload, frame.sender)
         return true
     }
 
@@ -258,13 +309,14 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
 
     private func handlePeerStarted(nodeID: UUID) {
         guard nodeID != localNodeID else { return }
-        let isNew = lock.withLock { () -> Bool in
+        let isNew = internalState.withLockedValue { state -> Bool in
+            guard state.isRunning else { return false }
             // Any voice.started — echo or not — proves the peer is alive.
-            if peerEntries[nodeID] != nil {
-                peerEntries[nodeID]?.ticksSinceLastSeen = 0
+            if state.peerEntries[nodeID] != nil {
+                state.peerEntries[nodeID]?.ticksSinceLastSeen = 0
                 return false
             }
-            peerEntries[nodeID] = PeerEntry(nodeID: nodeID)
+            state.peerEntries[nodeID] = PeerEntry(nodeID: nodeID)
             return true
         }
         guard isNew else { return }
@@ -276,9 +328,9 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     }
 
     private func handlePeerEnded(nodeID: UUID) {
-        let removed = lock.withLock { () -> Bool in
-            reportedReceiving.remove(nodeID)
-            return peerEntries.removeValue(forKey: nodeID) != nil
+        let removed = internalState.withLockedValue { state -> Bool in
+            state.reportedReceiving.remove(nodeID)
+            return state.peerEntries.removeValue(forKey: nodeID) != nil
         }
         guard removed else { return }
         emitLog("← voice.ended from=\(nodeID.uuidString.prefix(8))")
@@ -288,14 +340,20 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     // MARK: - Heartbeat
 
     private func startHeartbeat() {
-        heartbeatTask?.cancel()
-        heartbeatTask = Task { [weak self] in
+        let task = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(Self.heartbeatIntervalSeconds))
                 guard let self, self.isRunning, !Task.isCancelled else { break }
                 self.heartbeatTick()
             }
         }
+        let previous = internalState.withLockedValue { state -> Task<Void, Never>? in
+            guard state.isRunning else { return task }
+            let old = state.heartbeatTask
+            state.heartbeatTask = task
+            return old
+        }
+        previous?.cancel()
     }
 
     /// Exposed as internal for `@testable` — the real heartbeat loop
@@ -308,13 +366,15 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
         // 2. Age every peer: evict the silent ones, and notice audio that
         //    stopped.
         let now = Date()
-        let (stale, audioStopped) = lock.withLock { () -> ([UUID], Bool) in
-            for nodeID in peerEntries.keys { peerEntries[nodeID]?.ticksSinceLastSeen += 1 }
-            let stale = peerEntries.values.filter { $0.ticksSinceLastSeen >= Self.peerStaleTicksThreshold }.map(
+        let (stale, audioStopped) = internalState.withLockedValue { state -> ([UUID], Bool) in
+            for nodeID in state.peerEntries.keys { state.peerEntries[nodeID]?.ticksSinceLastSeen += 1 }
+            let stale = state.peerEntries.values.filter { $0.ticksSinceLastSeen >= Self.peerStaleTicksThreshold }.map(
                 \.nodeID)
-            let receiving = Set(peerEntries.values.filter { $0.state(now: now) == .receiving }.map(\.nodeID))
-            defer { reportedReceiving = receiving }
-            return (stale, !reportedReceiving.isSubset(of: receiving))
+            let receiving = Set(
+                state.peerEntries.values.filter { $0.state(now: now) == .receiving }.map(\.nodeID)
+            )
+            defer { state.reportedReceiving = receiving }
+            return (stale, !state.reportedReceiving.isSubset(of: receiving))
         }
         for nodeID in stale {
             emitLog(
@@ -327,12 +387,19 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     // MARK: - Helpers
 
     private func emitLog(_ message: String) {
-        onLog?(message)
+        let handler = internalState.withLockedValue { $0.onLog }
+        handler?(message)
     }
 
     private func emitPeersChanged() {
-        guard let handler = onPeersChanged else { return }
-        handler(peers)
+        let now = Date()
+        let (snapshot, currentPeers, handler) = internalState.withLockedValue {
+            state -> (State, [Peer], PeersChangedHandler?) in
+            let currentPeers = Self.snapshotPeers(from: state.peerEntries, now: now)
+            return (State(isRunning: state.isRunning, peers: currentPeers), currentPeers, state.onPeersChanged)
+        }
+        state.send(ifChanged: snapshot)
+        handler?(currentPeers)
     }
 
     // MARK: - Frame crypto
@@ -340,9 +407,9 @@ public final class KeepTalkingVoiceSession: @unchecked Sendable {
     /// Builds a 12-byte nonce: first 4 bytes of our node UUID (per-sender
     /// domain separation) + 8-byte big-endian monotonic counter.
     private func nextFrameNonce() -> Data {
-        let counter: UInt64 = lock.withLock {
-            outboundFrameCounter &+= 1
-            return outboundFrameCounter
+        let counter: UInt64 = internalState.withLockedValue { state in
+            state.outboundFrameCounter &+= 1
+            return state.outboundFrameCounter
         }
         var nonce = Data(count: 12)
         let u = localNodeID.uuid

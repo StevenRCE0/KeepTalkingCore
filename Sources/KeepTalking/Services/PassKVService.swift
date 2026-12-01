@@ -21,9 +21,7 @@ public struct KeepTalkingPairPublicKeyRecord: Sendable {
     }
 }
 
-public final class KeepTalkingPassKVService: KeepTalkingKVService,
-    @unchecked Sendable
-{
+public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
     private enum KVDocumentKey {
         static let ownedNodes = "ktOwnedNodes"
 
@@ -78,8 +76,6 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService,
     private let session: URLSession
     private let defaultNodeName: String?
     private let defaultNodePurposes: [String]
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     public init(
         baseURL: URL,
@@ -379,33 +375,32 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService,
             return KVDocument()
         }
 
-        let list = try decodeListResponse(data)
+        let list = try decodeResponse(KVListResponse.self, from: data)
         var document = KVDocument()
 
+        let decoder = JSONDecoder()
         for item in list.items {
             document.stored[item.key] = item.value
             if item.key == KVDocumentKey.ownedNodes {
-                guard let valueData = item.value.data(using: .utf8) else {
-                    continue
-                }
-                if let ownedNodes = try? decoder.decode(
-                    [String].self,
-                    from: valueData
-                ) {
-                    document.ktOwnedNodes = ownedNodes
+                do {
+                    document.ktOwnedNodes = try decoder.decode(
+                        [String].self,
+                        from: Data(item.value.utf8)
+                    )
+                } catch {
+                    throw KeepTalkingKVServiceError.invalidStoredValue
                 }
                 continue
             }
 
             if item.key.hasPrefix(KVDocumentKey.Prefix.node.rawValue) {
-                guard let valueData = item.value.data(using: .utf8) else {
-                    continue
-                }
-                if let metadata = try? decoder.decode(
-                    NodeMetadata.self,
-                    from: valueData
-                ) {
-                    document.nodeRecords[item.key] = metadata
+                do {
+                    document.nodeRecords[item.key] = try decoder.decode(
+                        NodeMetadata.self,
+                        from: Data(item.value.utf8)
+                    )
+                } catch {
+                    throw KeepTalkingKVServiceError.invalidStoredValue
                 }
                 continue
             }
@@ -448,7 +443,7 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService,
         _ value: Value, forKey key: String, in document: KVDocument
     ) async throws {
         if let stored = document.stored[key]?.data(using: .utf8),
-            (try? decoder.decode(Value.self, from: stored)) == value
+            (try? JSONDecoder().decode(Value.self, from: stored)) == value
         {
             return
         }
@@ -459,12 +454,12 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService,
         var request = URLRequest(url: try makeKVEntryURL(key: key))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try encoder.encode(KVUpsertRequest(value: value))
+        request.httpBody = try JSONEncoder().encode(KVUpsertRequest(value: value))
 
         let (data, response) = try await session.data(for: request)
         try validateHTTP(response, expected: [200, 201])
         if !data.isEmpty {
-            _ = try decodeUpsertResponse(data)
+            _ = try decodeResponse(KVUpsertResponse.self, from: data)
         }
     }
 
@@ -477,45 +472,15 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService,
     }
 
     private func encodeJSONString<T: Encodable>(_ value: T) throws -> String {
-        let data = try encoder.encode(value)
+        let data = try JSONEncoder().encode(value)
         guard let json = String(data: data, encoding: .utf8) else {
             throw KeepTalkingKVServiceError.invalidStoredValue
         }
         return json
     }
 
-    private func postJSON<Payload: Encodable, Response: Decodable>(
-        path: String,
-        payload: Payload,
-        expectedStatusCodes: [Int] = [200]
-    ) async throws -> Response {
-        var request = URLRequest(url: makeURL(path: path))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try encoder.encode(payload)
-
-        let (data, response) = try await session.data(for: request)
-        try validateHTTP(response, expected: expectedStatusCodes)
-
-        guard !data.isEmpty else {
-            throw KeepTalkingKVServiceError.invalidResponsePayload
-        }
-        do {
-            return try decoder.decode(Response.self, from: data)
-        } catch {
-            throw KeepTalkingKVServiceError.invalidResponsePayload
-        }
-    }
-
-    private func decodeListResponse(_ data: Data) throws -> KVListResponse {
-        if let response = try? decoder.decode(KVListResponse.self, from: data) {
-            return response
-        }
-        throw KeepTalkingKVServiceError.invalidResponsePayload
-    }
-
-    private func decodeUpsertResponse(_ data: Data) throws -> KVUpsertResponse {
-        if let response = try? decoder.decode(KVUpsertResponse.self, from: data) {
+    private func decodeResponse<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        if let response = try? JSONDecoder().decode(type, from: data) {
             return response
         }
         throw KeepTalkingKVServiceError.invalidResponsePayload

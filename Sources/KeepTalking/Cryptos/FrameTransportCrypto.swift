@@ -60,6 +60,8 @@ extension KeepTalkingFrameTransportCrypto {
     static let voiceKeyDerivationSalt = Data("LKVoiceFrameEncryptionKey".utf8)
     /// AES-GCM nonce size (bytes).
     static let voiceNonceSize = 12
+    /// AES-GCM authentication tag size (bytes).
+    static let voiceTagSize = 16
 
     /// `sessionID` is used as HKDF info, so each voice session derives a
     /// distinct key even when two sessions share the same group secret.
@@ -78,7 +80,9 @@ extension KeepTalkingFrameTransportCrypto {
     /// `nonce12` must be exactly 12 bytes; the caller constructs it from a
     /// per-sender monotonic counter so it's never reused under the same key.
     static func sealVoiceFrame(secret: Data, sessionID: UUID, nonce12: Data, plaintext: Data) throws -> Data {
-        precondition(nonce12.count == voiceNonceSize)
+        guard nonce12.count == voiceNonceSize else {
+            throw KeepTalkingFrameTransportCryptoError.encryptionFailed
+        }
         let key = deriveVoiceKey(secret: secret, sessionID: sessionID)
         do {
             let nonce = try AES.GCM.Nonce(data: nonce12)
@@ -91,7 +95,7 @@ extension KeepTalkingFrameTransportCrypto {
 
     /// Input must be the output of `sealVoiceFrame`: `nonce12 || ciphertext || tag`.
     static func openVoiceFrame(secret: Data, sessionID: UUID, data: Data) throws -> Data {
-        guard data.count > voiceNonceSize + 16 else {
+        guard data.count >= voiceNonceSize + voiceTagSize else {
             throw KeepTalkingFrameTransportCryptoError.decryptionFailed
         }
         let key = deriveVoiceKey(secret: secret, sessionID: sessionID)

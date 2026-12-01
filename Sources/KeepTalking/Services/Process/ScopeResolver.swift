@@ -17,21 +17,37 @@ public enum ScopeResolver {
             case .skill(let bundle):
                 let dirPath = bundle.directory?.path ?? ""
 
-                // Split parameters: path values → sandbox scopes, others → env vars
-                let envParams = bundle.parameters.filter { !$0.value.hasPrefix("/") && !$0.value.isEmpty }
-                let pathParams = bundle.parameters.filter { $0.value.hasPrefix("/") }
+                // Only parameters explicitly declared in `requiredFiles` or
+                // `requiredDirectories` receive filesystem grants; arbitrary
+                // `/`-prefixed strings (API paths, regexes, etc.) stay env vars.
+                let requiredFiles = Set(bundle.requiredFiles)
+                let requiredDirectories = Set(bundle.requiredDirectories)
+
+                let envParams = bundle.parameters.filter { entry in
+                    guard !entry.value.isEmpty else { return false }
+                    let isGrantedFile = requiredFiles.contains(entry.key) && entry.value.hasPrefix("/")
+                    let isGrantedDirectory =
+                        requiredDirectories.contains(entry.key)
+                        && entry.value.hasPrefix("/")
+                        && entry.value != "/"
+                    return !isGrantedFile && !isGrantedDirectory
+                }
 
                 // A path the user supplied for a kt_require_file label becomes an
                 // executable file resource, so the skill can actually run a tool the
                 // user pointed at (e.g. a `uv` binary outside the default exec
                 // allowlist). Directory-granted paths stay read-only scopes.
                 let fileGranted =
-                    pathParams
-                    .filter { bundle.requiredFiles.contains($0.key) }
+                    bundle.parameters
+                    .filter { requiredFiles.contains($0.key) && $0.value.hasPrefix("/") }
                     .map { URL(fileURLWithPath: $0.value) }
                 let dirParams =
-                    pathParams
-                    .filter { !bundle.requiredFiles.contains($0.key) }
+                    bundle.parameters
+                    .filter {
+                        requiredDirectories.contains($0.key)
+                            && $0.value.hasPrefix("/")
+                            && $0.value != "/"
+                    }
                     .reduce(into: [String: URL]()) { $0[$1.key] = URL(fileURLWithPath: $1.value) }
 
                 let fileResources: [URL] = (bundle.directory.map { [$0] } ?? []) + fileGranted
@@ -168,14 +184,25 @@ public enum ScopeResolver {
         var mergedFilePaths: [URL] = []
         var mergedURLs: [URL] = []
         var mergedCommands: [[String]] = []
+        var mergedEnvironment = base.environment ?? [:]
+        var mergedDirectories = base.directories ?? [:]
+        var mergedDirectoryDirections = base.directoryDirections ?? [:]
 
-        // Collect base object resources
+        // Collect base object and any additional resource constraints.
         collectResources(
             from: base.object?.resource,
             filePaths: &mergedFilePaths,
             urls: &mergedURLs,
             commands: &mergedCommands
         )
+        for resource in base.additionalResources ?? [] {
+            collectResources(
+                from: resource,
+                filePaths: &mergedFilePaths,
+                urls: &mergedURLs,
+                commands: &mergedCommands
+            )
+        }
 
         // Merge each grant
         for grant in additionalGrants {
@@ -188,6 +215,50 @@ public enum ScopeResolver {
                 urls: &mergedURLs,
                 commands: &mergedCommands
             )
+            for resource in grant.descriptor.additionalResources ?? [] {
+                collectResources(
+                    from: resource,
+                    filePaths: &mergedFilePaths,
+                    urls: &mergedURLs,
+                    commands: &mergedCommands
+                )
+            }
+            if let grantEnvironment = grant.descriptor.environment {
+                for (key, value) in grantEnvironment where mergedEnvironment[key] == nil {
+                    mergedEnvironment[key] = value
+                }
+            }
+            if let grantDirectories = grant.descriptor.directories {
+                for (label, url) in grantDirectories {
+                    let grantDirection = grant.descriptor.directoryDirections?[label]
+                    if let existingURL = mergedDirectories[label] {
+                        if existingURL == url {
+                            if let grantDirection {
+                                if let existingDirection = mergedDirectoryDirections[label] {
+                                    mergedDirectoryDirections[label] =
+                                        existingDirection == grantDirection ? existingDirection : .inputOutput
+                                } else {
+                                    mergedDirectoryDirections[label] = grantDirection
+                                }
+                            }
+                        } else {
+                            let uniqueLabel = nextAvailableDirectoryLabel(
+                                startingWith: label,
+                                in: mergedDirectories
+                            )
+                            mergedDirectories[uniqueLabel] = url
+                            if let grantDirection {
+                                mergedDirectoryDirections[uniqueLabel] = grantDirection
+                            }
+                        }
+                    } else {
+                        mergedDirectories[label] = url
+                        if let grantDirection {
+                            mergedDirectoryDirections[label] = grantDirection
+                        }
+                    }
+                }
+            }
         }
 
         // A `.verbs` grant scope NARROWS the action's capability (never widens):
@@ -198,17 +269,19 @@ public enum ScopeResolver {
             mergedVerbs.formIntersection(granted)
         }
 
-        // Build the merged object resource — prefer the most common type
-        let mergedObject: KeepTalkingActionResource?
+        var mergedResources: [KeepTalkingActionResource] = []
         if !mergedFilePaths.isEmpty {
-            mergedObject = .filePaths(mergedFilePaths)
-        } else if !mergedURLs.isEmpty {
-            mergedObject = .urls(mergedURLs)
-        } else if !mergedCommands.isEmpty {
-            mergedObject = .command(mergedCommands)
-        } else {
-            mergedObject = base.object?.resource
+            mergedResources.append(.filePaths(mergedFilePaths))
         }
+        if !mergedURLs.isEmpty {
+            mergedResources.append(.urls(mergedURLs))
+        }
+        if !mergedCommands.isEmpty {
+            mergedResources.append(.command(mergedCommands))
+        }
+
+        let mergedObject = mergedResources.first ?? base.object?.resource
+        let additionalResources = Array(mergedResources.dropFirst())
 
         return KeepTalkingActionDescriptor(
             subject: base.subject,
@@ -228,9 +301,10 @@ public enum ScopeResolver {
             // forwarding it without the matching grant path would sandbox an action
             // and then deny its own declared files. Forward it together with that
             // grant logic when directioned objects are actually populated.
-            environment: base.environment,
-            directories: base.directories,
-            directoryDirections: base.directoryDirections
+            environment: mergedEnvironment.isEmpty ? nil : mergedEnvironment,
+            directories: mergedDirectories.isEmpty ? nil : mergedDirectories,
+            directoryDirections: mergedDirectoryDirections.isEmpty ? nil : mergedDirectoryDirections,
+            additionalResources: additionalResources.isEmpty ? nil : additionalResources
         )
     }
 
@@ -251,6 +325,17 @@ public enum ScopeResolver {
     }
 
     // MARK: - Private
+
+    private static func nextAvailableDirectoryLabel(
+        startingWith baseLabel: String,
+        in directories: [String: URL]
+    ) -> String {
+        var suffix = 2
+        while directories["\(baseLabel)_\(suffix)"] != nil {
+            suffix += 1
+        }
+        return "\(baseLabel)_\(suffix)"
+    }
 
     private static func collectResources(
         from resource: KeepTalkingActionResource?,
