@@ -28,7 +28,6 @@ struct ConsultChunk: Sendable {
     struct Part: Sendable {
         let threadLabel: String
         let thread: OrchestratedThread
-        /// (row number in the thread, row), chitter-chatter left out.
         let rows: [(number: Int, row: OrchestratedRow)]
         let partNumber: Int?
     }
@@ -78,11 +77,9 @@ struct ThreadConsultOutcome: Sendable {
 /// the rows they come from — and the brief says what it is for.
 struct ThreadConsultBrief: Sendable {
     let systemPrompt: String
-    /// Recent live rows, so the consult can tell what the message refers to.
     let liveTail: [AIMessage]
     let question: AIMessage
     let charter: String
-    /// Telemetry label in front of the chunk's.
     let label: String?
 
     /// System and chunk (the cached prefix), then the live tail, the question
@@ -170,7 +167,7 @@ extension ThreadConsultant {
         var configuration = AITurnConfiguration(
             reasoning: strategy.consultEffort(for: profile).map { AIReasoning(effort: $0) },
             maxOutputTokens: strategy.consultMaxOutputTokens,
-            promptCacheKey: KeepTalkingClient.promptCacheKey(for: contextID)
+            promptCacheKey: KeepTalkingOrchestrationActuator.promptCacheKey(for: contextID)
         )
         configuration.telemetry = AITurnTelemetry(role: .consult, agentTurnID: agentTurnID)
         self.init(
@@ -191,7 +188,6 @@ struct ThreadConsultFinding: Sendable {
     var facts: [String]
     var constraints: [String]
     var citedRows: [(label: String, row: OrchestratedRow)]
-    /// `present` here two turns running (§7.4), promoted to `answer`.
     var promoted = false
 }
 
@@ -199,9 +195,7 @@ struct ThreadConsultResolution: Sendable {
     var findings: [ThreadConsultFinding]
     var consultedChunks: Int
     var consultedThreads: Int
-    /// The one thread the message resumes, if exactly one claims it.
     var answering: ThreadConsultFinding?
-    /// Several claimed it; the collector decides.
     var contestedClaims: [ThreadConsultFinding] = []
     var failures: [String] = []
     var unread: Set<UUID> = []
@@ -291,7 +285,6 @@ struct PresentedTranscripts: Sendable, Equatable {
     }
 
     let text: String
-    /// Threads that lost rows off the front, and the earliest row kept.
     let truncationNote: String?
     let tokens: Int
 
@@ -320,7 +313,9 @@ struct PresentedTranscripts: Sendable, Equatable {
             cutNames.append(entry.threadName)
         }
         let earliest =
-            kept.first.map { KeepTalkingClient.memoryDateFormatterWithTime.string(from: $0.row.timestamp) } ?? "none"
+            kept.first.map {
+                KeepTalkingOrchestrationActuator.memoryDateFormatterWithTime.string(from: $0.row.timestamp)
+            } ?? "none"
         let note: String? =
             cutNames.isEmpty
             ? nil
@@ -353,7 +348,7 @@ struct PresentedTranscripts: Sendable, Equatable {
     }
 }
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
     static let memoryDateFormatterWithTime: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -493,7 +488,9 @@ extension KeepTalkingClient {
         return nil
     }
 
-    func consult(
+    @KeepTalkingOperation
+    private static func consult(
+        _ kt: KeepTalkingClientContext,
         _ chunks: [ConsultChunk],
         brief: ThreadConsultBrief,
         with consultant: ThreadConsultant,
@@ -501,15 +498,20 @@ extension KeepTalkingClient {
     ) async -> ThreadConsultResolution {
         .resolve(
             await runThreadConsults(
-                chunks, brief: brief, model: consultant.model, connector: consultant.connector,
+                chunks,
+                brief: brief,
+                model: consultant.model,
+                connector: consultant.connector,
                 configuration: consultant.configuration
-            ),
+            )(kt),
             presentedLastTurn: presentedLastTurn
         )
     }
 
     /// One consult: the chunk under its brief, no tools, a JSON reply.
-    func consultOutcome(
+    @KeepTalkingOperation
+    private static func consultOutcome(
+        _ kt: KeepTalkingClientContext,
         _ chunk: ConsultChunk,
         brief: ThreadConsultBrief,
         model: String,
@@ -517,8 +519,10 @@ extension KeepTalkingClient {
         configuration: AITurnConfiguration
     ) async -> ThreadConsultOutcome {
         var chunkConfiguration = configuration
-        chunkConfiguration.telemetry?.label = [brief.label, "chunk \(chunk.index) · \(chunk.threadCount) threads"]
-            .compactMap { $0 }.joined(separator: " · ")
+        chunkConfiguration.telemetry?.label = [
+            brief.label, "chunk \(chunk.index) · \(chunk.threadCount) threads",
+        ]
+        .compactMap { $0 }.joined(separator: " · ")
         do {
             let turn = try await connector.completeTurn(
                 messages: brief.messages(for: chunk),
@@ -530,22 +534,28 @@ extension KeepTalkingClient {
                 toolExecutor: nil
             )
             if let usage = turn.usage {
-                onLog?(
+                kt.onLog?(
                     "[ai.usage] turn=\(configuration.telemetry?.agentTurnID?.uuidString.prefix(8) ?? "?") role=consult \(usage.logDescription)"
                 )
             }
-            guard let reply: ThreadConsultReply = Self.firstJSONObject(in: turn.assistantText ?? "") else {
+            guard let reply: ThreadConsultReply = firstJSONObject(in: turn.assistantText ?? "")
+            else {
                 return ThreadConsultOutcome(chunk: chunk, reply: nil, failure: "unparseable reply")
             }
             return ThreadConsultOutcome(chunk: chunk, reply: reply)
         } catch {
-            return ThreadConsultOutcome(chunk: chunk, reply: nil, failure: error.localizedDescription)
+            return ThreadConsultOutcome(
+                chunk: chunk,
+                reply: nil,
+                failure: error.localizedDescription
+            )
         }
     }
 
-    /// One consult per chunk, all in parallel: each chunk is its own cached
-    /// prefix, so there is no shared, unwritten prefix to stagger for.
-    func runThreadConsults(
+    /// One consult per chunk, all in parallel.
+    @KeepTalkingOperation
+    private static func runThreadConsults(
+        _ kt: KeepTalkingClientContext,
         _ chunks: [ConsultChunk],
         brief: ThreadConsultBrief,
         model: String,
@@ -558,8 +568,13 @@ extension KeepTalkingClient {
                 group.addTask {
                     (
                         index,
-                        await self.consultOutcome(
-                            chunk, brief: brief, model: model, connector: connector, configuration: configuration)
+                        await consultOutcome(
+                            chunk,
+                            brief: brief,
+                            model: model,
+                            connector: connector,
+                            configuration: configuration
+                        )(kt)
                     )
                 }
             }

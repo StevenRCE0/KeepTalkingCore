@@ -12,25 +12,11 @@ public struct KTSkillCommandPlan: Codable, Sendable {
     public var rationale: String
     public var requiredEnv: [String]
     public var requiredDirectories: [String]
-    /// Labelled file keys the skill needs the user to point at (e.g. a script entry
-    /// point, a config file). Distinct from `requiredDirectories` — the host opens
-    /// a file picker, not a folder picker, when collecting these.
     public var requiredFiles: [String]
-    /// RUNTIME network hosts: hosts the skill needs egress to when it EXECUTES
-    /// (e.g. "api.github.com"). Distinct from `setupNetworkHosts`, which is only
-    /// contacted while the planner provisions the environment.
     public var requiredNetworkHosts: [String]
-    /// Subset of `requiredNetworkHosts` the user explicitly granted at plan time.
     public var grantedNetworkHosts: [String]
-    /// SETUP-time network hosts: hosts a planner `kt_shell` command contacted to
-    /// provision the env (install deps, fetch models). A SEPARATE consent from
-    /// runtime egress — these are reached once, at plan time, not when the skill
-    /// later runs.
     public var setupNetworkHosts: [String]
-    /// Subset of `setupNetworkHosts` the user granted for the setup phase.
     public var grantedSetupNetworkHosts: [String]
-    /// Parameters collected interactively during planning (env values, directory
-    /// paths, file paths). Stored directly in the skill bundle's `parameters` dict.
     public var collectedParameters: [String: String]?
 
     public init(

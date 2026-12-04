@@ -9,24 +9,27 @@ import Foundation
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerNodeHandlers(for client: KeepTalkingClient) {
-        onNode { [weak client] node in
-            try await client?.mergeDiscoveredNode(node)
+        onNode { kt, node in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNode(node)(kt)
         }
-        onNodeStatus { [weak client] status in
-            try await client?.mergeDiscoveredNodeStatus(status)
+        onNodeStatus { kt, status in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
         }
-        onEncryptedNodeStatus { [weak client] payload in
-            guard let client, payload.recipientNodeID == client.config.node else {
+        onEncryptedNodeStatus { kt, payload in
+            guard payload.recipientNodeID == kt.config.node else {
                 return
             }
-            let status = try await client.decryptNodeStatusEnvelope(payload)
-            try await client.mergeDiscoveredNodeStatus(status, sealed: true)
+            let status = try await KeepTalkingNodesActuator.decryptNodeStatusEnvelope(payload)(kt)
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                status,
+                sealed: true
+            )(kt)
         }
-        onP2PPresence { [weak client] presence in
-            guard let client, presence.node != client.config.node else {
+        onP2PPresence { kt, presence in
+            guard presence.node != kt.config.node else {
                 return
             }
-            try await client.handleIncomingP2PPresence(presence)
+            try await KeepTalkingNodesActuator.handleIncomingP2PPresence(presence)(kt)
         }
     }
 }

@@ -32,16 +32,10 @@ import Darwin
 /// (plus `DefaultProcessExecutionSupport`'s PATH defaults) in effect — never
 /// worse than before.
 public enum KeepTalkingLoginShellEnvironment {
-    /// Exported into the resolving shell so profile scripts can skip slow or
-    /// interactive work — the same convention as `VSCODE_RESOLVING_ENVIRONMENT`.
     public static let resolvingMarkerVariable = "KEEPTALKING_RESOLVING_ENVIRONMENT"
 
-    /// How long the login shell gets to print its environment before it is
-    /// killed and resolution gives up for this process.
     public static let timeout: TimeInterval = 10
 
-    /// Variables that describe the resolving shell run itself, not the user's
-    /// setup, and must not leak into spawned processes.
     static let excludedVariables: Set<String> = [
         "SHLVL", "PWD", "OLDPWD", "_", resolvingMarkerVariable,
     ]
@@ -183,8 +177,6 @@ public enum KeepTalkingLoginShellEnvironment {
         marker: String,
         environment: [String: String]
     ) throws -> Data {
-        // `env -0` NUL-separates entries so multi-line values survive; the
-        // markers fence the dump off from anything the profile prints.
         let script =
             "printf '%s' '\(marker)'; /usr/bin/env -0 || env -0; printf '%s' '\(marker)'"
 
@@ -198,10 +190,20 @@ public enum KeepTalkingLoginShellEnvironment {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         defer { try? fileManager.removeItem(at: outputURL) }
-        let outputHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 
         var shellEnvironment = environment
         shellEnvironment[resolvingMarkerVariable] = "1"
+
+        let terminationStatus: Int32
+        #if canImport(Darwin)
+        terminationStatus = try runDetachedDarwinShell(
+            shell: shell,
+            script: script,
+            environment: shellEnvironment,
+            outputFD: fd
+        )
+        #else
+        let outputHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
@@ -233,15 +235,108 @@ public enum KeepTalkingLoginShellEnvironment {
             _ = finished.wait(timeout: .now() + 1)
             throw ResolutionError.timedOut(timeout)
         }
+        terminationStatus = process.terminationStatus
+        #endif
 
         let data = try Data(contentsOf: outputURL)
         // A non-zero status with a complete dump is still usable (a noisy
         // profile may end with a failing command); only an empty dump is fatal.
-        if data.isEmpty, process.terminationStatus != 0 {
-            throw ResolutionError.exited(process.terminationStatus)
+        if data.isEmpty, terminationStatus != 0 {
+            throw ResolutionError.exited(terminationStatus)
         }
+
         return data
     }
+
+    #if canImport(Darwin)
+    /// Spawns `shell -i -l -c` in a new session (`POSIX_SPAWN_SETSID`) so an
+    /// interactive shell does not stop on `/dev/tty` `SIGTTIN`/`SIGTTOU` when
+    /// the host process runs inside a controlling terminal.
+    private static func runDetachedDarwinShell(
+        shell: String,
+        script: String,
+        environment: [String: String],
+        outputFD: Int32
+    ) throws -> Int32 {
+        var parentOwnsFD = true
+        defer {
+            if parentOwnsFD {
+                _ = close(outputFD)
+            }
+        }
+
+        var fileActions: posix_spawn_file_actions_t?
+        let actionsInit = posix_spawn_file_actions_init(&fileActions)
+        guard actionsInit == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: actionsInit) ?? .EIO)
+        }
+        defer { _ = posix_spawn_file_actions_destroy(&fileActions) }
+
+        var attr: posix_spawnattr_t?
+        let attrInit = posix_spawnattr_init(&attr)
+        guard attrInit == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: attrInit) ?? .EIO)
+        }
+        defer { _ = posix_spawnattr_destroy(&attr) }
+
+        for status in [
+            posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0),
+            posix_spawn_file_actions_adddup2(&fileActions, outputFD, STDOUT_FILENO),
+            posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0),
+            posix_spawn_file_actions_addchdir_np(&fileActions, NSHomeDirectory()),
+            posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)),
+        ] where status != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO)
+        }
+
+        var argv = [shell, "-i", "-l", "-c", script].map { strdup($0) }
+        argv.append(nil)
+        defer {
+            for ptr in argv where ptr != nil { free(ptr) }
+        }
+
+        let envEntries = environment.map { "\($0.key)=\($0.value)" }
+        var envp: [UnsafeMutablePointer<CChar>?] = envEntries.map { strdup($0) }
+        envp.append(nil)
+        defer {
+            for ptr in envp where ptr != nil { free(ptr) }
+        }
+
+        var pid: pid_t = 0
+        let spawnStatus = posix_spawn(&pid, shell, &fileActions, &attr, &argv, &envp)
+        parentOwnsFD = false
+        _ = close(outputFD)
+
+        guard spawnStatus == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: spawnStatus) ?? .EIO)
+        }
+
+        let spawnedPID = pid
+        let statusBox = NIOLockedValueBox<Int32>(0)
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async { [spawnedPID] in
+            var status: Int32 = 0
+            while waitpid(spawnedPID, &status, 0) == -1 && errno == EINTR {}
+            statusBox.withLockedValue { $0 = status }
+            finished.signal()
+        }
+
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            if spawnedPID > 0 {
+                kill(-spawnedPID, SIGKILL)
+                kill(spawnedPID, SIGKILL)
+            }
+            _ = finished.wait(timeout: .now() + 1)
+            throw ResolutionError.timedOut(timeout)
+        }
+
+        let rawStatus = statusBox.withLockedValue { $0 }
+
+        return (rawStatus & 0x7f) == 0
+            ? (rawStatus >> 8) & 0xff
+            : 128 + (rawStatus & 0x7f)
+    }
+    #endif
 
     /// Extracts `KEY=VALUE` entries from the NUL-separated dump between the two
     /// markers. Anything outside the markers (profile chatter) is ignored, as

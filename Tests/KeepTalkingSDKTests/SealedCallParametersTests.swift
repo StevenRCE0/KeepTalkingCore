@@ -27,17 +27,19 @@ struct SealedCallParametersTests {
 
         // Connect-time bootstrap: this is what has to leave the local identity
         // relation usable, not merely present.
-        try await client.persistMyNode()
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.persistMyNode()(kt)
 
-        let parameters = ["command": "echo hello", "timeout": "30"]
-        let sealed = await client.sealCallParameters(parameters, for: nil)
-        let sealedPayload = try #require(
-            sealed,
-            "sealing to this node must produce ciphertext"
-        )
+            let parameters = ["command": "echo hello", "timeout": "30"]
+            let sealed = await KeepTalkingActionsActuator.sealCallParameters(parameters, for: nil)(kt)
+            let sealedPayload = try #require(
+                sealed,
+                "sealing to this node must produce ciphertext"
+            )
 
-        let opened = await client.openSealedCallParameters(sealedPayload)
-        #expect(opened == parameters)
+            let opened = await KeepTalkingActionsActuator.openSealedCallParameters(sealedPayload)(kt)
+            #expect(opened == parameters)
+        }
     }
 
     /// The keypair has to be minted for a relation that already exists, not just
@@ -70,14 +72,16 @@ struct SealedCallParametersTests {
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
             localStore: store
         )
-        try await client.persistMyNode()
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.persistMyNode()(kt)
 
-        let keysAfter = try await KeepTalkingNodeIdentityKey.query(on: store.database)
-            .filter(\.$relation.$id, .equal, relationID)
-            .count()
-        #expect(keysAfter == 1)
+            let keysAfter = try await KeepTalkingNodeIdentityKey.query(on: store.database)
+                .filter(\.$relation.$id, .equal, relationID)
+                .count()
+            #expect(keysAfter == 1)
 
-        let sealed = await client.sealCallParameters(["query": "weather"], for: nil)
-        #expect(sealed != nil)
+            let sealed = await KeepTalkingActionsActuator.sealCallParameters(["query": "weather"], for: nil)(kt)
+            #expect(sealed != nil)
+        }
     }
 }

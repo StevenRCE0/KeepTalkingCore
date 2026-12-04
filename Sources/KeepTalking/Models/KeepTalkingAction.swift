@@ -37,7 +37,6 @@ public enum KeepTalkingResourceDirection: String, Codable, Sendable, Hashable {
 /// routing (direction → which way bytes stream), sandbox grants (input → read,
 /// output → write), and the acceptance gate (only declared objects are spooled).
 public struct KeepTalkingActionObject: Codable, Sendable {
-    /// Binds to a call argument, e.g. "input" / "source" / "path".
     public var name: String?
     public var description: String
     public var resource: KeepTalkingActionResource
@@ -55,7 +54,6 @@ public struct KeepTalkingActionObject: Codable, Sendable {
         self.direction = direction
     }
 
-    /// Whether this object is a file (the only resource OTB transfers today).
     public var isFile: Bool {
         if case .filePaths = resource { return true }
         return false
@@ -80,8 +78,6 @@ public enum KeepTalkingActionVerb: Sendable, Hashable {
     /// to the sandbox compiler — it narrows runtime call-gating only.
     case named(String)
 
-    /// The structural (non-`named`) cases. Replaces synthesized `CaseIterable`,
-    /// which an associated-value enum cannot provide.
     public static let structuralCases: [KeepTalkingActionVerb] =
         [.read, .write, .execute, .network, .grep, .ls, .callTool]
 }
@@ -177,25 +173,10 @@ public struct KeepTalkingActionDescriptor: Codable, Sendable {
     public var subject: KeepTalkingActionResourceWithDescription?
     public var action: KeepTalkingActionWithDescription?
     public var object: KeepTalkingActionResourceWithDescription?
-    /// Directioned object set — the upgraded "O" in SVO. Additive alongside the
-    /// legacy singular `object` (which remains for non-file actions and the
-    /// existing sandbox path); file routing/grants/gating key off this. `nil`
-    /// for actions that declare no directioned objects.
     public var objects: [KeepTalkingActionObject]?
-    /// Environment variables required by this action at execution time.
     public var environment: [String: String]?
-    /// Named base directories the action needs access to (e.g. "project_root").
-    /// Values are absolute paths on the host, resolved before sandbox compilation.
     public var directories: [String: URL]?
-    /// Per-directory data-flow direction, keyed by the SAME label as
-    /// `directories`. Drives per-directory sandbox write grants: `.input` →
-    /// read-only, `.output`/`.inputOutput` → read + write. A label absent from
-    /// this map falls back to the legacy rule (read always; write only when the
-    /// policy's verbs include `.write`). `nil` preserves pre-direction behavior.
     public var directoryDirections: [String: KeepTalkingResourceDirection]?
-    /// Additional resource scopes merged alongside `object` (for example `.urls`
-    /// or `.command` grants paired with a `.filePaths` primary object) so
-    /// multi-kind grant resolution preserves every resource constraint.
     public var additionalResources: [KeepTalkingActionResource]?
 
     public init(
@@ -218,7 +199,6 @@ public struct KeepTalkingActionDescriptor: Codable, Sendable {
         self.additionalResources = additionalResources
     }
 
-    /// Whether this descriptor carries enough information to compile a sandbox policy.
     public var hasSandboxConstraints: Bool {
         action?.verbs != nil
             && (object?.resource != nil || !(additionalResources ?? []).isEmpty
@@ -327,10 +307,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
             return nil
         }
 
-        /// Whether `GrantPermissionEditor` would render any controls for this
-        /// payload — i.e. whether per-grant permission narrowing is meaningful.
-        /// False for skill / semanticRetrieval (no editor) and for primitives
-        /// whose action kind declares an empty `scopeSchema`.
         public var hasGrantPermissionEditor: Bool {
             switch self {
                 case .filesystem, .mcpBundle: return true
@@ -373,9 +349,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
         // each capability at compile time instead of silently inheriting
         // another executor's semantics.
 
-        /// Whether prepared runs compile a sandbox policy. Plugin handlers run
-        /// in the plugin's own process — KT never launches them — so there is
-        /// nothing to sandbox; every other executor resolves a policy.
         var usesCompiledSandboxPolicy: Bool {
             switch self {
                 case .plugin:
@@ -386,11 +359,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
             }
         }
 
-        /// Whether a run works in the thread's shared workspace — its `cwd`,
-        /// `$KT_` output slots, and the harvest of whatever else it leaves
-        /// there. That pipeline belongs to skill execution agents. A plugin
-        /// run gets a private per-run directory instead, so its slots and
-        /// generated files never mix with another run's leftovers.
         var runsInThreadWorkspace: Bool {
             switch self {
                 case .plugin:
@@ -401,11 +369,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
             }
         }
 
-        /// Whether requested outputs bind to the kind's DECLARED object names
-        /// first, position only as a fallback among unclaimed declared
-        /// objects. Plugin handlers look outputs up by declared name; skills
-        /// keep caller-label semantics (scripts are TOLD their exact write
-        /// variables per run).
         var bindsOutputsByDeclaredName: Bool {
             switch self {
                 case .plugin:
@@ -416,11 +379,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
             }
         }
 
-        /// Whether the run manifest carries ONLY intentional reads — resources
-        /// bound to a declared object or explicitly named in `input_handles`.
-        /// Skills keep the catch-all (their scripts browse `$KT_ATTACHMENTS`
-        /// by design); a plugin handler addresses declared names, so unnamed
-        /// context attachments would widen disclosure and poison lookups.
         var limitsManifestInputsToDeclared: Bool {
             switch self {
                 case .plugin:
@@ -467,14 +425,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
         actionLabel.beautifulName
     }
 
-    /// Whether this action consumes a file as input — i.e. a caller may attach
-    /// one-time blob (OTB) `inputTransfers` that the executor stages for it.
-    /// This is the single gate for accepting pushed file bytes: a node never
-    /// spools a transfer for an action that doesn't accept one. Skills always
-    /// consume files (their scripts read `$KT_ATTACHMENTS`); a Catalogue
-    /// (plugin) instance consumes them iff its kind declared an input file
-    /// object, materialized onto the instance descriptor at instantiation
-    /// (DESIGN_PLUGIN_RESOURCES_ACT.md §3.3).
     public var acceptsFileInput: Bool {
         switch payload {
             case .skill:
@@ -522,9 +472,6 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
     @OptionalField(key: "disabled")
     public var disabled: Bool?
 
-    /// How the owner draws this action, as it advertised it — set on a
-    /// remote action's mirror only. The local user's own look for any action
-    /// is its alias (`KeepTalkingMappingTarget.action`), drawn over this one.
     @OptionalField(key: "appearance")
     public var appearance: KeepTalkingMappingAppearance?
 

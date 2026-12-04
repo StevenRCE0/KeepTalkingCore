@@ -145,12 +145,15 @@ struct ContextMarkPartialSyncTests {
         try await markTurningPoint(
             fixture, at: 8, previousTopicName: "Middle", currentTopicName: "Last", timestamp: 200)
 
-        let threadDTOs = try await fixture.client.turningPointMarkThreading(in: fixture.contextID)
-        let rows = indexed(fixture, threadDTOs)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let threadDTOs = try await KeepTalkingMessagingActuator.turningPointMarkThreading(
+                in: fixture.contextID)(kt)
+            let rows = indexed(fixture, threadDTOs)
 
-        #expect(rows.map(\.start) == [0, 3, 8])
-        #expect(rows.map(\.end) == [2, 7, nil])
-        #expect(rows.map(\.name) == ["First", "Middle", "Last"])
+            #expect(rows.map(\.start) == [0, 3, 8])
+            #expect(rows.map(\.end) == [2, 7, nil])
+            #expect(rows.map(\.name) == ["First", "Middle", "Last"])
+        }
     }
 
     @Test("marks stored out of document order still derive in order")
@@ -163,10 +166,13 @@ struct ContextMarkPartialSyncTests {
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Middle", timestamp: 200)
 
-        let rows = indexed(fixture, try await fixture.client.turningPointMarkThreading(in: fixture.contextID))
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let rows = indexed(
+                fixture, try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: fixture.contextID)(kt))
 
-        #expect(rows.map(\.start) == [0, 3, 8])
-        #expect(rows.map(\.end) == [2, 7, nil])
+            #expect(rows.map(\.start) == [0, 3, 8])
+            #expect(rows.map(\.end) == [2, 7, nil])
+        }
     }
 
     @Test("a projection naming unsynced messages is not applied")
@@ -185,12 +191,15 @@ struct ContextMarkPartialSyncTests {
             ),
         ]
 
-        let applied = try await fixture.client.applyTurningPointMarkThreading(threadDTOs, in: fixture.contextID)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let applied = try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                threadDTOs, in: fixture.contextID)(kt)
 
-        #expect(applied == false)
-        // Nothing written: no thread anchored on a substitute boundary. The FKs
-        // on start/end would reject it anyway.
-        #expect(try await threads(fixture).isEmpty)
+            #expect(applied == false)
+            // Nothing written: no thread anchored on a substitute boundary. The FKs
+            // on start/end would reject it anyway.
+            #expect(try await threads(fixture).isEmpty)
+        }
     }
 
     @Test("the projection applies once the remaining history lands")
@@ -204,16 +213,22 @@ struct ContextMarkPartialSyncTests {
             ),
             KeepTalkingThreadDTO(startMessageID: fixture.messageIDs[5], topicName: "Second"),
         ]
-        #expect(try await fixture.client.applyTurningPointMarkThreading(threadDTOs, in: fixture.contextID) == false)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            #expect(
+                try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                    threadDTOs, in: fixture.contextID)(kt) == false)
 
-        try await deliver(fixture, indices: 0..<5)
-        #expect(try await fixture.client.applyTurningPointMarkThreading(threadDTOs, in: fixture.contextID))
+            try await deliver(fixture, indices: 0..<5)
+            #expect(
+                try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                    threadDTOs, in: fixture.contextID)(kt))
 
-        #expect(try await resolvedRanges(fixture) == [0...4, 5...9])
-        #expect(try await topicNames(fixture) == ["First", "Second"])
-        let live = try await threads(fixture).filter { $0.state == .contextMain }
-        #expect(live.count == 1)
-        #expect(live.first?.$endMessage.id == nil)
+            #expect(try await resolvedRanges(fixture) == [0...4, 5...9])
+            #expect(try await topicNames(fixture) == ["First", "Second"])
+            let live = try await threads(fixture).filter { $0.state == .contextMain }
+            #expect(live.count == 1)
+            #expect(live.first?.$endMessage.id == nil)
+        }
     }
 
     @Test("a peer holding the same marks derives the marking node's threading exactly")
@@ -233,13 +248,17 @@ struct ContextMarkPartialSyncTests {
             try await markTurningPoint(
                 node, at: 8, previousTopicName: "Middle", currentTopicName: "Last", timestamp: 200)
         }
-        try await nodeA.client.applyLocalTurningPointMarkThreading(in: contextID)
-        try await nodeB.client.applyLocalTurningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(nodeA.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            try await withKeepTalkingClient(nodeB.client.context) { kt in
+                try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            }
 
-        #expect(try await resolvedRanges(nodeB) == [0...2, 3...7, 8...9])
-        #expect(try await resolvedRanges(nodeB) == (try await resolvedRanges(nodeA)))
-        #expect(try await topicNames(nodeB) == ["First", "Middle", "Last"])
-        #expect(try await threads(nodeB).filter { $0.state == .contextMain }.count == 1)
+            #expect(try await resolvedRanges(nodeB) == [0...2, 3...7, 8...9])
+            #expect(try await resolvedRanges(nodeB) == (try await resolvedRanges(nodeA)))
+            #expect(try await topicNames(nodeB) == ["First", "Middle", "Last"])
+            #expect(try await threads(nodeB).filter { $0.state == .contextMain }.count == 1)
+        }
     }
 
     @Test("re-applying the same projection is idempotent")
@@ -247,16 +266,23 @@ struct ContextMarkPartialSyncTests {
         let fixture = try await makeFixture(total: 6, present: 0..<6)
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Second", timestamp: 100)
-        let threadDTOs = try await fixture.client.turningPointMarkThreading(in: fixture.contextID)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let threadDTOs = try await KeepTalkingMessagingActuator.turningPointMarkThreading(
+                in: fixture.contextID)(kt)
 
-        #expect(try await fixture.client.applyTurningPointMarkThreading(threadDTOs, in: fixture.contextID))
-        let firstPass = try await threads(fixture).map(\.id)
-        #expect(try await fixture.client.applyTurningPointMarkThreading(threadDTOs, in: fixture.contextID))
+            #expect(
+                try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                    threadDTOs, in: fixture.contextID)(kt))
+            let firstPass = try await threads(fixture).map(\.id)
+            #expect(
+                try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                    threadDTOs, in: fixture.contextID)(kt))
 
-        // Same partition and the same rows — thread UUIDs are what the semantic
-        // store and workspaces key on, so a re-apply must not churn them.
-        #expect(try await resolvedRanges(fixture) == [0...2, 3...5])
-        #expect(try await threads(fixture).map(\.id) == firstPass)
+            // Same partition and the same rows — thread UUIDs are what the semantic
+            // store and workspaces key on, so a re-apply must not churn them.
+            #expect(try await resolvedRanges(fixture) == [0...2, 3...5])
+            #expect(try await threads(fixture).map(\.id) == firstPass)
+        }
     }
 
     @Test("a later mark's previous name refines the thread it closed")
@@ -269,10 +295,13 @@ struct ContextMarkPartialSyncTests {
             fixture, at: 6, previousTopicName: "Considered", currentTopicName: "Latest",
             timestamp: 200)
 
-        let rows = indexed(fixture, try await fixture.client.turningPointMarkThreading(in: fixture.contextID))
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let rows = indexed(
+                fixture, try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: fixture.contextID)(kt))
 
-        #expect(rows.map(\.start) == [0, 4, 6])
-        #expect(rows.map(\.name) == [nil, "Considered", "Latest"])
+            #expect(rows.map(\.start) == [0, 4, 6])
+            #expect(rows.map(\.name) == [nil, "Considered", "Latest"])
+        }
     }
 
     @Test("a row no turning point places is retired rather than left overlapping")
@@ -293,24 +322,32 @@ struct ContextMarkPartialSyncTests {
 
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Second", timestamp: 100)
-        let threadDTOs = try await fixture.client.turningPointMarkThreading(in: fixture.contextID)
-        #expect(try await fixture.client.applyTurningPointMarkThreading(threadDTOs, in: fixture.contextID))
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let threadDTOs = try await KeepTalkingMessagingActuator.turningPointMarkThreading(
+                in: fixture.contextID)(kt)
+            #expect(
+                try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                    threadDTOs, in: fixture.contextID)(kt))
 
-        // The partition covers the whole context, so the stray row could only
-        // ever sit on top of a thread it does place.
-        #expect(try await threads(fixture).contains { $0.id == local.id } == false)
-        #expect(try await resolvedRanges(fixture) == [0...2, 3...9])
+            // The partition covers the whole context, so the stray row could only
+            // ever sit on top of a thread it does place.
+            #expect(try await threads(fixture).contains { $0.id == local.id } == false)
+            #expect(try await resolvedRanges(fixture) == [0...2, 3...9])
+        }
     }
 
     @Test("a context with no turning points derives a single open thread")
     func unmarkedContextDerivesOneThread() async throws {
         let fixture = try await makeFixture(total: 5, present: 0..<5)
 
-        let rows = indexed(fixture, try await fixture.client.turningPointMarkThreading(in: fixture.contextID))
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let rows = indexed(
+                fixture, try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: fixture.contextID)(kt))
 
-        #expect(rows.count == 1)
-        #expect(rows.first?.start == 0)
-        #expect(rows.first?.end == nil)
+            #expect(rows.count == 1)
+            #expect(rows.first?.start == 0)
+            #expect(rows.first?.end == nil)
+        }
     }
 
     @Test("marking a turning point threads the marking node too")
@@ -321,13 +358,15 @@ struct ContextMarkPartialSyncTests {
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Second", timestamp: 100)
 
-        try await fixture.client.applyLocalTurningPointMarkThreading(in: fixture.contextID)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: fixture.contextID)(kt)
 
-        #expect(try await resolvedRanges(fixture) == [0...2, 3...7])
-        #expect(try await topicNames(fixture) == ["First", "Second"])
-        let live = try await threads(fixture).filter { $0.state == .contextMain }
-        #expect(live.count == 1)
-        #expect(live.first?.$startMessage.id == fixture.messageIDs[3])
+            #expect(try await resolvedRanges(fixture) == [0...2, 3...7])
+            #expect(try await topicNames(fixture) == ["First", "Second"])
+            let live = try await threads(fixture).filter { $0.state == .contextMain }
+            #expect(live.count == 1)
+            #expect(live.first?.$startMessage.id == fixture.messageIDs[3])
+        }
     }
 
     @Test("a second turning point splits again on the marking node")
@@ -335,16 +374,18 @@ struct ContextMarkPartialSyncTests {
         let fixture = try await makeFixture(total: 10, present: 0..<10)
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Middle", timestamp: 100)
-        try await fixture.client.applyLocalTurningPointMarkThreading(in: fixture.contextID)
-        #expect(try await resolvedRanges(fixture) == [0...2, 3...9])
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: fixture.contextID)(kt)
+            #expect(try await resolvedRanges(fixture) == [0...2, 3...9])
 
-        try await markTurningPoint(
-            fixture, at: 8, previousTopicName: "Middle", currentTopicName: "Last", timestamp: 200)
-        try await fixture.client.applyLocalTurningPointMarkThreading(in: fixture.contextID)
+            try await markTurningPoint(
+                fixture, at: 8, previousTopicName: "Middle", currentTopicName: "Last", timestamp: 200)
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: fixture.contextID)(kt)
 
-        #expect(try await resolvedRanges(fixture) == [0...2, 3...7, 8...9])
-        #expect(try await topicNames(fixture) == ["First", "Middle", "Last"])
-        #expect(try await threads(fixture).filter { $0.state == .contextMain }.count == 1)
+            #expect(try await resolvedRanges(fixture) == [0...2, 3...7, 8...9])
+            #expect(try await topicNames(fixture) == ["First", "Middle", "Last"])
+            #expect(try await threads(fixture).filter { $0.state == .contextMain }.count == 1)
+        }
     }
 
     @Test("a chitter-chatter mark with no resolvable owner stays unconsumed")
@@ -361,13 +402,15 @@ struct ContextMarkPartialSyncTests {
         )
         try await mark.save(on: fixture.store.database)
 
-        try await fixture.client.consumePendingMarks(in: fixture.contextID)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingMessagingActuator.consumePendingMarks(in: fixture.contextID)(kt)
 
-        let saved = try #require(
-            try await KeepTalkingContext.find(fixture.contextID, on: fixture.store.database)
-        )
-        // No thread owns m4 yet, so the flag would be dropped for good if the
-        // mark were consumed here.
-        #expect(saved.consumedMarks?.contains(markID) != true)
+            let saved = try #require(
+                try await KeepTalkingContext.find(fixture.contextID, on: fixture.store.database)
+            )
+            // No thread owns m4 yet, so the flag would be dropped for good if the
+            // mark were consumed here.
+            #expect(saved.consumedMarks?.contains(markID) != true)
+        }
     }
 }

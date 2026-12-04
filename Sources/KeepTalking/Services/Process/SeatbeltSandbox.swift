@@ -111,11 +111,6 @@ public struct SeatbeltSandbox: ProcessSandboxing {
         for resource in resources {
             switch resource {
                 case .filePaths(let urls):
-                    // Canonicalise via realpath: seatbelt matches against the
-                    // kernel-resolved real path (/var → /private/var, /tmp →
-                    // /private/tmp), and `resolvingSymlinksInPath()` does NOT
-                    // resolve those (Foundation's /private special-casing), so a
-                    // grant on a staged file under /var/folders would never match.
                     let paths = urls.map { canonicalPath($0) }
                     for path in paths {
                         if verbs.contains(.read) || verbs.contains(.grep) || verbs.contains(.ls) {
@@ -164,9 +159,6 @@ public struct SeatbeltSandbox: ProcessSandboxing {
         // without a direction entry (legacy named dirs like "project_root").
         if let directories, !directories.isEmpty {
             for (label, url) in directories {
-                // realpath-canonicalised for the same reason as file-path grants
-                // above — a workspace/staging dir under /var/folders must be granted
-                // by its /private/var/folders real path or seatbelt denies access.
                 let path = canonicalPath(url)
                 rules.append("(allow file-read* (subpath \"\(escapeSeatbelt(path))\"))")
                 let wantsWrite: Bool
@@ -251,7 +243,6 @@ public struct SeatbeltSandbox: ProcessSandboxing {
     /// never granted, so a tool like `osascript` cannot drive other apps.
     private func interpreterRules() -> [String] {
         var rules: [String] = []
-        // Standard system + package-manager binary directories — read + exec.
         let executableRoots = [
             "/usr/bin",
             "/bin",

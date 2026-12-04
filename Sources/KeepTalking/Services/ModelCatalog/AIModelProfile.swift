@@ -35,14 +35,9 @@ public struct AIModelProfile: Sendable, Hashable, Codable {
     }
 
     public var supportsToolCalling: Bool
-    /// Whether the model accepts files and images as input at all.
     public var supportsAttachments: Bool
-    /// Input modalities the model reads natively. Empty means unknown.
     public var inputModalities: Set<InputModality>
-    /// Total context window in tokens (input + output), when known.
     public var contextWindow: Int?
-    /// Separate input ceiling for models whose window is split
-    /// (e.g. 400k context with 272k input).
     public var maxInputTokens: Int?
     public var maxOutputTokens: Int?
     public var reasoning: Reasoning
@@ -69,8 +64,6 @@ public struct AIModelProfile: Sendable, Hashable, Codable {
 // MARK: - Attachments
 
 extension AIModelProfile {
-    /// Whether image parts can be sent. A model that takes attachments but
-    /// lists its modalities without `image` (a PDF-only model) cannot.
     public var acceptsImages: Bool {
         supportsAttachments && (inputModalities.isEmpty || inputModalities.contains(.image))
     }
@@ -84,12 +77,6 @@ extension AIModelProfile {
         return true
     }
 
-    /// Efforts a user can pick for this model, in `AIReasoning.Effort.allCases`
-    /// order. Empty when there is nothing to choose — the model either never
-    /// reasons or always does on its own terms.
-    ///
-    /// A toggle is offered as off/on, with `.medium` standing in for "on";
-    /// OpenRouter and the direct APIs all read a mid effort as "reason".
     public var selectableEfforts: [AIReasoning.Effort] {
         switch reasoning {
             case .unsupported, .alwaysOn:
@@ -103,7 +90,6 @@ extension AIModelProfile {
         }
     }
 
-    /// Whether this model reads efforts as a plain on/off switch.
     public var reasoningIsToggle: Bool {
         if case .toggle = reasoning { return true }
         return false
@@ -135,7 +121,6 @@ extension AIReasoning.Effort: CaseIterable {
         .noReasoning, .minimal, .low, .medium, .high, .xhigh,
     ]
 
-    /// Ordinal of a graded effort; `nil` for `.noReasoning`.
     fileprivate var rank: Int? {
         switch self {
             case .noReasoning: return nil
@@ -151,9 +136,6 @@ extension AIReasoning.Effort: CaseIterable {
 // MARK: - Context budget
 
 extension AIModelProfile {
-    /// Tokens the prompt side of a request may use: the model's input ceiling,
-    /// or its window minus room for the reply (a quarter of the window, capped
-    /// at the model's own output limit). `nil` when the window is unknown.
     public var inputTokenBudget: Int? {
         if let maxInputTokens, maxInputTokens > 0 {
             if let contextWindow, contextWindow > 0 {
@@ -175,11 +157,6 @@ extension AIModelProfile {
 // MARK: - Token estimate
 
 extension AIMessage {
-    /// Rough token count, erring high. UTF-8 bytes / 4 tracks English at about
-    /// four characters a token and lands near one token per CJK character
-    /// (three bytes each), which is where real tokenizers sit for both. Images
-    /// and audio are charged a flat rate — the exact cost depends on the
-    /// provider's own resizing and is never cheaper than this by much.
     public var approximateTokenCount: Int {
         var total = 4
         switch content {

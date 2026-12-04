@@ -4,11 +4,6 @@ import Foundation
 import MCP
 import NIOConcurrencyHelpers
 
-struct KeepTalkingAICatalogCacheKey: Hashable, Sendable {
-    let nodeID: UUID
-    let contextID: UUID
-}
-
 struct KeepTalkingSkillCatalogContext: Sendable {
     let actionID: UUID
     let ownerNodeID: UUID
@@ -122,65 +117,37 @@ final class KeepTalkingActionRuntimeCatalog: Sendable {
     }
 }
 
-actor KeepTalkingActionCatalogCache {
-    static let shared = KeepTalkingActionCatalogCache()
-
-    private var catalogByKey: [KeepTalkingAICatalogCacheKey: KeepTalkingActionRuntimeCatalog] =
-        [:]
-
-    func catalog(for key: KeepTalkingAICatalogCacheKey)
-        -> KeepTalkingActionRuntimeCatalog?
-    {
-        catalogByKey[key]
-    }
-
-    func update(
-        _ catalog: KeepTalkingActionRuntimeCatalog,
-        for key: KeepTalkingAICatalogCacheKey
-    ) {
-        catalogByKey[key] = catalog
-    }
-
-    func invalidate(nodeID: UUID, contextID: UUID? = nil) {
-        if let contextID {
-            catalogByKey.removeValue(forKey: .init(nodeID: nodeID, contextID: contextID))
-        } else {
-            catalogByKey = catalogByKey.filter { $0.key.nodeID != nodeID }
-        }
-    }
-}
-
-extension KeepTalkingClient {
-    var skillCatalogContextLoader: KeepTalkingSkillCatalogLoader {
+extension KeepTalkingOrchestrationActuator {
+    static var skillCatalogContextLoader: KeepTalkingSkillCatalogLoader {
         KeepTalkingSkillCatalogLoader(
             manifestPreviewMaxCharacters: SkillContentLimits.manifestCharacters,
             filePreviewMaxCharacters: SkillContentLimits.fileCharacters
         )
     }
 
-    func resolveActionRuntimeCatalog(in context: KeepTalkingContext)
-        async throws
-        -> KeepTalkingActionRuntimeCatalog
-    {
+    @KeepTalkingOperation
+    private static func resolveActionRuntimeCatalog(
+        _ kt: KeepTalkingClientContext,
+        in context: KeepTalkingContext
+    ) async throws -> KeepTalkingActionRuntimeCatalog {
         let cacheKey = KeepTalkingAICatalogCacheKey(
-            nodeID: config.node,
-            contextID: context.id ?? config.contextID
+            nodeID: kt.config.node,
+            contextID: context.id ?? kt.config.contextID
         )
-        if let cached = await KeepTalkingActionCatalogCache.shared.catalog(
-            for: cacheKey
-        ) {
+        if let cached = await KeepTalkingActionCatalogCache.shared.catalog(for: cacheKey) {
             return cached
         }
 
-        let fresh = try await buildActionRuntimeCatalog(in: context)
+        let fresh = try await buildActionRuntimeCatalog(kt, in: context)
         await KeepTalkingActionCatalogCache.shared.update(fresh, for: cacheKey)
+
         return fresh
     }
 
-    private func buildActionRuntimeCatalog(in context: KeepTalkingContext)
-        async throws
-        -> KeepTalkingActionRuntimeCatalog
-    {
+    private static func buildActionRuntimeCatalog(
+        _ kt: KeepTalkingClientContext,
+        in context: KeepTalkingContext
+    ) async throws -> KeepTalkingActionRuntimeCatalog {
         var definitionsByName: [String: KeepTalkingActionToolDefinition] = [:]
         var routesByFunctionName: [String: KeepTalkingAgentToolRoute] = [:]
         var actionStubs: [KeepTalkingActionStub] = []
@@ -188,33 +155,30 @@ extension KeepTalkingClient {
         var remoteActionCreationEntries: [KeepTalkingActionCreationCatalogEntry] = []
         let lazyRegistry = KeepTalkingLazyToolRegistry()
 
-        let selfNode = try await requireNode(config.node)
+        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt.context)
 
-        let localActions = try await selfNode.$actions.query(
-            on: localStore.database
-        ).all()
-        let authorizedLocalActions = try await grantedActions(
+        let localActions = try await selfNode.$actions.query(on: kt.localStore.database).all()
+        let authorizedLocalActions = try await KeepTalkingActionsActuator.grantedActions(
             localActions,
             for: selfNode,
             context: context
-        )
+        )(kt.context)
 
-        let storedRemoteActions = try await KeepTalkingAction.query(
-            on: localStore.database
-        )
-        .filter(\.$node.$id, .notEqual, config.node)
-        .all()
-        let grantedRemoteActions = try await grantedActions(
+        let storedRemoteActions = try await KeepTalkingAction.query(on: kt.localStore.database)
+            .filter(\.$node.$id, .notEqual, kt.config.node)
+            .all()
+        let grantedRemoteActions = try await KeepTalkingActionsActuator.grantedActions(
             storedRemoteActions,
             for: selfNode,
             context: context
-        )
+        )(kt.context)
         var remoteActions: [KeepTalkingAction] = []
         remoteActions.reserveCapacity(grantedRemoteActions.count)
         for action in grantedRemoteActions {
             guard
                 let ownerNodeID = action.$node.id,
                 try await shouldInjectActionIntoCatalog(
+                    kt,
                     action,
                     ownerNodeID: ownerNodeID
                 )
@@ -224,7 +188,7 @@ extension KeepTalkingClient {
             remoteActions.append(action)
         }
 
-        let allActions = deduplicatedAndSortedActions(
+        let allActions = KeepTalkingActionsActuator.deduplicatedAndSortedActions(
             authorizedLocalActions + remoteActions
         )
 
@@ -236,47 +200,29 @@ extension KeepTalkingClient {
                 continue
             }
 
-            let isCurrentNode = ownerNodeID == config.node
+            let isCurrentNode = ownerNodeID == kt.config.node
             let supportsWakeAssist = action.blockingAuthorisation == true
-            // Path-free projection of the declared objects for the main agent's
-            // cross-action data-flow planning (the provider sees resolved paths).
             let objectContracts = (action.descriptor?.objects ?? []).map { object in
                 KeepTalkingObjectContract(
                     name: object.name ?? "",
                     direction: object.direction,
                     description: object.description,
-                    isFile: object.isFile)
+                    isFile: object.isFile
+                )
             }
 
             switch action.payload {
                 case .plugin(let bundle):
                     var resources: [KeepTalkingActionResourceContract] = []
-                    // The dormancy check is about the LOCAL plugin host, so it
-                    // may only be asked about a LOCAL instance. A remote
-                    // Catalogue action's plugin lives on the owning node and is
-                    // absent from this node's catalogue store by definition —
-                    // running the guard against it dropped every remote
-                    // catalogue action, and compiling the whole registration
-                    // out off-macOS dropped them on iOS entirely. Remote
-                    // instances register with the permissive parameter shape
-                    // (`nil` schema): the kind's real `inputSchema` is
-                    // deliberately not advertised and is retrieved at
-                    // inspection time from the node holding the plugin.
                     var pluginSchema: [String: AIProxyJSONValue]?
                     var unavailableReason: String?
                     #if os(macOS)
                     if isCurrentNode {
-                        resources = await declaredResourceContracts(for: bundle)
-                        // A local Catalogue instance is DORMANT until its
-                        // plugin is connected and has re-declared its
-                        // catalogue: it stays listed, marked unavailable, with
-                        // no callable tool — publishing one would offer the
-                        // model something that can only fail. The saved action
-                        // comes back the moment the companion returns: the
-                        // host invalidates this catalog on every connection
-                        // event, so the next turn rebuilds it live.
-                        let liveKind = await companionLink.catalogue.resolvedKind(
-                            catalogID: bundle.catalogID, kindName: bundle.kindName)
+                        resources = await declaredResourceContracts(for: bundle)(kt)
+                        let liveKind = await kt.companionLink.catalogue.resolvedKind(
+                            catalogID: bundle.catalogID,
+                            kindName: bundle.kindName
+                        )
                         if let liveKind, liveKind.isAvailable {
                             pluginSchema = liveKind.inputSchema
                                 .flatMap { KeepTalkingActionToolDefinition.jsonSchema(from: $0) }
@@ -289,9 +235,6 @@ extension KeepTalkingClient {
                         }
                     }
                     #endif
-                    // Catalogue instances expose one agent tool each; the
-                    // instance label (not the kind) is what distinguishes two
-                    // differently-scoped rows to the model.
                     actionStubs.append(
                         KeepTalkingActionStub(
                             actionID: actionID,
@@ -306,7 +249,8 @@ extension KeepTalkingClient {
                             resources: resources,
                             isAvailable: unavailableReason == nil,
                             unavailableReason: unavailableReason
-                        ))
+                        )
+                    )
                     guard unavailableReason == nil else { continue }
                     let pluginDefinition = makePluginActionProxyDefinition(
                         actionID: actionID,
@@ -351,9 +295,6 @@ extension KeepTalkingClient {
                             isCurrentNode: isCurrentNode,
                             objectContracts: objectContracts
                         ))
-                    // Without this, skill actions never reach the remote
-                    // tool catalog — callers see the stub but no callable
-                    // tool. Mirror the primitive registration pattern.
                     let skillActionDefinition =
                         makeSkillActionProxyDefinition(
                             actionID: actionID,
@@ -389,7 +330,7 @@ extension KeepTalkingClient {
                             bundle: bundle,
                             descriptor: action.descriptor,
                             supportsWakeAssist: supportsWakeAssist
-                        )
+                        )(kt)
                     definitionsByName[primitiveActionDefinition.functionName] =
                         primitiveActionDefinition
                     routesByFunctionName[primitiveActionDefinition.functionName] =
@@ -451,8 +392,6 @@ extension KeepTalkingClient {
                             isCurrentNode: isCurrentNode,
                             objectContracts: objectContracts
                         ))
-                    // Expose ACP as a callable tool (single `prompt` arg), like
-                    // skills/primitives — without this the agent can't dispatch it.
                     let acpActionDefinition =
                         makeACPActionProxyDefinition(
                             actionID: actionID,
@@ -488,23 +427,24 @@ extension KeepTalkingClient {
         )
     }
 
-    private func shouldInjectActionIntoCatalog(
+    private static func shouldInjectActionIntoCatalog(
+        _ kt: KeepTalkingClientContext,
         _ action: KeepTalkingAction,
         ownerNodeID: UUID
     ) async throws -> Bool {
-        if ownerNodeID == config.node {
+        if ownerNodeID == kt.config.node {
             return true
         }
-        let deliveryNodeID = try await deliveryNodeID(
+        let deliveryNodeID = try await KeepTalkingActionsActuator.deliveryNodeID(
             forRemoteOwnerNodeID: ownerNodeID
-        )
-        if deliveryNodeID == config.node || isNodeOnline(deliveryNodeID) {
+        )(kt.context)
+        if deliveryNodeID == kt.config.node || kt.client.isNodeOnline(deliveryNodeID) {
             return true
         }
         return action.blockingAuthorisation == true
     }
 
-    func loadSkillCatalogContext(
+    static func loadSkillCatalogContext(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingSkillBundle
@@ -520,7 +460,9 @@ extension KeepTalkingClient {
                 actionID: actionID,
                 ownerNodeID: ownerNodeID,
                 bundle: bundle,
-                manifestPath: bundle.directory.map { SkillDirectoryDefinitions.entryURL(.manifest, in: $0).path } ?? "",
+                manifestPath: bundle.directory.map {
+                    SkillDirectoryDefinitions.entryURL(.manifest, in: $0).path
+                } ?? "",
                 manifestMetadata: [:],
                 referencesFiles: [],
                 scripts: [],
@@ -531,7 +473,7 @@ extension KeepTalkingClient {
         }
     }
 
-    func resolveSkillFileURL(
+    static func resolveSkillFileURL(
         _ rawPath: String,
         skillDirectory: URL?
     ) throws -> URL {
@@ -543,21 +485,26 @@ extension KeepTalkingClient {
 }
 
 #if os(macOS)
-extension KeepTalkingClient {
-    /// The resources a local plugin action's kind declares, for the action
-    /// listing — straight from the catalogued declaration, no plugin round-trip.
-    func declaredResourceContracts(
+extension KeepTalkingOrchestrationActuator {
+    /// The resources a local plugin action's kind declares.
+    @KeepTalkingOperation
+    private static func declaredResourceContracts(
+        _ kt: KeepTalkingClientContext,
         for bundle: KeepTalkingPluginBundle
     ) async -> [KeepTalkingActionResourceContract] {
-        let kind = await companionLink.catalogue.kind(
-            catalogID: bundle.catalogID, kindName: bundle.kindName)
+        let kind = await kt.companionLink.catalogue.kind(
+            catalogID: bundle.catalogID,
+            kindName: bundle.kindName
+        )
+
         return (kind?.resources ?? []).compactMap { $0.sanitized() }.map { resource in
             KeepTalkingActionResourceContract(
                 uri: resource.uri,
                 name: resource.displayName,
                 description: resource.description,
                 mimeType: resource.mimeType,
-                size: resource.size)
+                size: resource.size
+            )
         }
     }
 }

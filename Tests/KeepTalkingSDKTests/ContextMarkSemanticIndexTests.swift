@@ -48,23 +48,25 @@ struct ContextMarkSemanticIndexTests {
 
         // What a peer's summary carries: the AI threading it derived from its
         // own turning points.
-        try await client.applyTurningPointMarkThreading(
-            [
-                .init(startMessageID: firstID, endMessageID: firstID, topicName: "Previous"),
-                .init(startMessageID: secondID, topicName: "Current"),
-            ],
-            in: contextID
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                [
+                    .init(startMessageID: firstID, endMessageID: firstID, topicName: "Previous"),
+                    .init(startMessageID: secondID, topicName: "Current"),
+                ],
+                in: contextID
+            )(kt)
 
-        await probe.waitForCount(1)
-        await probe.settle()
-        #expect(probe.snapshot == [contextID])
-        let threads = try await KeepTalkingThread.query(on: store.database)
-            .filter(\.$context.$id == contextID)
-            .all()
-        #expect(threads.count == 2)
-        #expect(threads.contains { $0.state == .stored && $0.summary == "Previous" })
-        #expect(threads.contains { $0.state == .contextMain && $0.summary == "Current" })
+            await probe.waitForCount(1)
+            await probe.settle()
+            #expect(probe.snapshot == [contextID])
+            let threads = try await KeepTalkingThread.query(on: store.database)
+                .filter(\.$context.$id == contextID)
+                .all()
+            #expect(threads.count == 2)
+            #expect(threads.contains { $0.state == .stored && $0.summary == "Previous" })
+            #expect(threads.contains { $0.state == .contextMain && $0.summary == "Current" })
+        }
     }
 
     @Test("semantic retry reloads newer persisted thread state after a partial failure")
@@ -110,11 +112,10 @@ struct ContextMarkSemanticIndexTests {
         let semanticStore = FlakySemanticStore(failingOnceFor: failingThreadID)
         var firstPassFailed = false
         do {
-            try await KeepTalkingClient.reconcileContextThreads(
+            try await KeepTalkingOrchestrationActuator.reconcileContextThreads(
                 contextID,
-                on: store.database,
                 semanticStore: semanticStore
-            )
+            )(store.database)
         } catch {
             firstPassFailed = true
         }
@@ -129,11 +130,10 @@ struct ContextMarkSemanticIndexTests {
         failingThread.summary = "Persisted after failure"
         try await failingThread.save(on: store.database)
 
-        try await KeepTalkingClient.reconcileContextThreads(
+        try await KeepTalkingOrchestrationActuator.reconcileContextThreads(
             contextID,
-            on: store.database,
             semanticStore: semanticStore
-        )
+        )(store.database)
 
         #expect(await semanticStore.documentCount() == 2)
         let retriedText = try #require(await semanticStore.document(id: failingThreadID))
@@ -147,11 +147,10 @@ struct ContextMarkSemanticIndexTests {
         repairedThread.summary = "Persisted after successful embed"
         try await repairedThread.save(on: store.database)
 
-        try await KeepTalkingClient.reconcileContextThreads(
+        try await KeepTalkingOrchestrationActuator.reconcileContextThreads(
             contextID,
-            on: store.database,
             semanticStore: semanticStore
-        )
+        )(store.database)
 
         let latestText = try #require(await semanticStore.document(id: failingThreadID))
         #expect(latestText.contains("Topic: Persisted after successful embed"))

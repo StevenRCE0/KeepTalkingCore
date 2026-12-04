@@ -17,20 +17,12 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
         }
     }
 
-    /// Observation-tracked snapshot of participants per context.
     public let state: KeepTalkingStateSignal<[UUID: Set<Participant>]>
 
-    /// Emits after every mutation with the affected contextID. Owned by the
-    /// client's signal box (`voiceCallPresenceChanges`); the registry only
-    /// writes it, so hosts subscribe on the client, not here.
-    let changes: KeepTalkingSignal<UUID>
-
     public init(
-        state: KeepTalkingStateSignal<[UUID: Set<Participant>]> = .init([:]),
-        changes: KeepTalkingSignal<UUID> = .init()
+        state: KeepTalkingStateSignal<[UUID: Set<Participant>]> = .init([:])
     ) {
         self.state = state
-        self.changes = changes
     }
 
     /// Current participants in `contextID`. Returns an empty set when
@@ -55,7 +47,6 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
             let inserted = byContext[contextID, default: []].insert(participant).inserted
             return (inserted, inserted)
         }
-        if changed { changes.send(contextID) }
         return changed
     }
 
@@ -70,7 +61,6 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
             }
             return (true, true)
         }
-        if changed { changes.send(contextID) }
         return changed
     }
 
@@ -102,7 +92,6 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
             }
             return (hits, !hits.isEmpty)
         }
-        for contextID in touched { changes.send(contextID) }
         return touched
     }
 }

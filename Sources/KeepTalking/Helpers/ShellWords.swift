@@ -32,7 +32,6 @@ public enum ShellWords {
         let characters = Array(line)
         var words: [String] = []
         var current = ""
-        // Distinguishes an empty quoted word (`""`) from no word at all.
         var hasWord = false
         var index = 0
 
@@ -161,7 +160,6 @@ public enum ShellWords {
             return CommandLine(environment: environment, argv: Array(words))
         }
 
-        /// The line ``parse(_:)`` reads back to this value.
         public var rendered: String {
             let assignments = environment.keys.sorted().map {
                 "\($0)=\(ShellWords.quote(environment[$0] ?? ""))"

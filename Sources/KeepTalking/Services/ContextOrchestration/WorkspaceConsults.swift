@@ -37,8 +37,10 @@ extension ThreadConsultBrief {
         """
 }
 
-extension KeepTalkingClient {
-    func consultWorkspaces(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func consultWorkspaces(
+        _ kt: KeepTalkingClientContext,
         _ sections: [KeepTalkingWorkspaceSection],
         strategy: KeepTalkingOrchestrationStrategy,
         brief: ThreadConsultBrief,
@@ -47,13 +49,21 @@ extension KeepTalkingClient {
         guard !sections.isEmpty else { return [] }
         let consulted: [Bool] = sections.map {
             strategy.layout == .orchestrated && strategy.consultsWorkspaces
-                && AIMessage.approximateTokens($0.snapshot.liftedText) >= strategy.workspaceConsultMinimumTokens
+                && AIMessage.approximateTokens($0.snapshot.liftedText)
+                    >= strategy.workspaceConsultMinimumTokens
         }
         var findings = sections.map { WorkspaceConsultFinding(section: $0) }
         await withTaskGroup(of: (Int, WorkspaceConsultFinding).self) { group in
             for (index, section) in sections.enumerated() where consulted[index] {
                 group.addTask {
-                    (index, await self.workspaceConsultFinding(section, brief: brief, with: consultant))
+                    (
+                        index,
+                        await workspaceConsultFinding(
+                            section,
+                            brief: brief,
+                            with: consultant
+                        )(kt)
+                    )
                 }
             }
             for await (index, finding) in group { findings[index] = finding }
@@ -61,8 +71,12 @@ extension KeepTalkingClient {
         return findings
     }
 
-    private func workspaceConsultFinding(
-        _ section: KeepTalkingWorkspaceSection, brief: ThreadConsultBrief, with consultant: ThreadConsultant
+    @KeepTalkingOperation
+    private static func workspaceConsultFinding(
+        _ kt: KeepTalkingClientContext,
+        _ section: KeepTalkingWorkspaceSection,
+        brief: ThreadConsultBrief,
+        with consultant: ThreadConsultant
     ) async -> WorkspaceConsultFinding {
         var finding = WorkspaceConsultFinding(section: section, consulted: true)
         var configuration = consultant.configuration
@@ -78,11 +92,12 @@ extension KeepTalkingClient {
                 toolExecutor: nil
             )
             if let usage = turn.usage {
-                onLog?(
+                kt.onLog?(
                     "[ai.usage] turn=\(configuration.telemetry?.agentTurnID?.uuidString.prefix(8) ?? "?") role=consult \(usage.logDescription)"
                 )
             }
-            guard let reply: WorkspaceConsultReply = Self.firstJSONObject(in: turn.assistantText ?? "") else {
+            guard let reply: WorkspaceConsultReply = firstJSONObject(in: turn.assistantText ?? "")
+            else {
                 finding.failure = "unparseable reply"
                 return finding
             }
@@ -95,9 +110,11 @@ extension KeepTalkingClient {
         return finding
     }
 
-    static func workspaceSection(_ finding: WorkspaceConsultFinding, snapshotTool: String, mutateTool: String)
-        -> String
-    {
+    static func workspaceSection(
+        _ finding: WorkspaceConsultFinding,
+        snapshotTool: String,
+        mutateTool: String
+    ) -> String {
         let section = finding.section
         guard finding.consulted, finding.failure == nil else {
             return OrchestrationPromptFactor.workspace(section, snapshotTool: snapshotTool, mutateTool: mutateTool)

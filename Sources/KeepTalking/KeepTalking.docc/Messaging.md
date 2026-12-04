@@ -35,24 +35,25 @@ those writes advance it through the same middleware.
 
 ### Creating a context
 
-``KeepTalkingClient/createContext(named:)`` creates the context identified by the
-client's own configured context ID, optionally gives it an alias, and makes sure a
-group chat secret exists for it. Use it when this node originates the conversation.
+`KeepTalkingContextActuator.createContext(contextID:named:)` inserts the context row
+and, when given a name, its alias. It is a database operation, so it runs before any
+client exists — a daemon backend materialising a context on request, or a view model
+preparing a conversation before anyone connects — and inside a client scope through
+`kt.database`. Use it when this node originates the conversation.
 
 ```swift
-let context = try await client.createContext(named: "Design review")
+let context = try await KeepTalkingContextActuator.createContext(
+    contextID: contextID, named: "Design review"
+)(store.database)
 ```
 
-The static form, ``KeepTalkingClient/createContext(contextID:named:on:)``, does the
-same row-and-alias work against any Fluent database without a client. It is the path
-for hosts that own a store but have not brought a per-context client up yet — a
-daemon backend materialising a context on request, or a view model preparing a
-conversation before anyone connects. It does not mint a secret, because secrets are
-client-and-keychain concerns. Both forms insert exactly one row: creating a context
-that already exists throws `KeepTalkingClientError.contextAlreadyExists` rather than
-silently adopting it.
+It does not mint a secret, because secrets are client-and-keychain concerns:
+`KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` mints one, and
+``KeepTalkingClient/connect()`` does so for the client's own context. It inserts
+exactly one row: creating a context that already exists throws
+`KeepTalkingClientError.contextAlreadyExists` rather than silently adopting it.
 
-A name is optional in both forms. It is trimmed of surrounding whitespace, and an
+A name is optional. It is trimmed of surrounding whitespace, and an
 empty result simply means no alias is recorded — the context is still perfectly
 usable, it just displays by identifier.
 
@@ -60,32 +61,33 @@ usable, it just displays by identifier.
 
 Joining is the mirror image of creating. You already know the context UUID, and what
 you need is its group secret, which reaches you out of band or through the trust
-invitation handshake. Register the context row with the static
-``KeepTalkingClient/createContext(contextID:named:on:)`` — once, like any other
+invitation handshake. Register the context row with
+`KeepTalkingContextActuator.createContext(contextID:named:)` — once, like any other
 context — then build a configuration for it, construct a client, install the shared
-secret with ``KeepTalkingClient/setGroupChatSecret(_:for:)``, and connect.
+secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect.
 
 ```swift
-try await KeepTalkingClient.createContext(contextID: joinedContextID, on: store.database)
+try await KeepTalkingContextActuator.createContext(contextID: joinedContextID)(store.database)
 let config = existingConfig.withContextID(joinedContextID)
 let client = KeepTalkingClient(config: config, localStore: store, keychain: keychain)
-try await client.setGroupChatSecret(sharedSecret, for: joinedContextID)
+try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: joinedContextID)(client.context)
 try await client.connect()
 ```
 
-Nothing on the joining side creates the row for you: ``KeepTalkingClient/setGroupChatSecret(_:for:)``
+Nothing on the joining side creates the row for you: `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`
 and ``KeepTalkingClient/connect()`` both throw `missingContext` for a context this
 node has not registered, so a secret is never stored for a context that does not
-exist. Do *not* reach for ``KeepTalkingClient/createContext(named:)`` here: it would
-mint a brand-new secret that no peer holds, and the resulting client would be unable
+exist. Do *not* reach for `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` (or
+connect) before installing the shared secret: it would mint a brand-new secret that no
+peer holds, and the resulting client would be unable
 to read or write the conversation it thinks it joined.
 
 ### Group chat secrets and what they gate
 
 Each context has one 256-bit symmetric key, stored in the keychain under
 ``KeepTalkingKeychainKey/groupSecret(contextID:)`` — never in the model database.
-``KeepTalkingClient/ensureGroupChatSecret(for:)`` returns the stored secret or mints
-one if none exists, and ``KeepTalkingClient/setGroupChatSecret(_:for:)`` replaces it
+`KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` returns the stored secret or mints
+one if none exists, and `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)` replaces it
 with a secret you obtained elsewhere. Both require the context row to exist before
 they write a secret, throwing `missingContext` otherwise; `setGroupChatSecret` rejects
 empty data rather than storing an unusable key.
@@ -97,7 +99,7 @@ The secret is what makes a context private, and it gates more than chat text:
   holding the secret can read the traffic or even tell which context it belongs to.
   ``KeepTalkingClient/connect()`` ensures a secret exists before attaching; a node
   holding a different secret is in a different room and sees nothing that opens.
-- **Trust handshakes.** ``KeepTalkingClient/requestTrust(with:in:claimingSlot:)`` refuses to
+- **Trust handshakes.** `KeepTalkingTrustActuator.requestTrust(with:in:claimingSlot:)` refuses to
   start if the context has no secret, because the handshake itself rides the
   context's sealed room.
 - **Voice sessions.** A call's audio key is derived from the context secret and the
@@ -106,21 +108,21 @@ The secret is what makes a context private, and it gates more than chat text:
   context secret to render a preview; without it the preview cannot be recovered.
 
 Because of this, sending is defensive: the send path calls
-``KeepTalkingClient/ensureGroupChatSecret(for:)`` for the target context before it
+`KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` for the target context before it
 attempts any transport push. Note the asymmetry that follows — minting a secret is
 safe for a context you originate, and useless for a context someone else already
 shares. For those, install theirs.
 
 ### Sending messages
 
-``KeepTalkingClient/send(_:in:sender:type:agentTurnID:emitLocalEnvelope:)-(_,UUID,_,_,_,_)`` persists
+`KeepTalkingMessagingActuator.send(_:in:sender:type:agentTurnID:emitLocalEnvelope:)` persists
 a message and broadcasts it. Only the text and the target are required; the target
 may be a ``KeepTalkingContext`` or a bare context UUID, and overloads accept local
 files (`attachments:`) or blobs already present in the blob store
 (`existingBlobs:`).
 
 ```swift
-try await client.send("Shipping the branch now.", in: context)
+try await KeepTalkingMessagingActuator.send("Shipping the branch now.", in: context)(client.context)
 ```
 
 One check runs before anything is written. Content larger than
@@ -168,14 +170,11 @@ exact and runs off the `(context, timestamp, id)` index. Nothing reads a context
 whole.
 
 ```swift
-public static func messagePage(
-    in contextID: UUID,
-    range: KeepTalkingMessageRange = .all,
-    direction: KeepTalkingMessagePageDirection,
-    limit: Int,
-    attachments: KeepTalkingMessagePageAttachments = .rows,
-    on database: any Database
-) async throws -> KeepTalkingMessagePage
+let page = try await withDatabase(
+    store.database,
+    lane: .interactive,
+    KeepTalkingMessagingActuator.messagePage(in: contextID, direction: .backward, limit: 50)
+)
 ```
 
 A page is taken from the newest edge of the range for `.backward` or its oldest for
@@ -185,21 +184,21 @@ records that ride along. To page on, cut the range at the page's edge:
 
 ```swift
 var range = KeepTalkingMessageRange.all
-let page = try await KeepTalkingClient.messagePage(
-    in: contextID, range: range, direction: .backward, limit: 50, on: database
-)
+let page = try await KeepTalkingMessagingActuator.messagePage(
+    in: contextID, range: range, direction: .backward, limit: 50
+)(database)
 if page.hasMore, let first = page.firstKey {
     range = range.before(first)                // the next older page
 }
 ```
 
 A chat list docked at the bottom starts from `.all` and walks `.backward`; a thread
-view starts from ``KeepTalkingClient/threadRange(_:on:)`` and walks `.forward`. Rows
+view starts from `KeepTalkingMessagingActuator.threadRange(_:)` and walks `.forward`. Rows
 that change reach an open window by id through
-``KeepTalkingClient/messages(withIDs:in:attachments:on:)``; counts, offsets and thread
-geometry come from ``KeepTalkingClient/messageCount(in:range:on:)``,
-``KeepTalkingClient/messageKey(atOffset:in:range:on:)`` and
-``KeepTalkingClient/threadLayout(in:on:)``.
+`KeepTalkingMessagingActuator.messages(withIDs:in:attachments:)`; counts, offsets and thread
+geometry come from `KeepTalkingMessagingActuator.messageCount(in:range:)`,
+`KeepTalkingMessagingActuator.messageKey(atOffset:in:range:)` and
+`KeepTalkingMessagingActuator.threadLayout(in:)`.
 
 
 ### Message types
@@ -224,9 +223,9 @@ working context.
   topic shift (naming the thread it closes and the one it opens) or flag a message
   as noise. They are ordinary messages, so they replicate through normal sync.
   Turning points are the whole of a context's threading: the agent marks them, and
-  a person does too through ``KeepTalkingClient/markTurningPoint(at:previousTopicName:currentTopicName:in:)``,
-  ``KeepTalkingClient/removeTurningPoint(at:in:)`` and
-  ``KeepTalkingClient/moveTurningPoint(from:to:in:)``. After storing or deleting one,
+  a person does too through `KeepTalkingMessagingActuator.markTurningPoint(at:previousTopicName:currentTopicName:in:)`,
+  `KeepTalkingMessagingActuator.removeTurningPoint(at:in:)` and
+  `KeepTalkingMessagingActuator.moveTurningPoint(from:to:in:)`. After storing or deleting one,
   and after every completed sync, a node re-derives its threads from the turning
   points it holds, so its thread rows always partition the context with exactly
   one live thread. Chitter-chatter marks are applied once and recorded in the
@@ -319,51 +318,48 @@ An empty or whitespace-only namespace normalizes to none, so there is exactly on
 unnamespaced bucket rather than several indistinguishable ones.
 
 ```swift
-try await client.setAlias("Design review", for: .context(contextID))
-try await client.addTag("urgent", namespace: "priority", to: .context(contextID))
+try await KeepTalkingNodesActuator.setAlias("Design review", for: .context(contextID))(database)
+try await KeepTalkingNodesActuator.addTag("urgent", namespace: "priority", to: .context(contextID))(database)
 
-let urgent = try await client.tags(for: .context(contextID), namespace: "priority")
+let urgent = try await KeepTalkingNodesActuator.tags(for: .context(contextID), namespace: "priority")(database)
 ```
 
-### Static-on-database and instance forms
+### Operations and their scope
 
-Every mapping operation exists twice: as an instance method on ``KeepTalkingClient``
-that uses the client's own local store, and as a static method taking an explicit
-`on database:` parameter. The instance form is sugar — it forwards straight to the
-static one.
-
-The reason for the pair is that naming is not a connected-client concern. A host
-frequently needs to read or write mappings when no client for the relevant context
-exists: a daemon backend answering a "list contexts" request, a view model
-rendering a picker across every context on the device, a process that owns the store
-but has not connected transport. Those call the static forms and pass their
-database. Code that already holds a live client for the context it is naming uses
-the instance form and never thinks about the store.
+Every operation on an actuator is a closure over the scope it needs, and nothing runs
+until it is applied to one. Operations that only read or write rows, like every mapping
+operation, take a database; operations that send, sign or reach a peer take a
+``KeepTalkingClientContext``:
 
 ```swift
-// With a live client:
-try await client.addTag("archived", to: .thread(threadID))
+// A host that only owns the store:
+try await KeepTalkingNodesActuator.addTag("archived", to: .thread(threadID))(store.database)
 
-// From a host that only has a database:
-try await KeepTalkingClient.addTag("archived", to: .thread(threadID), on: database)
+// With a live client:
+try await KeepTalkingMessagingActuator.send("Archived it.", in: contextID)(client.context)
 ```
 
-Reads follow the same pattern.
-``KeepTalkingClient/mappings(for:scopeContextID:includeDeleted:)``
-returns every live mapping for a target sorted by value,
-``KeepTalkingClient/alias(for:scopeContextID:)`` returns just the alias string, and
-``KeepTalkingClient/tags(for:namespace:)`` returns the tags in one namespace.
+Naming is not a connected-client concern, so a daemon answering "list contexts", a
+view model rendering a picker across every context, or a process that has not
+connected its transport applies the mapping operations to its database directly. A
+client scope runs database operations too, through `kt.database`. Applying an
+operation to the wrong kind of scope does not compile.
+
+To run several operations, or to put them on a database lane, open a scope:
+``withKeepTalkingClient(_:lane:_:)-(_,_,KeepTalkingClientActuator<T>)`` hands its body the client's context, and
+``withDatabase(_:lane:_:)-(_,_,KeepTalkingDatabaseActuator<T>)`` its database. Either also takes a single operation in
+place of the body.
 
 ### Rendering names efficiently
 
 Resolving names one query at a time does not scale to a message list. ``KeepTalkingAliasLookup``
 is the answer: build it once from a mapping snapshot with
-``KeepTalkingClient/aliasLookup()`` (or the static
-``KeepTalkingClient/aliasLookup(mappings:)`` over mappings you already loaded), then
+`KeepTalkingNodesActuator.aliasLookup()` (or the pure
+``KeepTalkingNodesActuator/aliasLookup(mappings:)`` over mappings you already loaded), then
 resolve synchronously as you render.
 
 ```swift
-let lookup = try await client.aliasLookup()
+let lookup = try await KeepTalkingNodesActuator.aliasLookup()(store.database)
 for message in page {
     let who = lookup.resolve(sender: message.sender)
     print(who.combined())   // "Ada (Bright Otter)", or just "Bright Otter"
@@ -394,32 +390,23 @@ alias when the scope has none.
 
 - ``KeepTalkingContext``
 - ``KeepTalkingOperatorContext``
-- ``KeepTalkingClient/createContext(named:)``
-- ``KeepTalkingClient/createContext(contextID:named:on:)``
+- ``KeepTalkingContextActuator``
 
 ### Group chat secrets
 
-- ``KeepTalkingClient/ensureGroupChatSecret(for:)``
-- ``KeepTalkingClient/setGroupChatSecret(_:for:)``
+- ``KeepTalkingNodesActuator``
 - ``KeepTalkingKeychainKey/groupSecret(contextID:)``
 
 ### Sending messages
 
-- ``KeepTalkingClient/send(_:in:sender:type:agentTurnID:emitLocalEnvelope:)-(_,UUID,_,_,_,_)``
+- ``KeepTalkingMessagingActuator``
 - ``KeepTalkingLocalAttachmentInput``
 - ``KeepTalkingExistingBlobReference``
 - ``KeepTalkingMessageLimits``
 
 ### Reading history
 
-- ``KeepTalkingClient/messagePage(in:range:direction:limit:attachments:on:)``
-- ``KeepTalkingClient/messages(withIDs:in:attachments:on:)``
-- ``KeepTalkingClient/messageKeys(for:in:on:)``
-- ``KeepTalkingClient/messageCount(in:range:on:)``
-- ``KeepTalkingClient/messageKey(atOffset:in:range:on:)``
-- ``KeepTalkingClient/threadBoundaries(in:on:)``
-- ``KeepTalkingClient/threadLayout(in:on:)``
-- ``KeepTalkingClient/owningThread(forKey:in:on:)``
+- ``KeepTalkingMessagingActuator``
 - ``KeepTalkingMessageKey``
 - ``KeepTalkingMessageRange``
 - ``KeepTalkingMessagePage``
@@ -446,24 +433,13 @@ alias when the scope has none.
 - ``KeepTalkingMappingTarget``
 - ``KeepTalkingMappingKind``
 - ``KeepTalkingMappingError``
-- ``KeepTalkingClient/setAlias(_:for:scopeContextID:)``
-- ``KeepTalkingClient/setAlias(_:for:scopeContextID:on:)``
-- ``KeepTalkingClient/alias(for:scopeContextID:)``
-- ``KeepTalkingClient/alias(for:scopeContextID:on:)``
-- ``KeepTalkingClient/addTag(_:namespace:to:)``
-- ``KeepTalkingClient/addTag(_:namespace:to:on:)``
-- ``KeepTalkingClient/removeTag(_:namespace:from:)``
-- ``KeepTalkingClient/removeTag(_:namespace:from:on:)``
-- ``KeepTalkingClient/tags(for:namespace:)``
-- ``KeepTalkingClient/tags(for:namespace:on:)``
-- ``KeepTalkingClient/mappings(for:scopeContextID:includeDeleted:)``
-- ``KeepTalkingClient/mappings(for:scopeContextID:includeDeleted:on:)``
+- ``KeepTalkingNodesActuator``
 
 ### Displaying names
 
 - ``KeepTalkingAliasLookup``
-- ``KeepTalkingClient/aliasLookup()``
-- ``KeepTalkingClient/aliasLookup(mappings:)``
+- ``KeepTalkingNodesActuator``
+- ``KeepTalkingNodesActuator/aliasLookup(mappings:)``
 - ``KeepTalkingAliasLookup/resolve(sender:fallback:)``
 - ``KeepTalkingAliasResolution``
 - ``KeepTalkingAliasResolution/IDDisplayMode``

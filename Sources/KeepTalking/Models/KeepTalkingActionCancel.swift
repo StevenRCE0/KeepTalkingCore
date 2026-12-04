@@ -25,7 +25,6 @@ public enum KeepTalkingActionCancelReason: String, Codable, Sendable {
 /// Authorized by matching `callerNodeID` to the stored request's caller, over a
 /// trusted/decrypted envelope.
 public struct KeepTalkingActionCallCancel: Codable, Sendable {
-    /// The `KeepTalkingActionCallRequest.id` to cancel.
     public var requestID: UUID
     public var contextID: UUID
     public var callerNodeID: UUID

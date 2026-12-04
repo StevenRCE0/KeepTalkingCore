@@ -17,24 +17,19 @@ import Foundation
 /// byte limit or a broken page — is dropped rather than half-read.
 struct HTMLHeadScanner {
     struct Tag {
-        /// Lowercased tag name: `meta`, `link` or `base`.
         let name: String
-        /// Lowercased attribute names mapped to their raw value bytes. A
-        /// repeated attribute keeps its first value, as in the HTML spec.
         let attributes: [String: [UInt8]]
 
         subscript(attribute: String) -> [UInt8]? { attributes[attribute] }
     }
 
     private(set) var tags: [Tag] = []
-    /// Raw bytes between `<title>` and `</title>`, from the first title only.
     private(set) var title: [UInt8]?
 
     private let bytes: [UInt8]
     private var index = 0
 
     private static let collectedElements: Set<String> = ["meta", "link", "base"]
-    /// Elements whose contents are raw text: markup inside them isn't markup.
     private static let rawTextElements: Set<String> = [
         "script", "style", "template", "textarea", "xmp", "iframe", "noembed", "noframes",
     ]

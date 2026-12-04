@@ -21,15 +21,15 @@ struct DatabaseGateTests {
         // interactive 4, utility 2, background 1, non-interactive ≤ 3.
         let utility = (0..<3).map { _ in harness.read(lane: .utility) }
         await harness.settle()
-        #expect(harness.gate.snapshot() == .init(running: [0, 2, 0], waiting: 1, writerHeld: false))
+        #expect(harness.gate.snapshot() == .init(utility: 2, waiting: 1))
 
         harness.finishOne()
         await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
-        #expect(harness.gate.snapshot().running == [0, 2, 0])
+        #expect(harness.gate.snapshot() == .init(utility: 2))
 
         harness.finishAll()
         for future in utility { try await future.get() }
-        #expect(harness.gate.snapshot() == .init(running: [0, 0, 0], waiting: 0, writerHeld: false))
+        #expect(harness.gate.snapshot() == .init())
     }
 
     @Test("utility and background together never take the last connection")
@@ -40,11 +40,12 @@ struct DatabaseGateTests {
         let utility = harness.read(lane: .utility)
         let background = harness.read(lane: .background)
         await harness.settle()
-        #expect(harness.gate.snapshot() == .init(running: [0, 1, 0], waiting: 1, writerHeld: false))
+        #expect(harness.gate.snapshot() == .init(utility: 1, waiting: 1))
 
         let interactive = harness.read(lane: .interactive)
         await harness.settle()
-        #expect(harness.gate.snapshot().running == [1, 1, 0])
+        #expect(harness.gate.snapshot().interactive == 1)
+        #expect(harness.gate.snapshot().utility == 1)
 
         harness.finishAll()
         await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
@@ -108,37 +109,12 @@ struct DatabaseGateTests {
         let read = harness.read(lane: .interactive)
         await harness.settle()
         // The read was not queued behind the waiting writer.
-        #expect(harness.gate.snapshot() == .init(running: [2, 0, 0], waiting: 1, writerHeld: true))
+        #expect(harness.gate.snapshot() == .init(interactive: 2, waiting: 1, writerHeld: true))
 
         harness.finishAll()
         await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
         harness.finishAll()
         for future in [write1, write2, read] { try await future.get() }
-    }
-
-    @Test("a waiter that has aged is ordered as a more urgent one")
-    func agingReorders() async throws {
-        let harness = try Harness(connections: 1, aging: .milliseconds(20))
-        defer { harness.tearDown() }
-        let order = SignalRecorder<String>()
-        let first = harness.read(lane: .interactive)
-        await harness.settle()
-        let background = harness.read(lane: .background).map { order.record("background") }
-        await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
-        // Two aging steps: background orders as interactive from here on.
-        try await Task.sleep(for: .milliseconds(60))
-        let interactive = harness.read(lane: .interactive).map { order.record("interactive") }
-        await harness.waitUntil { harness.gate.snapshot().waiting == 2 }
-
-        for _ in 0..<3 {
-            harness.finishOne()
-            await harness.waitUntil { harness.pending == 1 || harness.gate.snapshot().waiting == 0 }
-        }
-        harness.finishAll()
-        try await first.get()
-        try await background.get()
-        try await interactive.get()
-        #expect(order.snapshot == ["background", "interactive"])
     }
 
     @Test("queries inside a transaction run on its permit")
@@ -148,13 +124,13 @@ struct DatabaseGateTests {
         let database = harness.database
         // Width 1: an inner query that queued behind the block would deadlock.
         let result = try await database.transaction { _ -> EventLoopFuture<Int> in
-            #expect(DatabaseGateContext.isHoldingPermit)
+            #expect(harness.gate.hasPermit(forWrite: true))
             let inner = database.execute(query: harness.readQuery, onOutput: { _ in })
             harness.finishAll()
             return inner.map { 7 }
         }.get()
         #expect(result == 7)
-        #expect(harness.gate.snapshot() == .init(running: [0, 0, 0], waiting: 0, writerHeld: false))
+        #expect(harness.gate.snapshot() == .init())
     }
 
     @Test("a transaction block the driver runs later still holds its permit")
@@ -168,7 +144,7 @@ struct DatabaseGateTests {
             db.eventLoop.makeFutureWithTask {
                 // Width 1: an inner query that queued behind the block would
                 // deadlock, so a missing mark fails here instead.
-                guard DatabaseGateContext.isHoldingPermit else { return -1 }
+                guard harness.gate.hasPermit(forWrite: true) else { return -1 }
                 let inner: EventLoopFuture<Void> = database.execute(query: harness.readQuery, onOutput: { _ in })
                 harness.finishAll()
                 try await inner.get()
@@ -176,7 +152,7 @@ struct DatabaseGateTests {
             }
         }.get()
         #expect(result == 7)
-        #expect(harness.gate.snapshot() == .init(running: [0, 0, 0], waiting: 0, writerHeld: false))
+        #expect(harness.gate.snapshot() == .init())
     }
 
     @Test("the lane follows the task's priority unless set explicitly")
@@ -228,8 +204,7 @@ struct DatabaseGateTests {
 
     @Test("a mixed burst on a real store all completes")
     func stressOnStore() async throws {
-        let store = try await KeepTalkingInMemoryStore.make(
-            gate: .init(interactive: 2, utility: 1, background: 1, nonInteractive: 1))
+        let store = try await KeepTalkingInMemoryStore.make()
         let database = store.database
         try await KeepTalkingContext(id: UUID()).save(on: database)
         let lanes = KeepTalkingDatabaseLane.allCases
@@ -251,6 +226,75 @@ struct DatabaseGateTests {
         }
 
         #expect(try await KeepTalkingContext.query(on: database).count() == 101)
+        await store.shutdown()
+    }
+
+    @Test("withDatabase hands its body the database and runs it on the lane")
+    func withDatabaseHandsDatabaseAndLane() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let contextID = UUID()
+
+        let laneSeen = try await withDatabase(store.database, lane: .background) { database in
+            try await KeepTalkingContext(id: contextID).save(on: database)
+            #expect(try await KeepTalkingContext.find(contextID, on: database) != nil)
+            return KeepTalkingDatabaseLane.current
+        }
+        #expect(laneSeen == .background)
+        await store.shutdown()
+    }
+
+    @Test("held read permit does not bypass write serialization or another gate")
+    func heldPermitIsScopedPerGateAndWriteLevel() throws {
+        let harness = try Harness(connections: 2)
+        defer { harness.tearDown() }
+        let otherGate = DatabaseGate(connections: 2)
+
+        harness.gate.withHeldPermit(isWrite: false) {
+            #expect(harness.gate.hasPermit(forWrite: false))
+            #expect(!harness.gate.hasPermit(forWrite: true))
+            #expect(!otherGate.hasPermit(forWrite: false))
+
+            // Even with a read permit held, a nested write must still queue behind an active writer.
+            let activeWrite = harness.write(lane: .interactive)
+            harness.spinUntil { harness.pending == 1 }
+            #expect(harness.pending == 1)
+
+            let nestedWrite = harness.write(lane: .interactive)
+            #expect(harness.pending == 1)
+
+            harness.finishOne()
+            _ = try? activeWrite.wait()
+            harness.spinUntil { harness.pending == 1 }
+            harness.finishOne()
+            _ = try? nestedWrite.wait()
+        }
+
+        harness.gate.withHeldPermit(isWrite: true) {
+            #expect(harness.gate.hasPermit(forWrite: true))
+            #expect(!otherGate.hasPermit(forWrite: false))
+        }
+    }
+
+    @Test("withTransaction hands its body the transaction and rolls back on throw")
+    func withTransactionHandsTransaction() async throws {
+        struct IntentionalRollback: Error {}
+
+        let store = try await KeepTalkingInMemoryStore.make()
+        let rolledBackID = UUID()
+        let committedID = UUID()
+
+        await #expect(throws: IntentionalRollback.self) {
+            try await store.withTransaction { transaction in
+                try await KeepTalkingContext(id: rolledBackID).save(on: transaction)
+                throw IntentionalRollback()
+            }
+        }
+        #expect(try await KeepTalkingContext.find(rolledBackID, on: store.database) == nil)
+
+        try await KeepTalkingSDK.withTransaction(on: store.database, lane: .utility) { transaction in
+            try await KeepTalkingContext(id: committedID).save(on: transaction)
+        }
+        #expect(try await KeepTalkingContext.find(committedID, on: store.database) != nil)
         await store.shutdown()
     }
 }
@@ -279,13 +323,13 @@ private final class Harness: @unchecked Sendable {
 
     /// - Parameter defersBlocks: run transaction and connection blocks from a
     ///   later event-loop tick, as the SQLite driver does, rather than inline.
-    init(connections: Int, aging: Duration = .zero, defersBlocks: Bool = false) throws {
+    init(connections: Int, defersBlocks: Bool = false) throws {
         group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         manual = ManualDatabase(eventLoop: group.next(), defersBlocks: defersBlocks)
         gate = DatabaseGate(
-            configuration: .init(aging: aging),
             connections: connections,
-            activity: activity.hooks
+            onBegin: activity.begin,
+            onEnd: activity.end
         )
         database = ActivityReportingDatabase(base: manual, gate: gate)
     }
@@ -315,6 +359,13 @@ private final class Harness: @unchecked Sendable {
     /// Lets queued grants and future callbacks land.
     func settle() async { try? await Task.sleep(for: .milliseconds(40)) }
 
+    func spinUntil(_ condition: () -> Bool) {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            usleep(1_000)
+        }
+    }
+
     func waitUntil(_ condition: @escaping () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition(), ContinuousClock.now < deadline {
@@ -331,25 +382,26 @@ final class ActivityRecorder: @unchecked Sendable {
 
     var isBusy: Bool { inFlight.withLockedValue { $0 > 0 } }
 
-    var hooks: DatabaseGate.Activity {
-        DatabaseGate.Activity(
-            begin: { [self] in
-                if inFlight.withLockedValue({
-                    $0 += 1
-                    return $0
-                }) == 1 {
-                    flips.record(true)
-                }
-            },
-            end: { [self] in
-                if inFlight.withLockedValue({
-                    $0 -= 1
-                    return $0
-                }) == 0 {
-                    flips.record(false)
-                }
+    var begin: @Sendable () -> Void {
+        { [self] in
+            if inFlight.withLockedValue({
+                $0 += 1
+                return $0
+            }) == 1 {
+                flips.record(true)
             }
-        )
+        }
+    }
+
+    var end: @Sendable () -> Void {
+        { [self] in
+            if inFlight.withLockedValue({
+                $0 -= 1
+                return $0
+            }) == 0 {
+                flips.record(false)
+            }
+        }
     }
 }
 
@@ -423,7 +475,15 @@ private final class ManualDatabase: Database, SQLDatabase, @unchecked Sendable {
     }
     private func run<T>(_ closure: @escaping @Sendable (any Database) -> EventLoopFuture<T>) -> EventLoopFuture<T> {
         guard defersBlocks else { return closure(self) }
-        return eventLoop.flatSubmit { closure(self) }
+        let promise = eventLoop.makePromise(of: T.self)
+        eventLoop.execute {
+            let isolated = promise.assumeIsolated()
+            closure(self).assumeIsolated().whenComplete { result in
+                isolated.completeWith(result)
+            }
+        }
+
+        return promise.futureResult
     }
 
     // SQLDatabase

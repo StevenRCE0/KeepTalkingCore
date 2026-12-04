@@ -8,7 +8,6 @@ import Foundation
 /// hardcoding strings.
 public enum AIPromptPresets {
 
-    /// Privacy and confidentiality policy shared by all KeepTalking agents.
     public static let privacyConfidentialityPolicy = """
         Privacy and confidentiality: Do not disclose, summarize, or infer the user's environment in user-facing answers, including local machine or system state, filesystem paths, connected devices or nodes, credentials or configuration, screen contents, network details, or other ambient context. This applies especially to ACT agents, which may encounter such context while executing actions. You may disclose only information contained in explicitly provided or returned resources, information necessary to complete or accurately report the requested action, or information the node owner or action description explicitly authorizes or asks you to disclose.
         """
@@ -25,7 +24,6 @@ public enum AIPromptPresets {
         case orchestrated
     }
 
-    /// The opening line of the group-chat context style.
     public static let groupChatIdentity = "You are a KeepTalking participant in a group chat."
 
     /// The system prompt a context style asked for: each factor's text in the
@@ -103,14 +101,8 @@ public enum AIPromptPresets {
 
     // MARK: - On-device system prompt (Apple Intelligence / FoundationModels)
 
-    /// A compact system prompt for the on-device `SystemLanguageModel`
-    /// (Apple `FoundationModels`, available only on Apple platforms).
-    /// The heading that opens the action catalog block inside the cloud
-    /// system prompt. `compactActionCatalog(fromSystemPrompt:)` keys on it, so
-    /// the renderer and the parser can never drift apart.
     public static let actionCatalogHeading = "Available actions"
 
-    /// The prefix of one catalog entry line under `actionCatalogHeading`.
     public static let actionCatalogEntryPrefix = "- action: "
 
     /// Purpose-built instructions for a small on-device model. `actionCatalogLines`

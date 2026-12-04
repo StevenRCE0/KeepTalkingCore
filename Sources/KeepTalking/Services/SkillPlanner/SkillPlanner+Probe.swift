@@ -27,8 +27,6 @@ extension KeepTalkingSkillPlanner {
             )
         }
 
-        // Print the resolved path, then a sentinel carrying command -v's exit
-        // code, then up to three lines of --version output.
         let snippet =
             "command -v \(name) 2>/dev/null; printf '@@KT_RC=%s\\n' \"$?\"; "
             + "\(name) --version 2>&1 | head -n 3"
@@ -172,8 +170,6 @@ extension KeepTalkingSkillPlanner {
         cwd: URL,
         timeout: TimeInterval
     ) async -> SkillScriptExecutionResult {
-        // Probes are labelled with a throwaway id; they don't belong to the
-        // skill action being planned.
         let actionID = UUID()
         do {
             return try await withThrowingTaskGroup(

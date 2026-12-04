@@ -25,7 +25,7 @@ private func makeFixture(
     let nodeID = UUID()
     let contextID = UUID()
     let store = try await KeepTalkingInMemoryStore.make()
-    try await KeepTalkingClient.createContext(contextID: contextID, on: store.database)
+    try await KeepTalkingContextActuator.createContext(contextID: contextID)(store.database)
     let client = KeepTalkingClient(
         config: KeepTalkingConfig(contextID: contextID, node: nodeID),
         transport: multiplexer.transport,
@@ -57,8 +57,10 @@ struct ClientLifecycleSignalTests {
         #expect(room.contextID == fixture.contextID)
         #expect(room.nodeID == fixture.nodeID)
         // The room is addressed by the context's own secret.
-        #expect(room.secret == (try await fixture.client.loadGroupChatSecret(for: fixture.contextID)))
-        fixture.client.disconnect()
+        try await withKeepTalkingClient(fixture.client.context) { kt async throws in
+            #expect(room.secret == (try await KeepTalkingNodesActuator.loadGroupChatSecret(for: fixture.contextID)(kt)))
+            fixture.client.disconnect()
+        }
     }
 
     @Test("a second connect while connected is refused")
@@ -82,8 +84,10 @@ struct ClientLifecycleSignalTests {
             try await client.connect()
         }
         #expect(client.lifecycle.current.phase == .idle)
-        #expect(throws: KeepTalkingTransportError.unavailable) {
-            try client.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))
+        try await withKeepTalkingClient(client.context) { kt async throws in
+            #expect(throws: KeepTalkingTransportError.unavailable) {
+                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+            }
         }
     }
 
@@ -101,8 +105,10 @@ struct ClientLifecycleSignalTests {
         #expect(fixture.phases == [.idle, .connecting, .connected, .disconnecting, .idle])
         #expect(fixture.causes.suffix(2) == [.disconnectRequested, .tornDown])
         #expect(fixture.lifecycle.snapshot.last?.transport == .offline)
-        #expect(throws: KeepTalkingTransportError.notAttached) {
-            try fixture.client.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))
+        try await withKeepTalkingClient(fixture.client.context) { kt async throws in
+            #expect(throws: KeepTalkingTransportError.notAttached) {
+                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+            }
         }
     }
 
@@ -163,8 +169,10 @@ struct ClientLifecycleSignalTests {
         // detached, and nothing stays attached.
         let attachment = try #require(multiplexer.current)
         #expect(attachment.detachCount == 1)
-        #expect(throws: KeepTalkingTransportError.notAttached) {
-            try fixture.client.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))
+        try await withKeepTalkingClient(fixture.client.context) { kt async throws in
+            #expect(throws: KeepTalkingTransportError.notAttached) {
+                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+            }
         }
     }
 
@@ -176,15 +184,17 @@ struct ClientLifecycleSignalTests {
         let first = try #require(fixture.attachment)
 
         let secret = Data(repeating: 7, count: 32)
-        try await fixture.client.setGroupChatSecret(secret, for: fixture.contextID)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingNodesActuator.setGroupChatSecret(secret, for: fixture.contextID)(kt)
 
-        await fixture.lifecycle.waitForCount(5)
-        await fixture.lifecycle.settle()
-        #expect(fixture.phases == [.idle, .connecting, .connected, .connecting, .connected])
-        #expect(first.detachCount == 1)
-        #expect(fixture.multiplexer.attachCount == 2)
-        #expect(fixture.attachment?.room.secret == secret)
-        fixture.client.disconnect()
+            await fixture.lifecycle.waitForCount(5)
+            await fixture.lifecycle.settle()
+            #expect(fixture.phases == [.idle, .connecting, .connected, .connecting, .connected])
+            #expect(first.detachCount == 1)
+            #expect(fixture.multiplexer.attachCount == 2)
+            #expect(fixture.attachment?.room.secret == secret)
+            fixture.client.disconnect()
+        }
     }
 
     @Test("status reports move the lifecycle while connected, and are ignored after")
@@ -342,14 +352,16 @@ struct ClientLifecycleSignalTests {
         await fixture.lifecycle.waitForCount(3)
         let baseline = stats.snapshot.count
 
-        try fixture.client.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))
-        await stats.waitForCount(baseline + 1)
-        #expect(stats.snapshot.last?.envelopesSent == fixture.attachment?.envelopes.count)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+            await stats.waitForCount(baseline + 1)
+            #expect(stats.snapshot.last?.envelopesSent == fixture.attachment?.envelopes.count)
 
-        let settled = stats.snapshot.count
-        try await Task.sleep(for: .seconds(1.5))
-        #expect(stats.snapshot.count == settled)
-        fixture.client.disconnect()
+            let settled = stats.snapshot.count
+            try await Task.sleep(for: .seconds(1.5))
+            #expect(stats.snapshot.count == settled)
+            fixture.client.disconnect()
+        }
     }
 
     @Test("a lifecycle values stream ends when the client is released")
@@ -369,5 +381,33 @@ struct ClientLifecycleSignalTests {
         client = nil
 
         #expect(await withTimeout { await consumer.value } == 1)
+    }
+
+    @Test("KeepTalkingClient releases cleanly on deinit and bounds orphanAttachments on disconnect")
+    func clientDeinitAndBoundedOrphans() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        weak var weakClient: KeepTalkingClient?
+
+        do {
+            let client = KeepTalkingClient(
+                config: KeepTalkingConfig(contextID: UUID(), node: UUID()),
+                localStore: store
+            )
+            weakClient = client
+            await client.awaitStartupWork()
+
+            client.orphanAttachments.withLockedValue { map in
+                for _ in 0..<300 {
+                    map.set([], forKey: UUID())
+                }
+            }
+            #expect(client.orphanAttachments.withLockedValue { $0.count } == 256)
+
+            client.disconnect()
+            #expect(client.orphanAttachments.withLockedValue { $0.isEmpty })
+        }
+
+        #expect(weakClient == nil)
+        await store.shutdown()
     }
 }

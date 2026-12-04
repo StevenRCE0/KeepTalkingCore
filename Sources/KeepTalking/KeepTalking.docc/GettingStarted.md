@@ -54,7 +54,7 @@ Two local stores ship with the SDK. ``KeepTalkingModelStore`` is the SQLite-back
 
 Construction and migration are deliberately separate. Both initializers are synchronous and do no database I/O — they register the database, middleware, and migration list, and nothing more. Applying the migrations is ``KeepTalkingLocalStore/migrate()``, which is async, and a store **must** be migrated before it is queried. The split exists because a construction that also migrated forced callers who could not `await` to bridge with a semaphore, and that bridge deadlocks: under parallel tests it fills the cooperative pool with waiters, and in an app the bridged work can hop to a main actor that is already blocked on it.
 
-From an async context, prefer the one-step factories — ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:gate:logger:)`` and ``KeepTalkingInMemoryStore/make(gate:)`` — which construct and migrate together. ``KeepTalkingClient/makeDefaultLocalStore()`` is the async convenience that tries the SQLite store and falls back to the in-memory one when it cannot be opened.
+From an async context, prefer the one-step factories — ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)`` and ``KeepTalkingInMemoryStore/make()`` — which construct and migrate together. ``KeepTalkingClient/makeDefaultLocalStore()`` is the async convenience that tries the SQLite store and falls back to the in-memory one when it cannot be opened.
 
 The client does not build a store for you. `localStore` is a required initializer parameter, precisely because constructing a store is async and a Swift default argument cannot `await`. Build the store first, then inject it.
 
@@ -84,7 +84,7 @@ There are no AI parameters: a client carries no connector and no model. Each AI 
 
 ### Connecting
 
-``KeepTalkingClient/connect()`` requires the configured context row (create it once with ``KeepTalkingClient/createContext(named:)`` or the static ``KeepTalkingClient/createContext(contextID:named:on:)``; without it `connect()` throws `missingContext`), makes sure its group secret exists, opens the context-sync request registries, attaches the context's room on the transport — starting the host if this is its first room — and persists this node. Only once all of that has succeeded does it commit the connection and start the maintenance heartbeat, the 13-second presence heartbeat, and the once-a-second statistics sampler. It throws at once when the client's transport is `.unavailable`.
+``KeepTalkingClient/connect()`` requires the configured context row (create it once with `KeepTalkingContextActuator.createContext(contextID:named:)`; without it `connect()` throws `missingContext`), makes sure its group secret exists, opens the context-sync request registries, attaches the context's room on the transport — starting the host if this is its first room — and persists this node. Only once all of that has succeeded does it commit the connection and start the maintenance heartbeat, the 13-second presence heartbeat, and the once-a-second statistics sampler. It throws at once when the client's transport is `.unavailable`.
 
 Attaching does not wait for peers. `connect()` returns as soon as the room exists on the transport; whether anyone is reachable yet is the room's status, read with ``KeepTalkingClient/transportStatus()`` or from the `lifecycle` signal (see <doc:Events>). A message sent before any route exists stays on the outbox and goes out when the room reports it can take sends.
 
@@ -92,13 +92,13 @@ Two pieces of work deliberately run *after* `connect()` returns, on a post-conne
 
 `connect()` is guarded against overlap. A second call while one is already in flight, or while the client is connected, throws `KeepTalkingClientError.alreadyConnected` rather than racing.
 
-Registering local action executors is deliberately *not* part of connecting: a failing executor — an HTTP MCP server that needs re-authorization, say — must never block bringing the transport up or trigger an auth prompt as a side effect. Hosts that want executors live call ``KeepTalkingClient/registerLocalActionsInExecutors()`` explicitly, off the connection path.
+Registering local action executors is deliberately *not* part of connecting: a failing executor — an HTTP MCP server that needs re-authorization, say — must never block bringing the transport up or trigger an auth prompt as a side effect. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly, off the connection path.
 
 ### Creating or joining a context
 
-``KeepTalkingClient/createContext(named:)`` creates the context identified by the client's own `config.contextID`, optionally gives it an alias, and generates the context's group chat secret. Use it when this node originates the conversation; a context that already exists throws `contextAlreadyExists`.
+`KeepTalkingContextActuator.createContext(contextID:named:)` inserts the context row and optionally gives it an alias; it runs on the store's database, so it needs no client. Use it when this node originates the conversation, then mint the group chat secret with `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` (``KeepTalkingClient/connect()`` also does this for the client's own context). A context that already exists throws `contextAlreadyExists`.
 
-Joining an existing context is the mirror image: you already know the context UUID and you need its secret, which travels out of band or through the trust-invitation handshake. Build a configuration for that context, construct a client, install the shared secret with ``KeepTalkingClient/setGroupChatSecret(_:for:)``, and connect. ``KeepTalkingClient/ensureGroupChatSecret(for:)`` returns the stored secret or mints one when none exists, so it is the safe read path once a context is established. Both calls also persist the context row, so a freshly joined context is immediately usable. The secret also addresses the context's room on the transport, so installing a different secret on a client that is already connected moves it: the client detaches and attaches again under the new secret, keeping its identity, so nothing that holds the client has to rebuild it.
+Joining an existing context is the mirror image: you already know the context UUID and you need its secret, which travels out of band or through the trust-invitation handshake. Build a configuration for that context, construct a client, install the shared secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect. `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` returns the stored secret or mints one when none exists, so it is the safe read path once a context is established. Both calls require the context row and throw `missingContext` without it, so register it with `createContext(contextID:named:)` first. The secret also addresses the context's room on the transport, so installing a different secret on a client that is already connected moves it: the client detaches and attaches again under the new secret, keeping its identity, so nothing that holds the client has to rebuild it.
 
 ### Sending a message
 
@@ -149,14 +149,17 @@ let client = KeepTalkingClient(
 )
 client.log.observe { line in print(line) }
 
-// 5. Create the context. This also mints its group chat secret.
-let context = try await client.createContext(named: "First context")
+// 5. Create the context and mint its group chat secret.
+let context = try await KeepTalkingContextActuator.createContext(
+    contextID: config.contextID, named: "First context"
+)(store.database)
+try await KeepTalkingNodesActuator.ensureGroupChatSecret(for: config.contextID)(client.context)
 
 // 6. Attach the context's room to the transport.
 try await client.connect()
 
 // 7. Send a message.
-try await client.send("Hello from my first node.", in: context)
+try await KeepTalkingMessagingActuator.send("Hello from my first node.", in: context)(client.context)
 
 // 8. Shut down: detach, stop the transport, then drain the store.
 client.disconnect()
@@ -167,9 +170,9 @@ await store.shutdown()
 To join a context this node did not create, replace steps 5 to 7 with the shared secret you received out of band. Install it before connecting, so the client attaches to the context's room the first time:
 
 ```swift
-try await client.setGroupChatSecret(sharedSecret, for: config.contextID)
+try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: config.contextID)(client.context)
 try await client.connect()
-try await client.send("Joining in.", in: config.contextID)
+try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)(client.context)
 ```
 
 ## Where to go next
@@ -196,9 +199,9 @@ Once messaging works, the natural next steps are enabling AI by supplying a conn
 - ``KeepTalkingLocalStore/migrate()``
 - ``KeepTalkingLocalStore/shutdown()``
 - ``KeepTalkingModelStore``
-- ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:gate:logger:)``
+- ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)``
 - ``KeepTalkingInMemoryStore``
-- ``KeepTalkingInMemoryStore/make(gate:)``
+- ``KeepTalkingInMemoryStore/make()``
 - ``KeepTalkingKeychainStore``
 - ``KeepTalkingInMemoryKeychainStore``
 - ``KeepTalkingKeychainKey``
@@ -208,7 +211,7 @@ Once messaging works, the natural next steps are enabling AI by supplying a conn
 - ``KeepTalkingClient``
 - ``KeepTalkingClient/makeDefaultLocalStore()``
 - ``KeepTalkingClient/connect()``
-- ``KeepTalkingClient/registerLocalActionsInExecutors()``
+- ``KeepTalkingOrchestrationActuator``
 - ``KeepTalkingClient/disconnect()``
 
 ### Contexts and messages
@@ -216,9 +219,8 @@ Once messaging works, the natural next steps are enabling AI by supplying a conn
 - ``KeepTalkingContext``
 - ``KeepTalkingContextMessage``
 - ``KeepTalkingMessageLimits``
-- ``KeepTalkingClient/createContext(named:)``
-- ``KeepTalkingClient/ensureGroupChatSecret(for:)``
-- ``KeepTalkingClient/setGroupChatSecret(_:for:)``
+- ``KeepTalkingContextActuator``
+- ``KeepTalkingNodesActuator``
 
 ### Transport status and local reset
 

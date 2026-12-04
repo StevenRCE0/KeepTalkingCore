@@ -32,25 +32,22 @@ struct SemanticMemoryScopeTests {
         )
         try await unresolvedThread.save(on: store.database)
 
-        try await KeepTalkingClient.addTag(
+        try await KeepTalkingNodesActuator.addTag(
             "Project Aurora",
             namespace: "project",
-            to: .context(contextAID),
-            on: store.database
-        )
+            to: .context(contextAID)
+        )(store.database)
         for thread in [directThread, taggedThread, unresolvedThread] {
-            try await KeepTalkingClient.addTag(
+            try await KeepTalkingNodesActuator.addTag(
                 "project aurora",
                 namespace: "project",
-                to: .thread(try #require(thread.id)),
-                on: store.database
-            )
+                to: .thread(try #require(thread.id))
+            )(store.database)
         }
 
-        let scopes = try await KeepTalkingClient.retrievableSemanticMemoryScopes(
-            for: contextAID,
-            on: store.database
-        )
+        let scopes = try await KeepTalkingOrchestrationActuator.retrievableSemanticMemoryScopes(
+            for: contextAID
+        )(store.database)
 
         let directID = try #require(directThread.id)
         let taggedID = try #require(taggedThread.id)
@@ -107,18 +104,16 @@ struct SemanticMemoryScopeTests {
             ("Backend", "topic", .context(sharedContextID)),
             ("Elsewhere", "project", .context(unrelatedContextID)),
         ] {
-            try await KeepTalkingClient.addTag(
+            try await KeepTalkingNodesActuator.addTag(
                 value,
                 namespace: namespace,
-                to: target,
-                on: store.database
-            )
+                to: target
+            )(store.database)
         }
 
-        let scopes = try await KeepTalkingClient.retrievableSemanticMemoryScopes(
-            for: contextID,
-            on: store.database
-        )
+        let scopes = try await KeepTalkingOrchestrationActuator.retrievableSemanticMemoryScopes(
+            for: contextID
+        )(store.database)
 
         let sharedScope = try #require(
             scopes.first { $0.target == .context(sharedContextID) }
@@ -176,7 +171,7 @@ struct SemanticMemoryScopeTests {
             ),
         ])
 
-        let enhancedResults = try await KeepTalkingClient.retrieveSemanticMemory(
+        let enhancedResults = try await KeepTalkingOrchestrationActuator.retrieveSemanticMemory(
             query: "orchard",
             topK: 10,
             scopes: [scope],
@@ -186,16 +181,14 @@ struct SemanticMemoryScopeTests {
                     topK: topK,
                     threshold: nil
                 )
-            },
-            on: store.database
-        )
-        let lexicalResults = try await KeepTalkingClient.retrieveSemanticMemory(
+            }
+        )(store.database)
+        let lexicalResults = try await KeepTalkingOrchestrationActuator.retrieveSemanticMemory(
             query: "orchard",
             topK: 10,
             scopes: [scope],
-            semanticSearch: nil,
-            on: store.database
-        )
+            semanticSearch: nil
+        )(store.database)
 
         #expect(enhancedResults.first?.threadID == enhancedID)
         #expect(Set(lexicalResults.map(\.threadID)) == Set(scope.threadIDs))

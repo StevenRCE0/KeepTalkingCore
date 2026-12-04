@@ -499,3 +499,29 @@ struct IrohPeerStreamTests {
         #expect(Set(priorities).count == ranked.count)
     }
 }
+
+#if canImport(IrohLib)
+@Suite(.serialized)
+struct IrohUtilityTests {
+    @Test("bytes(fromHex:) handles UTF-8 safely without trapping")
+    func bytesFromHexUTF8Safety() {
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "") == Data())
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "deadBEEF") == Data([0xDE, 0xAD, 0xBE, 0xEF]))
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "abc") == nil)
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "é") == nil)
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "🚀") == nil)
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "aa\r\n") == nil)
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: "+1") == nil)
+        #expect(KeepTalkingIrohTransportHost.bytes(fromHex: " 1") == nil)
+    }
+
+    @Test("KeepTalkingIrohLog formats timestamps safely")
+    func irohLogTimestampFormatting() {
+        KeepTalkingIrohLog.shared.clear()
+        KeepTalkingIrohLog.shared.line(line: "log-probe")
+        let recent = KeepTalkingIrohLog.shared.recent(1)
+        #expect(recent.count == 1)
+        #expect(recent[0].hasSuffix(" log-probe"))
+    }
+}
+#endif

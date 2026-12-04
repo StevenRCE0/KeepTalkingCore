@@ -12,9 +12,6 @@ import NIOConcurrencyHelpers
 @_spi(TransportLab)
 public final class KeepTalkingIrohLog: LogSink, Sendable {
     public static let shared = KeepTalkingIrohLog()
-    /// Bluetooth transport and its BLE backend at debug, everything else at
-    /// warn. blew's Apple central stays at info: its debug level logs every
-    /// advert it hears.
     public static let bluetoothDirectives =
         "iroh_ble_transport=debug,blew=debug,blew::platform::apple::central=info,warn"
 
@@ -52,7 +49,6 @@ public final class KeepTalkingIrohLog: LogSink, Sendable {
 
     public var isInstalled: Bool { buffer.withLockedValue { $0.installed } }
 
-    /// Lines received since install, including any dropped from the buffer.
     public var totalLines: Int { buffer.withLockedValue { $0.total } }
 
     /// Installs the Rust subscriber with `directives` (`EnvFilter` syntax),

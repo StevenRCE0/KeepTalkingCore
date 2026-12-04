@@ -19,24 +19,33 @@ struct MappingTests {
         )
         let target = KeepTalkingMappingTarget.node(try #require(node.id))
 
-        try await client.setAlias("  Home Node  ", for: target)
-        #expect(try await client.alias(for: target) == "Home Node")
+        try await KeepTalkingNodesActuator.setAlias(
+            "  Home Node  ",
+            for: target
+        )(client.localStore.database)
+        #expect(
+            try await KeepTalkingNodesActuator.alias(for: target)(client.localStore.database)
+                == "Home Node"
+        )
 
-        try await client.setAlias("Alpha", for: target)
-        #expect(try await client.alias(for: target) == "Alpha")
+        try await KeepTalkingNodesActuator.setAlias("Alpha", for: target)(client.localStore.database)
+        #expect(
+            try await KeepTalkingNodesActuator.alias(for: target)(client.localStore.database)
+                == "Alpha"
+        )
 
-        let allMappings = try await client.mappings(
+        let allMappings = try await KeepTalkingNodesActuator.mappings(
             for: target,
             includeDeleted: true
-        )
+        )(client.localStore.database)
         #expect(
             allMappings.filter {
                 $0.kind == .alias && $0.deletedAt == nil
             }.count == 1
         )
 
-        try await client.setAlias(nil, for: target)
-        #expect(try await client.alias(for: target) == nil)
+        try await KeepTalkingNodesActuator.setAlias(nil, for: target)(client.localStore.database)
+        #expect(try await KeepTalkingNodesActuator.alias(for: target)(client.localStore.database) == nil)
     }
 
     @Test("tag add and remove deduplicates on normalized value")
@@ -54,23 +63,34 @@ struct MappingTests {
         )
         let target = KeepTalkingMappingTarget.context(try #require(context.id))
 
-        try await client.addTag(" Tenant ", namespace: "tenant", to: target)
-        try await client.addTag("tenant", namespace: "tenant", to: target)
+        try await KeepTalkingNodesActuator.addTag(
+            " Tenant ",
+            namespace: "tenant",
+            to: target
+        )(client.localStore.database)
+        try await KeepTalkingNodesActuator.addTag(
+            "tenant",
+            namespace: "tenant",
+            to: target
+        )(client.localStore.database)
 
-        let tags = try await client.tags(for: target, namespace: "tenant")
+        let tags = try await KeepTalkingNodesActuator.tags(
+            for: target,
+            namespace: "tenant"
+        )(client.localStore.database)
         #expect(tags.count == 1)
         #expect(tags.first?.value == "Tenant")
 
-        try await client.removeTag(
+        try await KeepTalkingNodesActuator.removeTag(
             "TENANT",
             namespace: "tenant",
             from: target
-        )
+        )(client.localStore.database)
         #expect(
-            try await client.tags(
+            try await KeepTalkingNodesActuator.tags(
                 for: target,
                 namespace: "tenant"
-            ).isEmpty
+            )(client.localStore.database).isEmpty
         )
     }
 
@@ -95,14 +115,24 @@ struct MappingTests {
         )
         let nodeTarget = KeepTalkingMappingTarget.node(try #require(node.id))
 
-        try await client.addTag("shared", to: contextTarget)
-        try await client.addTag("shared", to: nodeTarget)
+        try await KeepTalkingNodesActuator.addTag(
+            "shared",
+            to: contextTarget
+        )(client.localStore.database)
+        try await KeepTalkingNodesActuator.addTag(
+            "shared",
+            to: nodeTarget
+        )(client.localStore.database)
 
         let contextAppearance = try #require(
-            try await client.tags(for: contextTarget).first?.appearance
+            try await KeepTalkingNodesActuator.tags(
+                for: contextTarget
+            )(client.localStore.database).first?.appearance
         )
         let nodeAppearance = try #require(
-            try await client.tags(for: nodeTarget).first?.appearance
+            try await KeepTalkingNodesActuator.tags(
+                for: nodeTarget
+            )(client.localStore.database).first?.appearance
         )
 
         #expect(contextAppearance == nodeAppearance)
@@ -129,16 +159,46 @@ struct MappingTests {
             icon: [.init(.emoji(value: "🏷️"))]
         )
 
-        try await client.addTag("shared", to: contextTarget)
-        try await client.addTag("shared", to: nodeTarget)
-        try await client.setTagAppearance(appearance, forTag: "SHARED")
-        #expect(try await client.tags(for: contextTarget).first?.appearance == appearance)
-        #expect(try await client.tags(for: nodeTarget).first?.appearance == appearance)
+        try await KeepTalkingNodesActuator.addTag(
+            "shared",
+            to: contextTarget
+        )(client.localStore.database)
+        try await KeepTalkingNodesActuator.addTag(
+            "shared",
+            to: nodeTarget
+        )(client.localStore.database)
+        try await KeepTalkingNodesActuator.setTagAppearance(
+            appearance,
+            forTag: "SHARED"
+        )(client.localStore.database)
+        #expect(
+            try await KeepTalkingNodesActuator.tags(
+                for: contextTarget
+            )(client.localStore.database).first?.appearance == appearance
+        )
+        #expect(
+            try await KeepTalkingNodesActuator.tags(
+                for: nodeTarget
+            )(client.localStore.database).first?.appearance == appearance
+        )
 
-        try await client.removeTag("shared", from: contextTarget)
-        try await client.removeTag("shared", from: nodeTarget)
-        try await client.addTag("shared", to: contextTarget)
-        #expect(try await client.tags(for: contextTarget).first?.appearance == appearance)
+        try await KeepTalkingNodesActuator.removeTag(
+            "shared",
+            from: contextTarget
+        )(client.localStore.database)
+        try await KeepTalkingNodesActuator.removeTag(
+            "shared",
+            from: nodeTarget
+        )(client.localStore.database)
+        try await KeepTalkingNodesActuator.addTag(
+            "shared",
+            to: contextTarget
+        )(client.localStore.database)
+        #expect(
+            try await KeepTalkingNodesActuator.tags(
+                for: contextTarget
+            )(client.localStore.database).first?.appearance == appearance
+        )
 
         await localStore.shutdown()
     }
@@ -148,7 +208,7 @@ struct MappingTests {
         let localStore = try await KeepTalkingInMemoryStore.make()
         let owner = KeepTalkingNode(id: UUID())
         try await owner.save(on: localStore.database)
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "test",
@@ -156,22 +216,19 @@ struct MappingTests {
                     action: .accessCalendar
                 )
             ),
-            node: owner,
-            on: localStore.database
-        )
+            node: owner
+        )(localStore.database)
 
         let target = KeepTalkingMappingTarget.action(try action.requireID())
-        try await KeepTalkingClient.addTag(
+        try await KeepTalkingNodesActuator.addTag(
             "Utilities",
-            to: target,
-            on: localStore.database
-        )
+            to: target
+        )(localStore.database)
 
         let tag = try #require(
-            try await KeepTalkingClient.tags(
-                for: target,
-                on: localStore.database
-            ).first
+            try await KeepTalkingNodesActuator.tags(
+                for: target
+            )(localStore.database).first
         )
         #expect(tag.target == target)
     }
@@ -197,39 +254,81 @@ struct MappingTests {
         let scopeID = try #require(context.id)
         let otherScopeID = try #require(otherContext.id)
 
-        try await client.setAlias("Global", for: target)
-        try await client.setAlias(" Reviewer ", for: target, scopeContextID: scopeID)
+        try await KeepTalkingNodesActuator.setAlias("Global", for: target)(client.localStore.database)
+        try await KeepTalkingNodesActuator.setAlias(
+            " Reviewer ",
+            for: target,
+            scopeContextID: scopeID
+        )(client.localStore.database)
 
         // Scoped write leaves the global alias untouched, and reads are
         // exact-scope at the controller level (fallback lives in the lookup).
-        #expect(try await client.alias(for: target) == "Global")
-        #expect(try await client.alias(for: target, scopeContextID: scopeID) == "Reviewer")
-        #expect(try await client.alias(for: target, scopeContextID: otherScopeID) == nil)
+        #expect(
+            try await KeepTalkingNodesActuator.alias(for: target)(client.localStore.database)
+                == "Global"
+        )
+        #expect(
+            try await KeepTalkingNodesActuator.alias(
+                for: target,
+                scopeContextID: scopeID
+            )(client.localStore.database) == "Reviewer"
+        )
+        #expect(
+            try await KeepTalkingNodesActuator.alias(
+                for: target,
+                scopeContextID: otherScopeID
+            )(client.localStore.database) == nil
+        )
 
         // Upsert stays within its scope: one live row per (target, scope).
-        try await client.setAlias("Editor", for: target, scopeContextID: scopeID)
-        #expect(try await client.alias(for: target, scopeContextID: scopeID) == "Editor")
-        let scopedRows = try await client.mappings(
+        try await KeepTalkingNodesActuator.setAlias(
+            "Editor",
+            for: target,
+            scopeContextID: scopeID
+        )(client.localStore.database)
+        #expect(
+            try await KeepTalkingNodesActuator.alias(
+                for: target,
+                scopeContextID: scopeID
+            )(client.localStore.database) == "Editor"
+        )
+        let scopedRows = try await KeepTalkingNodesActuator.mappings(
             for: target,
             scopeContextID: scopeID,
             includeDeleted: true
-        )
+        )(client.localStore.database)
         #expect(
             scopedRows.filter { $0.kind == .alias && $0.deletedAt == nil }.count == 1
         )
 
         // Clearing the scoped alias soft-deletes only that scope's row.
-        try await client.setAlias(nil, for: target, scopeContextID: scopeID)
-        #expect(try await client.alias(for: target, scopeContextID: scopeID) == nil)
-        #expect(try await client.alias(for: target) == "Global")
+        try await KeepTalkingNodesActuator.setAlias(
+            nil,
+            for: target,
+            scopeContextID: scopeID
+        )(client.localStore.database)
+        #expect(
+            try await KeepTalkingNodesActuator.alias(
+                for: target,
+                scopeContextID: scopeID
+            )(client.localStore.database) == nil
+        )
+        #expect(
+            try await KeepTalkingNodesActuator.alias(for: target)(client.localStore.database)
+                == "Global"
+        )
 
         // Re-set revives the soft-deleted scoped row instead of adding a second.
-        try await client.setAlias("Reviewer", for: target, scopeContextID: scopeID)
-        let revived = try await client.mappings(
+        try await KeepTalkingNodesActuator.setAlias(
+            "Reviewer",
+            for: target,
+            scopeContextID: scopeID
+        )(client.localStore.database)
+        let revived = try await KeepTalkingNodesActuator.mappings(
             for: target,
             scopeContextID: scopeID,
             includeDeleted: true
-        )
+        )(client.localStore.database)
         #expect(revived.filter { $0.kind == .alias }.count == 1)
     }
 
@@ -244,17 +343,15 @@ struct MappingTests {
         let target = KeepTalkingMappingTarget.node(try #require(node.id))
         let scopeID = try #require(context.id)
 
-        try await KeepTalkingClient.setAlias(
+        try await KeepTalkingNodesActuator.setAlias(
             "Global",
-            for: target,
-            on: localStore.database
-        )
-        try await KeepTalkingClient.setAlias(
+            for: target
+        )(localStore.database)
+        try await KeepTalkingNodesActuator.setAlias(
             "Reviewer",
             for: target,
-            scopeContextID: scopeID,
-            on: localStore.database
-        )
+            scopeContextID: scopeID
+        )(localStore.database)
 
         try await context.delete(on: localStore.database)
 
@@ -262,11 +359,10 @@ struct MappingTests {
         #expect(survivors.count == 1)
         #expect(survivors.first?.value == "Global")
         #expect(
-            try await KeepTalkingClient.alias(
+            try await KeepTalkingNodesActuator.alias(
                 for: target,
-                scopeContextID: scopeID,
-                on: localStore.database
-            ) == nil
+                scopeContextID: scopeID
+            )(localStore.database) == nil
         )
     }
 }
@@ -279,31 +375,27 @@ func staticMappingHelpersWork() async throws {
 
     let target = KeepTalkingMappingTarget.node(try #require(node.id))
 
-    try await KeepTalkingClient.setAlias(
+    try await KeepTalkingNodesActuator.setAlias(
         "  Home Node  ",
-        for: target,
-        on: localStore.database
-    )
+        for: target
+    )(localStore.database)
 
     #expect(
-        try await KeepTalkingClient.alias(
-            for: target,
-            on: localStore.database
-        ) == "Home Node"
+        try await KeepTalkingNodesActuator.alias(
+            for: target
+        )(localStore.database) == "Home Node"
     )
 
-    try await KeepTalkingClient.addTag(
+    try await KeepTalkingNodesActuator.addTag(
         " Tenant ",
         namespace: "tenant",
-        to: target,
-        on: localStore.database
-    )
+        to: target
+    )(localStore.database)
 
-    let tags = try await KeepTalkingClient.tags(
+    let tags = try await KeepTalkingNodesActuator.tags(
         for: target,
-        namespace: "tenant",
-        on: localStore.database
-    )
+        namespace: "tenant"
+    )(localStore.database)
     #expect(tags.count == 1)
     #expect(tags.first?.value == "Tenant")
 }

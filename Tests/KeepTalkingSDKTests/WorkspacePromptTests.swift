@@ -99,7 +99,7 @@ struct WorkspacePromptTests {
     @Test("the legacy group chat puts workspaces after side notes, before the conversation context")
     func legacyPlacement() {
         let factors = OrchestrationPromptFactor.groupChat(
-            tools: KeepTalkingClient.promptToolNames,
+            tools: KeepTalkingOrchestrationActuator.promptToolNames,
             workspaces: [Self.section],
             contextTranscript: "Available actions:\n- action: X",
             currentDate: "2026-11-03 10:00",
@@ -118,7 +118,7 @@ struct WorkspacePromptTests {
     @Test("the orchestrated group chat keeps workspaces out of the stable prompt")
     func orchestratedPlacement() {
         let factors = OrchestrationPromptFactor.groupChat(
-            tools: KeepTalkingClient.promptToolNames,
+            tools: KeepTalkingOrchestrationActuator.promptToolNames,
             workspaces: [Self.section],
             contextTranscript: "",
             currentDate: "2026-11-03 10:00",
@@ -136,18 +136,23 @@ struct WorkspacePromptTests {
             let client = surface.client
             client.setWorkspaceProviders([FakeWorkspace()])
 
-            let roomy = await client.workspaceSections(policy: .init(totalTokenBudget: 4000))
-            #expect(roomy.map(\.snapshot.granularity) == [.full])
+            await withKeepTalkingClient(client.context) { kt in
+                let roomy = await KeepTalkingWorkspaceActuator.workspaceSections(
+                    policy: .init(totalTokenBudget: 4000))(kt)
+                #expect(roomy.map(\.snapshot.granularity) == [.full])
 
-            let tight = await client.workspaceSections(policy: .init(totalTokenBudget: 200))
-            #expect(tight.map(\.snapshot.granularity) == [.viewport])
+                let tight = await KeepTalkingWorkspaceActuator.workspaceSections(
+                    policy: .init(totalTokenBudget: 200))(kt)
+                #expect(tight.map(\.snapshot.granularity) == [.viewport])
 
-            client.setWorkspaceProviders([FakeWorkspace(fullFails: true)])
-            let fallback = await client.workspaceSections(policy: .init(totalTokenBudget: 4000))
-            #expect(fallback.map(\.snapshot.granularity) == [.viewport])
+                client.setWorkspaceProviders([FakeWorkspace(fullFails: true)])
+                let fallback = await KeepTalkingWorkspaceActuator.workspaceSections(
+                    policy: .init(totalTokenBudget: 4000))(kt)
+                #expect(fallback.map(\.snapshot.granularity) == [.viewport])
 
-            client.setWorkspaceProviders([])
-            #expect(await client.workspaceSections().isEmpty)
+                client.setWorkspaceProviders([])
+                #expect(await KeepTalkingWorkspaceActuator.workspaceSections()(kt).isEmpty)
+            }
         }
     }
 
@@ -155,49 +160,57 @@ struct WorkspacePromptTests {
     func toolsFollowTheWorkspaces() async throws {
         try await AgentSurface.with { surface in
             let client = surface.client
-            #expect(client.workspaceTools().isEmpty)
+            await withKeepTalkingClient(client.context) { kt in
+                #expect(KeepTalkingWorkspaceActuator.workspaceTools()(kt).isEmpty)
 
-            client.setWorkspaceProviders([FakeWorkspace()])
-            #expect(
-                client.workspaceTools().map(\.functionName) == [KeepTalkingClient.workspaceSnapshotToolFunctionName])
+                client.setWorkspaceProviders([FakeWorkspace()])
+                #expect(
+                    KeepTalkingWorkspaceActuator.workspaceTools()(kt).map(\.functionName) == [
+                        KeepTalkingOrchestrationActuator.workspaceSnapshotToolFunctionName
+                    ])
 
-            let writable = WritableWorkspace()
-            client.setWorkspaceProviders([writable])
-            let tools = client.workspaceTools()
-            #expect(
-                tools.map(\.functionName) == [
-                    KeepTalkingClient.workspaceSnapshotToolFunctionName,
-                    KeepTalkingClient.workspaceMutateToolFunctionName,
-                ])
-            #expect(tools[1].description.contains("payload is a skeleton {type, x, y}"))
+                let writable = WritableWorkspace()
+                client.setWorkspaceProviders([writable])
+                let tools = KeepTalkingWorkspaceActuator.workspaceTools()(kt)
+                #expect(
+                    tools.map(\.functionName) == [
+                        KeepTalkingOrchestrationActuator.workspaceSnapshotToolFunctionName,
+                        KeepTalkingOrchestrationActuator.workspaceMutateToolFunctionName,
+                    ])
+                #expect(tools[1].description.contains("payload is a skeleton {type, x, y}"))
 
-            let read = await client.executeWorkspaceSnapshotToolCall(
-                rawArguments: "{\"schema\":\"excalidraw-scene\",\"granularity\":\"full\"}")
-            #expect(read.contains("\"text\":\"[A]\""))
+                let read = await KeepTalkingWorkspaceActuator.executeWorkspaceSnapshotToolCall(
+                    rawArguments: "{\"schema\":\"excalidraw-scene\",\"granularity\":\"full\"}")(kt)
+                #expect(read.contains("\"text\":\"[A]\""))
 
-            let written = await client.executeWorkspaceMutateToolCall(
-                rawArguments:
-                    "{\"schema\":\"excalidraw-scene\",\"mutations\":[{\"operation\":\"addElement\",\"payload\":{\"type\":\"rectangle\",\"x\":1}}]}"
-            )
-            #expect(written.contains("\"applied\":1"))
-            #expect(written.contains("new-1"))
-            let received = writable.received.withLockedValue { $0 }
-            #expect(received.first?.operation == "addElement")
-            #expect(received.first?.payloadJSON.contains("\"type\":\"rectangle\"") == true)
+                let written = await KeepTalkingWorkspaceActuator.executeWorkspaceMutateToolCall(
+                    rawArguments:
+                        "{\"schema\":\"excalidraw-scene\",\"mutations\":[{\"operation\":\"addElement\",\"payload\":{\"type\":\"rectangle\",\"x\":1}}]}"
+                )(kt)
+                #expect(written.contains("\"applied\":1"))
+                #expect(written.contains("new-1"))
+                let received = writable.received.withLockedValue { $0 }
+                #expect(received.first?.operation == "addElement")
+                #expect(received.first?.payloadJSON.contains("\"type\":\"rectangle\"") == true)
 
-            client.setWorkspaceProviders([])
-            client.recordWorkspaceLift(
-                manifest: writable.manifest, snapshot: .init(granularity: .full, stats: .init(), liftedText: "[cached]")
-            )
-            #expect(
-                client.workspaceTools().map(\.functionName) == [KeepTalkingClient.workspaceSnapshotToolFunctionName])
-            let cached = await client.executeWorkspaceSnapshotToolCall(
-                rawArguments: "{\"schema\":\"excalidraw-scene\"}")
-            #expect(cached.contains("[cached]") && cached.contains("no page is open"))
-            let refused = await client.executeWorkspaceMutateToolCall(
-                rawArguments:
-                    "{\"schema\":\"excalidraw-scene\",\"mutations\":[{\"operation\":\"addElement\",\"payload\":{}}]}")
-            #expect(refused.contains("\"ok\":false"))
+                client.setWorkspaceProviders([])
+                KeepTalkingWorkspaceActuator.recordWorkspaceLift(
+                    manifest: writable.manifest,
+                    snapshot: .init(granularity: .full, stats: .init(), liftedText: "[cached]")
+                )(kt)
+                #expect(
+                    KeepTalkingWorkspaceActuator.workspaceTools()(kt).map(\.functionName) == [
+                        KeepTalkingOrchestrationActuator.workspaceSnapshotToolFunctionName
+                    ])
+                let cached = await KeepTalkingWorkspaceActuator.executeWorkspaceSnapshotToolCall(
+                    rawArguments: "{\"schema\":\"excalidraw-scene\"}")(kt)
+                #expect(cached.contains("[cached]") && cached.contains("no page is open"))
+                let refused = await KeepTalkingWorkspaceActuator.executeWorkspaceMutateToolCall(
+                    rawArguments:
+                        "{\"schema\":\"excalidraw-scene\",\"mutations\":[{\"operation\":\"addElement\",\"payload\":{}}]}"
+                )(kt)
+                #expect(refused.contains("\"ok\":false"))
+            }
         }
     }
 
@@ -217,31 +230,35 @@ struct WorkspacePromptTests {
             await model.setConsultReply(
                 #"{"relevant": true, "facts": ["[Auth Service] issues tokens to [API Gateway]"], "elements": ["auth", "gateway"]}"#
             )
-            _ = try await client.runDequeuedAIPrompt("what talks to the gateway?", in: surface.contextID, agent: agent)
+            try await withKeepTalkingClient(client.context) { kt in
+                _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                    "what talks to the gateway?", in: surface.contextID, agent: agent)(kt)
 
-            let consults = await model.requests.filter { $0.configuration?.telemetry?.role == .consult }
-            #expect(consults.count == 1)
-            let prefix = consults.first?.messages.prefix(2) ?? []
-            #expect(prefix.last?.content?.text == lift)
-            #expect(prefix.last?.cacheBoundary == .durable)
-            #expect(consults.first?.tools.isEmpty == true)
-            #expect(consults.first?.messages.last?.content?.text.contains("Consultation —") == true)
+                let consults = await model.requests.filter { $0.configuration?.telemetry?.role == .consult }
+                #expect(consults.count == 1)
+                let prefix = consults.first?.messages.prefix(2) ?? []
+                #expect(prefix.last?.content?.text == lift)
+                #expect(prefix.last?.cacheBoundary == .durable)
+                #expect(consults.first?.tools.isEmpty == true)
+                #expect(consults.first?.messages.last?.content?.text.contains("Consultation —") == true)
 
-            let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
-            let trailing = collector?.messages.last?.content?.text ?? ""
-            #expect(trailing.contains("§ Workspace: Architecture board"))
-            #expect(trailing.contains("- [Auth Service] issues tokens to [API Gateway]"))
-            #expect(trailing.contains("Elements concerned: auth, gateway"))
-            #expect(!trailing.contains("POST /token"))
-            #expect(trailing.contains("kt_workspace_snapshot"))
+                let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
+                let trailing = collector?.messages.last?.content?.text ?? ""
+                #expect(trailing.contains("§ Workspace: Architecture board"))
+                #expect(trailing.contains("- [Auth Service] issues tokens to [API Gateway]"))
+                #expect(trailing.contains("Elements concerned: auth, gateway"))
+                #expect(!trailing.contains("POST /token"))
+                #expect(trailing.contains("kt_workspace_snapshot"))
 
-            client.setWorkspaceProviders([WritableWorkspace()])
-            _ = try await client.runDequeuedAIPrompt("and now?", in: surface.contextID, agent: agent)
-            #expect(await model.requests.filter { $0.configuration?.telemetry?.role == .consult }.count == 1)
-            let main = await model.requests.last
-            #expect(main?.configuration?.telemetry?.role == .main)
-            let inline = main?.messages.last?.content?.text ?? ""
-            #expect(inline.contains("§ Workspace: Canvas") && inline.hasSuffix("[A]"))
+                client.setWorkspaceProviders([WritableWorkspace()])
+                _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                    "and now?", in: surface.contextID, agent: agent)(kt)
+                #expect(await model.requests.filter { $0.configuration?.telemetry?.role == .consult }.count == 1)
+                let main = await model.requests.last
+                #expect(main?.configuration?.telemetry?.role == .main)
+                let inline = main?.messages.last?.content?.text ?? ""
+                #expect(inline.contains("§ Workspace: Canvas") && inline.hasSuffix("[A]"))
+            }
         }
     }
 
@@ -250,7 +267,8 @@ struct WorkspacePromptTests {
         try await AgentSurface.with { surface in
             let client = surface.client
             let bytes = Data("not really a png".utf8)
-            let blobID = try await client.storeBlob(bytes, mimeType: "image/png", pathExtension: "png")
+            let blobID = try await KeepTalkingTransferActuator.storeBlob(
+                bytes, mimeType: "image/png", pathExtension: "png", blobStore: client.blobStore)(surface.store.database)
             let image = KeepTalkingContextAttachment(
                 id: UUID(), context: surface.context, sender: .node(node: surface.nodeID), blobID: blobID,
                 filename: "diagram.png", mimeType: "image/png", byteCount: bytes.count, metadata: .init())
@@ -264,32 +282,34 @@ struct WorkspacePromptTests {
 
             let writable = WritableWorkspace()
             client.setWorkspaceProviders([writable])
-            let written = await client.executeWorkspaceMutateToolCall(
-                rawArguments: """
-                    {"schema":"excalidraw-scene","mutations":[
-                      {"operation":"addImage","payload":{"resourceHandle":"\(imageHandle)","x":10,"y":20}},
-                      {"operation":"addImage","payload":{"resourceHandle":"\(noteHandle)","x":0,"y":0}},
-                      {"operation":"addImage","payload":{"resourceHandle":"KT_ATTACHMENT_NOPE","x":0,"y":0}}
-                    ]}
-                    """)
-            #expect(written.contains("\"applied\":1"))
-            #expect(written.contains("\"failed\":2"))
-            #expect(written.contains("only images"))
-            #expect(written.contains("No attachment KT_ATTACHMENT_NOPE"))
+            try await withKeepTalkingClient(client.context) { kt in
+                let written = await KeepTalkingWorkspaceActuator.executeWorkspaceMutateToolCall(
+                    rawArguments: """
+                        {"schema":"excalidraw-scene","mutations":[
+                          {"operation":"addImage","payload":{"resourceHandle":"\(imageHandle)","x":10,"y":20}},
+                          {"operation":"addImage","payload":{"resourceHandle":"\(noteHandle)","x":0,"y":0}},
+                          {"operation":"addImage","payload":{"resourceHandle":"KT_ATTACHMENT_NOPE","x":0,"y":0}}
+                        ]}
+                        """)(kt)
+                #expect(written.contains("\"applied\":1"))
+                #expect(written.contains("\"failed\":2"))
+                #expect(written.contains("only images"))
+                #expect(written.contains("No attachment KT_ATTACHMENT_NOPE"))
 
-            let received = writable.received.withLockedValue { $0 }
-            #expect(received.count == 1)
-            let payload = try #require(
-                try JSONSerialization.jsonObject(with: Data(received[0].payloadJSON.utf8)) as? [String: Any])
-            #expect(payload["resourceHandle"] == nil)
-            let resource = try #require(payload["resource"] as? [String: Any])
-            #expect(resource["id"] as? String == image.id?.uuidString.lowercased())
-            #expect(resource["name"] as? String == "diagram.png")
-            #expect(resource["mimeType"] as? String == "image/png")
-            #expect(resource["dataURL"] as? String == "data:image/png;base64,\(bytes.base64EncodedString())")
-            #expect(payload["x"] as? Int == 10)
-            let held = try await client.workspaceResources(schema: "excalidraw-scene")
-            #expect(held.map(\.resourceID) == [try image.requireID()])
+                let received = writable.received.withLockedValue { $0 }
+                #expect(received.count == 1)
+                let payload = try #require(
+                    try JSONSerialization.jsonObject(with: Data(received[0].payloadJSON.utf8)) as? [String: Any])
+                #expect(payload["resourceHandle"] == nil)
+                let resource = try #require(payload["resource"] as? [String: Any])
+                #expect(resource["id"] as? String == image.id?.uuidString.lowercased())
+                #expect(resource["name"] as? String == "diagram.png")
+                #expect(resource["mimeType"] as? String == "image/png")
+                #expect(resource["dataURL"] as? String == "data:image/png;base64,\(bytes.base64EncodedString())")
+                #expect(payload["x"] as? Int == 10)
+                let held = try await KeepTalkingWorkspaceActuator.workspaceResources(schema: "excalidraw-scene")(kt)
+                #expect(held.map(\.resourceID) == [try image.requireID()])
+            }
         }
     }
 }

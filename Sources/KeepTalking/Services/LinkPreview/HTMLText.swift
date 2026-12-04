@@ -211,8 +211,6 @@ enum HTMLText {
         }
     }
 
-    /// The named references page titles and descriptions actually use. The
-    /// full HTML table has 2,231 entries; unknown names stay as written.
     private static let namedReferences: [String: String] = [
         "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}",
         "ensp": "\u{2002}", "emsp": "\u{2003}", "thinsp": "\u{2009}", "shy": "\u{00AD}",

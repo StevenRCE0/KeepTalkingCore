@@ -9,54 +9,58 @@ struct ContextAttachmentAIToolTests {
     func attachmentListingStaysInContext() async throws {
         let fixture = try await makeFixture()
 
-        let messages = try await fixture.client.executeAgentToolCalls(
-            [
-                toolCall(
-                    name: KeepTalkingClient.contextAttachmentListingToolFunctionName,
-                    arguments: "{}"
-                )
-            ],
-            runtimeCatalog: emptyRuntimeCatalog(),
-            promptMessageID: nil,
-            context: fixture.visibleContext
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let messages = try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
+                [
+                    toolCall(
+                        name: KeepTalkingOrchestrationActuator.contextAttachmentListingToolFunctionName,
+                        arguments: "{}"
+                    )
+                ],
+                runtimeCatalog: emptyRuntimeCatalog(),
+                promptMessageID: nil,
+                context: fixture.visibleContext
+            )(kt)
 
-        let payload = try toolPayload(from: messages)
-        let attachments = try #require(payload["attachments"] as? [[String: Any]])
-        let firstAttachment = try #require(attachments.first)
-        let firstAttachmentID = firstAttachment["attachment_id"] as? String
-        let firstFilename = firstAttachment["filename"] as? String
+            let payload = try toolPayload(from: messages)
+            let attachments = try #require(payload["attachments"] as? [[String: Any]])
+            let firstAttachment = try #require(attachments.first)
+            let firstAttachmentID = firstAttachment["attachment_id"] as? String
+            let firstFilename = firstAttachment["filename"] as? String
 
-        #expect(payload["count"] as? Int == 1)
-        #expect(attachments.count == 1)
-        #expect(firstAttachmentID == fixture.visibleAttachmentID.uuidString.lowercased())
-        #expect(firstFilename == "visible.txt")
+            #expect(payload["count"] as? Int == 1)
+            #expect(attachments.count == 1)
+            #expect(firstAttachmentID == fixture.visibleAttachmentID.uuidString.lowercased())
+            #expect(firstFilename == "visible.txt")
+        }
     }
 
     @Test("attachment read tool refuses attachment ids from another context")
     func attachmentReadRejectsOtherContextAttachment() async throws {
         let fixture = try await makeFixture()
 
-        let messages = try await fixture.client.executeAgentToolCalls(
-            [
-                toolCall(
-                    name: KeepTalkingClient.resourceReadToolFunctionName,
-                    arguments: """
-                        {"handle":"\(fixture.hiddenAttachmentID.uuidString.lowercased())","mode":"metadata"}
-                        """
-                )
-            ],
-            runtimeCatalog: emptyRuntimeCatalog(),
-            promptMessageID: nil,
-            context: fixture.visibleContext
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            let messages = try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
+                [
+                    toolCall(
+                        name: KeepTalkingOrchestrationActuator.resourceReadToolFunctionName,
+                        arguments: """
+                            {"handle":"\(fixture.hiddenAttachmentID.uuidString.lowercased())","mode":"metadata"}
+                            """
+                    )
+                ],
+                runtimeCatalog: emptyRuntimeCatalog(),
+                promptMessageID: nil,
+                context: fixture.visibleContext
+            )(kt)
 
-        let payload = try toolPayload(from: messages)
+            let payload = try toolPayload(from: messages)
 
-        #expect(messages.count == 1)
-        #expect(payload["ok"] as? Bool == false)
-        #expect(payload["error"] as? String == "attachment_not_found")
-        #expect(payload["handle"] as? String == fixture.hiddenAttachmentID.uuidString.lowercased())
+            #expect(messages.count == 1)
+            #expect(payload["ok"] as? Bool == false)
+            #expect(payload["error"] as? String == "attachment_not_found")
+            #expect(payload["handle"] as? String == fixture.hiddenAttachmentID.uuidString.lowercased())
+        }
     }
 
     @Test("produced otb resources are injected as native user messages")
@@ -83,7 +87,7 @@ struct ContextAttachmentAIToolTests {
             mimeType: nil,
             byteCount: staged.byteCount)
         let execution = AIOrchestrator.ToolExecution(
-            toolCall: toolCall(name: KeepTalkingClient.runActionToolFunctionName, arguments: "{}"),
+            toolCall: toolCall(name: KeepTalkingOrchestrationActuator.runActionToolFunctionName, arguments: "{}"),
             messages: [
                 .tool(
                     try jsonPayload([

@@ -17,7 +17,7 @@ struct ACTFinishTests {
 
     @Test("the finish tool requires a summary and offers the history flag")
     func finishToolSchema() {
-        let tool = KeepTalkingClient.makeFinishTool()
+        let tool = KeepTalkingOrchestrationActuator.makeFinishTool()
         #expect(tool.functionName == "kt_act_finish")
         #expect(String(describing: tool.parameters["required"]).contains("summary"))
         #expect(String(describing: tool.parameters["properties"]).contains("keep_call_history"))

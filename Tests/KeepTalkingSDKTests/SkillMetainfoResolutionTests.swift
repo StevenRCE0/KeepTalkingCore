@@ -68,7 +68,7 @@ struct SkillMetainfoResolutionTests {
         let fixture = try makeSkillFixture()
         defer { try? FileManager.default.removeItem(at: fixture) }
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .skill(
                 KeepTalkingSkillBundle(
                     name: "fixture-skill",
@@ -76,9 +76,8 @@ struct SkillMetainfoResolutionTests {
                     directory: fixture
                 )
             ),
-            node: surface.node,
-            on: surface.store.database
-        )
+            node: surface.node
+        )(surface.store.database)
         let actionID = try action.requireID()
         let catalog = makeCatalog(stubs: [
             .init(
@@ -92,18 +91,20 @@ struct SkillMetainfoResolutionTests {
             )
         ])
 
-        let reply = try await surface.client.executeKtSkillMetainfoToolCall(
-            toolCallID: "call-1",
-            rawArguments: #"{"action_id": "\#(actionID.friendlyNameToken)"}"#,
-            runtimeCatalog: catalog,
-            context: surface.context
-        )
-        let payload = try payloadObject(reply)
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            let reply = try await KeepTalkingOrchestrationActuator.executeKtSkillMetainfoToolCall(
+                toolCallID: "call-1",
+                rawArguments: #"{"action_id": "\#(actionID.friendlyNameToken)"}"#,
+                runtimeCatalog: catalog,
+                context: surface.context
+            )(kt)
+            let payload = try payloadObject(reply)
 
-        #expect(payload["ok"] as? Bool == true)
-        #expect(payload["skill_name"] as? String == "fixture-skill")
-        #expect(payload["action_id"] as? String == actionID.uuidString.lowercased())
-        await surface.shutdown()
+            #expect(payload["ok"] as? Bool == true)
+            #expect(payload["skill_name"] as? String == "fixture-skill")
+            #expect(payload["action_id"] as? String == actionID.uuidString.lowercased())
+            await surface.shutdown()
+        }
     }
 
     @Test("a resolved word-name of a non-skill action reports the kind, not a naming miss")
@@ -122,16 +123,18 @@ struct SkillMetainfoResolutionTests {
             )
         ])
 
-        let reply = try await surface.client.executeKtSkillMetainfoToolCall(
-            toolCallID: "call-2",
-            rawArguments: #"{"action_id": "\#(actionID.friendlyNameToken)"}"#,
-            runtimeCatalog: catalog,
-            context: surface.context
-        )
-        let payload = try payloadObject(reply)
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            let reply = try await KeepTalkingOrchestrationActuator.executeKtSkillMetainfoToolCall(
+                toolCallID: "call-2",
+                rawArguments: #"{"action_id": "\#(actionID.friendlyNameToken)"}"#,
+                runtimeCatalog: catalog,
+                context: surface.context
+            )(kt)
+            let payload = try payloadObject(reply)
 
-        #expect(payload["error"] as? String == "action_not_found_or_not_a_skill")
-        await surface.shutdown()
+            #expect(payload["error"] as? String == "action_not_found_or_not_a_skill")
+            await surface.shutdown()
+        }
     }
 
     @Test("an unrecognized token hands back the skill roster for self-correction")
@@ -150,21 +153,23 @@ struct SkillMetainfoResolutionTests {
             )
         ])
 
-        let reply = try await surface.client.executeKtSkillMetainfoToolCall(
-            toolCallID: "call-3",
-            rawArguments: #"{"action_id": "definitely-not-an-action"}"#,
-            runtimeCatalog: catalog,
-            context: surface.context
-        )
-        let payload = try payloadObject(reply)
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            let reply = try await KeepTalkingOrchestrationActuator.executeKtSkillMetainfoToolCall(
+                toolCallID: "call-3",
+                rawArguments: #"{"action_id": "definitely-not-an-action"}"#,
+                runtimeCatalog: catalog,
+                context: surface.context
+            )(kt)
+            let payload = try payloadObject(reply)
 
-        #expect(payload["error"] as? String == "unknown_action_id")
-        let roster = try #require(payload["available_skill_actions"] as? [[String: Any]])
-        #expect(
-            roster.contains {
-                $0["action"] as? String == skillActionID.friendlyNameToken
-            }
-        )
-        await surface.shutdown()
+            #expect(payload["error"] as? String == "unknown_action_id")
+            let roster = try #require(payload["available_skill_actions"] as? [[String: Any]])
+            #expect(
+                roster.contains {
+                    $0["action"] as? String == skillActionID.friendlyNameToken
+                }
+            )
+            await surface.shutdown()
+        }
     }
 }

@@ -85,7 +85,7 @@ struct LinkPreviewSendPathTests {
         let fetcher = StubFetcher(previews: [Self.postURL: Self.postPreview], slowURL: slow)
 
         let started = ContinuousClock.now
-        let results = await KeepTalkingClient.fetchLinkPreviews(
+        let results = await KeepTalkingMessagingActuator.fetchLinkPreviews(
             [Self.postURL, slow],
             with: fetcher,
             within: .milliseconds(200)
@@ -104,13 +104,13 @@ struct LinkPreviewSendPathTests {
         ]
         let limit = KeepTalkingMessageLimits.maximumContentBytes
 
-        #expect(KeepTalkingClient.linkPreviews(previews, fittingAlongside: 1_000) == previews)
+        #expect(KeepTalkingMessagingActuator.linkPreviews(previews, fittingAlongside: 1_000) == previews)
 
-        let imagesDropped = KeepTalkingClient.linkPreviews(previews, fittingAlongside: limit - 100 * 1024)
+        let imagesDropped = KeepTalkingMessagingActuator.linkPreviews(previews, fittingAlongside: limit - 100 * 1024)
         #expect(imagesDropped.map(\.url) == ["https://a.example", "https://b.example"])
         #expect(imagesDropped.filter { $0.image != nil }.count == 1)
 
-        #expect(KeepTalkingClient.linkPreviews(previews, fittingAlongside: limit).isEmpty)
+        #expect(KeepTalkingMessagingActuator.linkPreviews(previews, fittingAlongside: limit).isEmpty)
     }
 
     // MARK: The send path
@@ -121,22 +121,32 @@ struct LinkPreviewSendPathTests {
         client.setLinkPreviewFetcher(StubFetcher(previews: [Self.postURL: Self.postPreview]))
         let contextID = UUID()
 
-        try await client.send("Look at this:\n\(Self.postURL.absoluteString)", in: contextID)
-        try await client.send("Reasoning about \n\(Self.postURL.absoluteString)", in: contextID, type: .thinking)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
+            try await KeepTalkingMessagingActuator.send(
+                "Look at this:\n\(Self.postURL.absoluteString)",
+                in: contextID
+            )(kt)
+            try await KeepTalkingMessagingActuator.send(
+                "Reasoning about \n\(Self.postURL.absoluteString)",
+                in: contextID,
+                type: .thinking
+            )(kt)
 
-        let messages = try await KeepTalkingContextMessage.query(on: localStore.database)
-            .filter(\.$context.$id == contextID)
-            .sort(\.$timestamp, .ascending)
-            .all()
-        try #require(messages.count == 2)
-        let preview = try #require(messages[0].linkPreviews?.first)
-        #expect(preview.url == Self.postURL.absoluteString)
-        #expect(preview.title == "A post")
-        #expect(preview.siteName == "Example")
-        #expect(preview.image?.data == Self.image.data)
-        #expect(preview.image?.width == 480)
-        #expect(preview.image?.alt == "Cover")
-        #expect(messages[1].linkPreviews == nil)
+            let messages = try await KeepTalkingContextMessage.query(on: localStore.database)
+                .filter(\.$context.$id == contextID)
+                .sort(\.$timestamp, .ascending)
+                .all()
+            try #require(messages.count == 2)
+            let preview = try #require(messages[0].linkPreviews?.first)
+            #expect(preview.url == Self.postURL.absoluteString)
+            #expect(preview.title == "A post")
+            #expect(preview.siteName == "Example")
+            #expect(preview.image?.data == Self.image.data)
+            #expect(preview.image?.width == 480)
+            #expect(preview.image?.alt == "Cover")
+            #expect(messages[1].linkPreviews == nil)
+        }
     }
 
     @Test func aClientWithoutAFetcherSendsNoPreviews() async throws {
@@ -144,14 +154,20 @@ struct LinkPreviewSendPathTests {
         let client = makeClient(localStore: localStore)
         let contextID = UUID()
 
-        try await client.send(Self.postURL.absoluteString, in: contextID)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
+            try await KeepTalkingMessagingActuator.send(
+                Self.postURL.absoluteString,
+                in: contextID
+            )(kt)
 
-        let message = try #require(
-            try await KeepTalkingContextMessage.query(on: localStore.database)
-                .filter(\.$context.$id == contextID)
-                .first()
-        )
-        #expect(message.linkPreviews == nil)
+            let message = try #require(
+                try await KeepTalkingContextMessage.query(on: localStore.database)
+                    .filter(\.$context.$id == contextID)
+                    .first()
+            )
+            #expect(message.linkPreviews == nil)
+        }
     }
 
     // MARK: The wire

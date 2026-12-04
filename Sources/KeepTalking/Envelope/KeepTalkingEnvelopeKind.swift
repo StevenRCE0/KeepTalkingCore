@@ -42,7 +42,6 @@ public enum KeepTalkingEnvelopeKind: String, Codable, Sendable {
     case workspaceCatalog
     case workspaceResources
 
-    /// Trust handshake kinds, handled before the sender is trusted.
     var isTrustHandshake: Bool {
         switch self {
             case .trustRequest, .trustAccept, .trustComplete, .trustReject:

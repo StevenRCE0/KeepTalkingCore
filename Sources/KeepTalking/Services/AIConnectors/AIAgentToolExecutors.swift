@@ -3,14 +3,16 @@ import FluentKit
 import Foundation
 import MCP
 
-extension KeepTalkingClient {
-    func assistantMessage(
+extension KeepTalkingOrchestrationActuator {
+    static func assistantMessage(
         from turn: AITurnResult
     ) -> AIMessage? {
         turn.asAssistantMessage()
     }
 
-    func executeAgentToolCalls(
+    @KeepTalkingOperation
+    private static func executeAgentToolCalls(
+        _ kt: KeepTalkingClientContext,
         _ toolCalls: [AIToolCall],
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         promptMessageID: UUID?,
@@ -44,7 +46,7 @@ extension KeepTalkingClient {
                                 toolMessage(
                                     payload: try await renderContextAttachmentListingPayload(
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -61,7 +63,7 @@ extension KeepTalkingClient {
                                 toolCallID: toolCallID,
                                 rawArguments: toolCall.argumentsJSON,
                                 context: context
-                            )
+                            )(kt)
                         )
                     )
                     continue
@@ -75,7 +77,7 @@ extension KeepTalkingClient {
                                         rawArguments: toolCall.argumentsJSON,
                                         promptMessageID: promptMessageID,
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -91,7 +93,7 @@ extension KeepTalkingClient {
                                     payload: try await executeMarkChitterChatterToolCall(
                                         promptMessageID: promptMessageID,
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -110,7 +112,7 @@ extension KeepTalkingClient {
                                         toolCallID: toolCallID,
                                         rawArguments: toolCall.argumentsJSON,
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -147,7 +149,7 @@ extension KeepTalkingClient {
                                         context: context,
                                         handOver: threadSearch,
                                         publisher: toolHintPublisher
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -165,7 +167,7 @@ extension KeepTalkingClient {
                                         runtimeCatalog: runtimeCatalog,
                                         context: context,
                                         agentTurnID: agentTurnID
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -180,7 +182,7 @@ extension KeepTalkingClient {
                                 toolMessage(
                                     payload: try await executeEvaluateJSToolCall(
                                         rawArguments: toolCall.argumentsJSON
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -195,7 +197,7 @@ extension KeepTalkingClient {
                                 toolMessage(
                                     payload: try await executeWebSearchToolCall(
                                         rawArguments: toolCall.argumentsJSON
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -210,7 +212,7 @@ extension KeepTalkingClient {
                                 toolMessage(
                                     payload: try await executeWebFetchToolCall(
                                         rawArguments: toolCall.argumentsJSON
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -225,7 +227,7 @@ extension KeepTalkingClient {
                                 toolCallID: toolCallID,
                                 rawArguments: toolCall.argumentsJSON,
                                 runtimeCatalog: runtimeCatalog
-                            )
+                            )(kt)
                         )
                     )
                     continue
@@ -238,7 +240,7 @@ extension KeepTalkingClient {
                                 rawArguments: toolCall.argumentsJSON,
                                 runtimeCatalog: runtimeCatalog,
                                 context: context
-                            )
+                            )(kt)
                         )
                     )
                     continue
@@ -248,8 +250,8 @@ extension KeepTalkingClient {
                             toolCall: toolCall,
                             messages: [
                                 toolMessage(
-                                    payload: await executeWorkspaceSnapshotToolCall(
-                                        rawArguments: toolCall.argumentsJSON),
+                                    payload: await KeepTalkingWorkspaceActuator.executeWorkspaceSnapshotToolCall(
+                                        rawArguments: toolCall.argumentsJSON)(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -262,7 +264,8 @@ extension KeepTalkingClient {
                             toolCall: toolCall,
                             messages: [
                                 toolMessage(
-                                    payload: await executeWorkspaceMutateToolCall(rawArguments: toolCall.argumentsJSON),
+                                    payload: await KeepTalkingWorkspaceActuator.executeWorkspaceMutateToolCall(
+                                        rawArguments: toolCall.argumentsJSON)(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -279,7 +282,7 @@ extension KeepTalkingClient {
                                         toolCallID: toolCallID,
                                         rawArguments: toolCall.argumentsJSON,
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -296,7 +299,7 @@ extension KeepTalkingClient {
                                         toolCallID: toolCallID,
                                         rawArguments: toolCall.argumentsJSON,
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -312,7 +315,7 @@ extension KeepTalkingClient {
                                     payload: try await executeSendFileToolCall(
                                         rawArguments: toolCall.argumentsJSON,
                                         context: context
-                                    ),
+                                    )(kt),
                                     toolCallID: toolCallID
                                 )
                             ]
@@ -342,7 +345,7 @@ extension KeepTalkingClient {
                             outputHandles: outputHandles,
                             assistantPublisher: assistantPublisher,
                             toolHintPublisher: toolHintPublisher
-                        )
+                        )(kt)
                         payload = proxyResult.payload
                         extraInlineMessages = proxyResult.inlineMessages
                     case .skillMetadata(let skillContext):
@@ -368,7 +371,7 @@ extension KeepTalkingClient {
                             skillName: skillName,
                             arguments: arguments,
                             context: context
-                        )
+                        )(kt)
                     case .none:
                         payload = jsonString([
                             "ok": false,
@@ -414,7 +417,7 @@ extension KeepTalkingClient {
         return executions
     }
 
-    func toolMessage(
+    static func toolMessage(
         payload: String,
         toolCallID: String
     ) -> AIMessage {
@@ -426,7 +429,9 @@ extension KeepTalkingClient {
         let inlineMessages: [AIMessage]
     }
 
-    func executeActionProxyToolCall(
+    @KeepTalkingOperation
+    private static func executeActionProxyToolCall(
+        _ kt: KeepTalkingClientContext,
         functionName: String,
         definition: KeepTalkingActionToolDefinition,
         rawArguments: String,
@@ -483,14 +488,14 @@ extension KeepTalkingClient {
             actionCall.outputHandles = outputHandles
         }
 
-        let result = try await dispatchActionCall(
+        let result = try await KeepTalkingActionsActuator.dispatchActionCall(
             actionOwner: definition.ownerNodeID,
             call: actionCall,
             context: context,
             agentTurnID: agentTurnID,
             assistantPublisher: assistantPublisher,
             toolHintPublisher: toolHintPublisher
-        )
+        )(kt)
         return renderAgentToolPayload(
             functionName: functionName,
             result: result
@@ -501,7 +506,9 @@ extension KeepTalkingClient {
     /// its caller-scoped handle, for the agent to reference in a later
     /// kt_run_action's `input_handles`. Errors are reported as a tool payload
     /// rather than thrown so the agent can react.
-    func executeSendFileToolCall(
+    @KeepTalkingOperation
+    private static func executeSendFileToolCall(
+        _ kt: KeepTalkingClientContext,
         rawArguments: String,
         context: KeepTalkingContext
     ) async throws -> String {
@@ -522,23 +529,18 @@ extension KeepTalkingClient {
                 "ok": false, "error": "missing_or_invalid_target_node",
             ])
         }
-        // The agent reads nodes by name now, so it must be able to write one
-        // back. A raw id still works; a name is resolved against the nodes this
-        // node actually knows, and a near-miss is repaired rather than refused.
-        //
-        // The node list is only loaded when the caller actually passed a name.
-        // A UUID resolves without candidates, so the common path — and every
-        // existing caller — costs no query at all.
         let needsNameResolution = UUID(uuidString: targetString) == nil
         let knownNodeIDs: [UUID] =
-            needsNameResolution ? ((try? await knownNodeIDs()) ?? []) : []
+            needsNameResolution
+            ? ((try? await KeepTalkingNodesActuator.knownNodeIDs()(kt.localStore.database)) ?? [])
+            : []
         let target: UUID
         switch UUIDFriendlyName.resolve(targetString, among: knownNodeIDs) {
             case .resolved(let id):
                 target = id
             case .corrected(let id, let from, let to):
                 target = id
-                onLog?("[send-file/target] repaired '\(from)' -> '\(to)'")
+                kt.onLog?("[send-file/target] repaired '\(from)' -> '\(to)'")
             case .ambiguous(let ids):
                 return jsonString([
                     "ok": false,
@@ -565,9 +567,10 @@ extension KeepTalkingClient {
             MIMEType.preferredMIMEType(forExtension: fileURL.pathExtension)
             ?? "application/octet-stream"
         do {
-            let handle = try await sendFile(
+            let handle = try await KeepTalkingTransferActuator.sendFile(
                 fileURL: fileURL, filename: filename, mimeType: mimeType,
-                to: target, contextID: try context.requireID())
+                to: target, contextID: try context.requireID())(kt)
+
             return jsonString([
                 "ok": true,
                 "handle": KTResourceManifest.agentHandle(kind: .otb, id: handle),
@@ -587,7 +590,7 @@ extension KeepTalkingClient {
         }
     }
 
-    func parsedActionCallArguments(
+    static func parsedActionCallArguments(
         definition: KeepTalkingActionToolDefinition,
         rawArguments: String
     ) throws -> [String: Value] {
@@ -604,7 +607,7 @@ extension KeepTalkingClient {
         return arguments
     }
 
-    func renderAgentToolPayload(
+    static func renderAgentToolPayload(
         functionName: String,
         result: KeepTalkingActionCallResult
     ) -> AgentToolProxyResult {
@@ -679,9 +682,7 @@ extension KeepTalkingClient {
         return AgentToolProxyResult(payload: payload, inlineMessages: inlineMessages)
     }
 
-    private func imagePart(base64: String, mimeType: String) -> AIMessage.Part? {
-        // Extract the raw base64 + mime (input may be a `data:` URL or bare base64),
-        // then normalise it like every other image handed to a model.
+    private static func imagePart(base64: String, mimeType: String) -> AIMessage.Part? {
         var rawBase64 = base64
         var effectiveMime = mimeType
         if base64.hasPrefix("data:") {
@@ -699,21 +700,21 @@ extension KeepTalkingClient {
         // Bytes that decode get normalised; anything else goes as it came, and
         // the connector drops it if the provider couldn't take it.
         if let data = Data(base64Encoded: cleaned),
-            let inlined = KeepTalkingClient.inlinedImagePart(mimeType: effectiveMime, data: data)
+            let inlined = inlinedImagePart(mimeType: effectiveMime, data: data)
         {
             return inlined.part
         }
         return URL(string: "data:\(effectiveMime);base64,\(cleaned)").map { .imageURL($0) }
     }
 
-    private func inlineUserMessage(
+    private static func inlineUserMessage(
         lead: String,
         imagePart: AIMessage.Part
     ) -> AIMessage {
         .user(parts: [.text(lead), imagePart])
     }
 
-    private func renderEmbeddedResource(
+    private static func renderEmbeddedResource(
         _ resource: MCP.Resource.Content,
         functionName: String,
         index: Int,
@@ -743,14 +744,10 @@ extension KeepTalkingClient {
         return "<resource uri=\"\(resource.uri)\" mime=\"\(mime)\" (empty)>"
     }
 
-    func renderSkillMetadataPayload(
+    static func renderSkillMetadataPayload(
         functionName: String,
         context: KeepTalkingSkillCatalogContext
     ) -> String {
-        // Expose parameter names (not values) so the outer AI knows what's configured.
-        // Required-directory / required-env *names* are intentionally surfaced;
-        // their *values* (paths and secrets) stay local to the action host and
-        // are never serialized into this payload.
         let dirParams = context.bundle.parameters.keys
             .filter { context.bundle.parameters[$0]?.hasPrefix("/") == true }
             .sorted()
@@ -758,10 +755,6 @@ extension KeepTalkingClient {
             .filter { context.bundle.parameters[$0]?.hasPrefix("/") != true }
             .sorted()
 
-        // `context.manifestPath` is the action host's absolute on-disk path
-        // (e.g. /Users/alice/Library/Application Support/KeepTalking/Skills/foo/manifest.yaml).
-        // Remote callers must not see it — strip to the leaf filename so they
-        // still know how the manifest is named without learning where it lives.
         let safeManifestPath: String = {
             guard !context.manifestPath.isEmpty else { return "" }
             return (context.manifestPath as NSString).lastPathComponent
@@ -796,7 +789,7 @@ extension KeepTalkingClient {
         ])
     }
 
-    func renderSkillFilePayload(
+    static func renderSkillFilePayload(
         functionName: String,
         context: KeepTalkingSkillCatalogContext,
         arguments: [String: Value]
@@ -873,7 +866,9 @@ extension KeepTalkingClient {
         }
     }
 
-    func renderRemoteSkillFilePayload(
+    @KeepTalkingOperation
+    private static func renderRemoteSkillFilePayload(
+        _ kt: KeepTalkingClientContext,
         functionName: String,
         actionID: UUID,
         ownerNodeID: UUID,
@@ -881,7 +876,7 @@ extension KeepTalkingClient {
         arguments: [String: Value],
         context: KeepTalkingContext
     ) async throws -> String {
-        let result = try await dispatchActionCatalogRequest(
+        let result = try await KeepTalkingActionsActuator.dispatchActionCatalogRequest(
             targetNodeID: ownerNodeID,
             queries: [
                 KeepTalkingActionCatalogQuery(
@@ -891,7 +886,7 @@ extension KeepTalkingClient {
                 )
             ],
             context: context
-        )
+        )(kt)
 
         if result.isError {
             return jsonString([
@@ -963,7 +958,9 @@ extension KeepTalkingClient {
         ])
     }
 
-    func executeKtSkillMetainfoToolCall(
+    @KeepTalkingOperation
+    private static func executeKtSkillMetainfoToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -983,10 +980,6 @@ extension KeepTalkingClient {
             ]
         }
 
-        // The catalog lists actions by word-name (`amber-swift-koala`), so this
-        // tool must accept the exact identifier the listing teaches — the same
-        // resolution discipline as kt_run_action: a raw UUID still works, a
-        // single mistyped word is repaired, anything ambiguous is refused.
         let candidates = runtimeCatalog.actionStubs.map(\.actionID)
         let actionID: UUID
         switch UUIDFriendlyName.resolve(actionToken, among: candidates) {
@@ -994,7 +987,7 @@ extension KeepTalkingClient {
                 actionID = id
             case .corrected(let id, let from, let to):
                 actionID = id
-                onLog?("[skill-metainfo/action-id] repaired '\(from)' -> '\(to)'")
+                kt.onLog?("[skill-metainfo/action-id] repaired '\(from)' -> '\(to)'")
             case .ambiguous(let ids):
                 return [
                     toolMessage(
@@ -1051,7 +1044,7 @@ extension KeepTalkingClient {
         if stub.isCurrentNode {
             guard
                 let action = try? await KeepTalkingAction.find(
-                    actionID, on: localStore.database
+                    actionID, on: kt.localStore.database
                 ),
                 case .skill(let bundle) = action.payload
             else {
@@ -1088,10 +1081,9 @@ extension KeepTalkingClient {
                 )
             ]
         } else {
-            // Remote skill: dispatch catalog request on demand
             let result: KeepTalkingActionCatalogResult
             do {
-                result = try await dispatchActionCatalogRequest(
+                result = try await KeepTalkingActionsActuator.dispatchActionCatalogRequest(
                     targetNodeID: stub.ownerNodeID,
                     queries: [
                         KeepTalkingActionCatalogQuery(
@@ -1100,7 +1092,7 @@ extension KeepTalkingClient {
                         )
                     ],
                     context: context
-                )
+                )(kt)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -1161,7 +1153,9 @@ extension KeepTalkingClient {
     }
 
     @discardableResult
-    func ensureLocalMCPToolsRegistered(
+    @KeepTalkingOperation
+    private static func ensureLocalMCPToolsRegistered(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -1169,20 +1163,22 @@ extension KeepTalkingClient {
         guard await !runtimeCatalog.lazyRegistry.isInitialized(actionID) else { return [] }
         guard
             let action = try? await KeepTalkingAction.find(
-                actionID, on: localStore.database
+                actionID, on: kt.localStore.database
             ),
             case .mcpBundle(let bundle) = action.payload
         else {
             return []
         }
         do {
-            try await preflightHTTPMCPAuthentication(action: action)
+            try await KeepTalkingActionsActuator.preflightHTTPMCPAuthentication(
+                action: action
+            )(kt)
             let definitions = try await mcpProxyDefinitions(
                 for: action,
                 ownerNodeID: stub.ownerNodeID,
                 bundle: bundle,
                 remoteTools: []
-            )
+            )(kt)
             var routes: [String: KeepTalkingAgentToolRoute] = [:]
             for def in definitions {
                 routes[def.functionName] = .actionProxy(def)
@@ -1198,18 +1194,22 @@ extension KeepTalkingClient {
                 for: actionID
             )
             runtimeCatalog.append(definitions: definitions, routes: routes)
+
             return definitions
         } catch is CancellationError {
             return []
         } catch {
-            onLog?(
+            kt.onLog?(
                 "[ai] lazy MCP init failed action=\(actionID.uuidString.lowercased()) error=\(error.localizedDescription)"
             )
+
             return []
         }
     }
 
-    func executeMarkTurningPointToolCall(
+    @KeepTalkingOperation
+    private static func executeMarkTurningPointToolCall(
+        _ kt: KeepTalkingClientContext,
         rawArguments: String,
         promptMessageID: UUID?,
         context: KeepTalkingContext
@@ -1228,16 +1228,14 @@ extension KeepTalkingClient {
         guard !currentTopicName.isEmpty else {
             return jsonString(["ok": false, "error": "missing_current_topic_name"])
         }
-        let created = try await storeContextMark(
+        let created = try await KeepTalkingMessagingActuator.storeContextMark(
             .markTurningPoint(
                 messageID: messageID,
-                previousTopicName: previousTopicName.isEmpty
-                    ? nil
-                    : previousTopicName,
+                previousTopicName: previousTopicName.isEmpty ? nil : previousTopicName,
                 currentTopicName: currentTopicName
             ),
             in: context
-        )
+        )(kt)
         guard created else {
             return jsonString([
                 "ok": true,
@@ -1248,11 +1246,13 @@ extension KeepTalkingClient {
         // Materialise the split from the mark just stored. Peers reproduce the
         // same threading from the projection this derivation also feeds, so the
         // marking node and its peers cannot disagree.
-        try await applyLocalTurningPointMarkThreading(in: contextID)
+        try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
         return jsonString(["ok": true, "created": true])
     }
 
-    func executeMarkChitterChatterToolCall(
+    @KeepTalkingOperation
+    private static func executeMarkChitterChatterToolCall(
+        _ kt: KeepTalkingClientContext,
         promptMessageID: UUID?,
         context: KeepTalkingContext
     ) async throws -> String {
@@ -1260,10 +1260,10 @@ extension KeepTalkingClient {
         guard let messageID = promptMessageID else {
             return jsonString(["ok": false, "error": "no_prompt_message"])
         }
-        let created = try await storeContextMark(
+        let created = try await KeepTalkingMessagingActuator.storeContextMark(
             .markChitterChatter(messageID: messageID),
             in: context
-        )
+        )(kt)
         guard created else {
             return jsonString([
                 "ok": true,
@@ -1271,18 +1271,23 @@ extension KeepTalkingClient {
                 "reason": "duplicate_mark_message_id",
             ])
         }
-        try await consumePendingMarks(in: contextID)
+        try await KeepTalkingMessagingActuator.consumePendingMarks(in: contextID)(kt)
         return jsonString(["ok": true, "created": true])
     }
 
-    func executeWebSearchToolCall(rawArguments: String) async throws -> String {
+    @KeepTalkingOperation
+    private static func executeWebSearchToolCall(
+        _ kt: KeepTalkingClientContext,
+        rawArguments: String
+    ) async throws -> String {
         let args = try decodeToolArguments(rawArguments)
         guard let query = args["query"]?.stringValue,
             !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             return jsonString(["ok": false, "error": "missing_query"])
         }
-        guard let provider = webSearchProvider else {
+
+        guard let provider = kt.webSearchProvider else {
             return jsonString([
                 "ok": false,
                 "error": "web_search_not_configured",
@@ -1291,10 +1296,15 @@ extension KeepTalkingClient {
             ])
         }
         let result = try await provider(query)
+
         return result
     }
 
-    func executeWebFetchToolCall(rawArguments: String) async throws -> String {
+    @KeepTalkingOperation
+    private static func executeWebFetchToolCall(
+        _ kt: KeepTalkingClientContext,
+        rawArguments: String
+    ) async throws -> String {
         let args = try decodeToolArguments(rawArguments)
         guard
             let raw = args["url"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1304,7 +1314,8 @@ extension KeepTalkingClient {
         else {
             return jsonString(["ok": false, "error": "invalid_url"])
         }
-        guard let provider = webFetchProvider else {
+
+        guard let provider = kt.webFetchProvider else {
             return jsonString([
                 "ok": false,
                 "error": "web_fetch_not_configured",
@@ -1312,16 +1323,17 @@ extension KeepTalkingClient {
                     "No web fetch provider is set. Call setWebFetchProvider(_:) on the KeepTalkingClient.",
             ])
         }
+
         return try await provider(url.absoluteString)
     }
 
-    func decodeToolArguments(_ raw: String) throws -> [String: Value] {
+    static func decodeToolArguments(_ raw: String) throws -> [String: Value] {
         try ToolArgumentDecoding.decodeJSONObject(raw) {
             KeepTalkingClientError.invalidToolArguments($0)
         }
     }
 
-    func normalizedSkillFileArguments(_ arguments: [String: Value])
+    static func normalizedSkillFileArguments(_ arguments: [String: Value])
         -> [String: Value]
     {
         ToolArgumentDecoding.unwrappingNestedArguments(arguments)
@@ -1329,7 +1341,9 @@ extension KeepTalkingClient {
 
     // MARK: - Side note handlers
 
-    func executeUpdateSideNoteToolCall(
+    @KeepTalkingOperation
+    private static func executeUpdateSideNoteToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
@@ -1347,11 +1361,8 @@ extension KeepTalkingClient {
         // Routed through the client API so the version pair is allocated and
         // the change is pushed — a raw `save()` here would skip both.
         do {
-            _ = try await upsertSideNote(
-                key: key,
-                value: value,
-                in: try context.requireID()
-            )
+            try await KeepTalkingMessagingActuator.upsertSideNote(key: key, value: value, in: try context.requireID())(
+                kt)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -1360,7 +1371,9 @@ extension KeepTalkingClient {
         return "Side note '\(key)' updated."
     }
 
-    func executeArchiveSideNoteToolCall(
+    @KeepTalkingOperation
+    private static func executeArchiveSideNoteToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
@@ -1376,8 +1389,7 @@ extension KeepTalkingClient {
 
         do {
             guard
-                try await archiveSideNote(key: key, in: try context.requireID())
-                    != nil
+                try await KeepTalkingMessagingActuator.archiveSideNote(key: key, in: try context.requireID())(kt) != nil
             else {
                 return "Side note '\(key)' not found."
             }

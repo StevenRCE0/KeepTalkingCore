@@ -7,8 +7,6 @@ import NIOConcurrencyHelpers
 /// bridge: transfers are point-to-point and ephemeral, never published to the
 /// conversation, never recorded.
 public struct FilesystemTransferBridge: Sendable {
-    /// Streams `fileURL` to `recipient` as a one-time encrypted blob and returns
-    /// the ref (with the sealed key) to embed in the action result.
     public let sendOneTimeBlob:
         @Sendable (
             _ fileURL: URL, _ filename: String, _ mimeType: String, _ recipient: UUID
@@ -125,7 +123,6 @@ struct FilesystemOperationOutcome {
 /// (including local-execution get/put-file) work without it.
 public actor FilesystemActionManager {
     private var bundlesByActionID: [UUID: KeepTalkingFilesystemBundle] = [:]
-    /// Populated by `KeepTalkingClient` synchronously after its own init completes.
     let bridgeBox = FilesystemTransferBridgeBox()
 
     private var transferBridge: FilesystemTransferBridge? { bridgeBox.bridge }
@@ -218,7 +215,6 @@ public actor FilesystemActionManager {
         }
         try await registerIfNeeded(action)
 
-        // Resolve operation name: proxy wrapper puts it in "tool", direct calls may use "operation".
         let opString: String
         let callArguments: [String: Value]
         if case .string(let tool) = call.arguments["tool"] {
@@ -375,7 +371,6 @@ public actor FilesystemActionManager {
                     try requiredStringArg("path", from: arguments), root: rootPath)
                 let source: URL
                 if isLocalExecution {
-                    // Local caller supplies a source path it can already read.
                     let src = try requiredStringArg("source", from: arguments)
                     source = URL(fileURLWithPath: (src as NSString).expandingTildeInPath)
                 } else {
@@ -420,11 +415,6 @@ public actor FilesystemActionManager {
             throw FilesystemActionManagerError.invalidArguments(
                 "Cannot read '\(path)' as UTF-8 text.")
         }
-        // sed uses \1 for capture groups; NSRegularExpression templates use $1.
-        // sed backref `\1` → NSRegularExpression template `$1`. The replacement
-        // string is itself a template under .regularExpression, so `$$`→`$` and
-        // `$1`→search-group-1 (the digit); we want a literal backslash-escaped
-        // `$` followed by the digit, i.e. `\$$1` → emits `$1`.
         let template = replacement.replacingOccurrences(
             of: #"\\(\d)"#, with: #"\$$1"#, options: .regularExpression)
 
@@ -633,7 +623,6 @@ public actor FilesystemActionManager {
 
         guard let existingBytes = fileByteCount(at: path), existingBytes > 0 else { return }
 
-        // Tool callers are inconsistent about JSON booleans; accept the string forms too.
         let overwrite: Bool = {
             guard let raw = arguments["overwrite"] else { return false }
             if let flag = raw.boolValue { return flag }

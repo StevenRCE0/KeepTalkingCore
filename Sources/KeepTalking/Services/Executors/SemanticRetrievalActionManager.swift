@@ -92,21 +92,15 @@ public actor SemanticRetrievalActionManager {
         }
         let topK = call.arguments["top_k"]?.intValue ?? 5
 
-        // Automatically determine whether the calling context is locally available on
-        // this node. If the context exists here, it is a shared context and the caller
-        // can search it on their own device — only return threads from other contexts
-        // to complement, not duplicate, the caller's local results.
         let callingContextExistsLocally =
             (try? await KeepTalkingContext.query(on: database)
                 .filter(\.$id == contextID)
                 .first()) != nil
 
-        // Apply bundle scope.
         let effectiveContextIDs: [UUID]
         if !bundle.contextIDs.isEmpty {
             effectiveContextIDs = bundle.contextIDs
         } else if callingContextExistsLocally {
-            // Exclude the calling context — caller can search it locally.
             let allContextIDs =
                 (try? await KeepTalkingContext.query(on: database)
                     .all()
@@ -130,17 +124,15 @@ public actor SemanticRetrievalActionManager {
             )
         }
 
-        let scopes = try await KeepTalkingClient.retrievableSemanticMemoryScopes(
-            for: effectiveContextIDs,
-            on: database
-        )
-        let results = try await KeepTalkingClient.retrieveSemanticMemory(
+        let scopes = try await KeepTalkingOrchestrationActuator.retrievableSemanticMemoryScopes(
+            for: effectiveContextIDs
+        )(database)
+        let results = try await KeepTalkingOrchestrationActuator.retrieveSemanticMemory(
             query: query,
             topK: topK,
             scopes: scopes,
-            semanticSearch: searchCallback,
-            on: database
-        )
+            semanticSearch: searchCallback
+        )(database)
 
         let items: [[String: Any]] = results.map { result in
             [

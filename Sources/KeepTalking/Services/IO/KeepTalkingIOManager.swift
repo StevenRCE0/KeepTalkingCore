@@ -93,10 +93,14 @@ final class KeepTalkingIOManager {
             return .resolved(direct.id)
         }
         var candidates: [UUID] = []
-        if let attachments = try? await client.contextAttachments(in: contextID) {
+        if let attachments = try? await KeepTalkingOrchestrationActuator.contextAttachments(
+            in: contextID
+        )(client.localStore.database) {
             candidates.append(contentsOf: attachments.compactMap(\.id))
         }
-        if let transcripts = try? await client.voiceTranscriptSessionSummaries(in: contextID) {
+        if let transcripts = try? await KeepTalkingVoiceActuator.voiceTranscriptSessionSummaries(
+            in: contextID
+        )(client.localStore.database) {
             candidates.append(contentsOf: transcripts.map(\.sessionID))
         }
         candidates.append(contentsOf: await staging.allHandles())
@@ -154,7 +158,9 @@ final class KeepTalkingIOManager {
     ) async -> DeliveredOutputs {
         switch persistence {
             case .attachment:
-                let saved = (try? await client.summonContextAttachments(inputs, in: contextID)) ?? []
+                let saved =
+                    (try? await KeepTalkingMessagingActuator.summonContextAttachments(inputs, in: contextID)(
+                        client.context)) ?? []
                 return DeliveredOutputs(
                     resources: saved.map { KTResourceManifest.AgentResource.attachment($0) })
 
@@ -191,11 +197,11 @@ final class KeepTalkingIOManager {
                         forFileAt: input.sourceURL,
                         filename: filename,
                         explicit: input.mimeType)
-                    if let ref = try? await client.sendOneTimeBlob(
+                    if let ref = try? await KeepTalkingTransferActuator.sendOneTimeBlob(
                         fileURL: input.sourceURL,
                         filename: filename,
                         mimeType: mime,
-                        to: callerNodeID)
+                        to: callerNodeID)(client.context)
                     {
                         transfers.append(ref)
                     }
@@ -216,8 +222,8 @@ final class KeepTalkingIOManager {
                     "kt-otb-out-\(ref.transferID.uuidString.lowercased())",
                     isDirectory: true)
             guard
-                let url = try? await client.materializeOneTimeBlob(
-                    ref, from: senderNodeID, into: dir)
+                let url = try? await KeepTalkingTransferActuator.materializeOneTimeBlob(
+                    ref, from: senderNodeID, into: dir)(client.context)
             else {
                 client.onLog?(
                     "[io/materialize] FAILED transfer=\(ref.transferID.uuidString.prefix(8))")
@@ -333,22 +339,6 @@ final class KeepTalkingIOManager {
             }
 
             if let callerHandles = call.outputHandles, !callerHandles.isEmpty {
-                // For Catalogue (.plugin) instances the kind's DECLARED output
-                // objects are the handler's vocabulary: a caller may label its
-                // requested output anything ("catalogue_markdown"), but the
-                // slot must still answer to the declared objectName the plugin
-                // code looks up. Caller labels keep driving the delivered
-                // filename, persistence, and collection-ness; positional extras
-                // beyond the declared set keep their caller names. Skills keep
-                // the caller-label semantics unchanged (scripts are TOLD their
-                // exact write variables per run).
-                //
-                // Binding is by NAME first, position only as a fallback among
-                // the declared objects nothing has claimed yet. Pure position
-                // was wrong the moment a caller asked for a subset or a
-                // different order: requesting only the second declared output
-                // labelled the slot with the FIRST object's name, so the
-                // handler's lookup missed it and the slot harvested empty.
                 var unclaimedDeclared: [String] = []
                 if action.payload.bindsOutputsByDeclaredName {
                     unclaimedDeclared = outputObjects.compactMap(\.name)
@@ -470,11 +460,7 @@ final class KeepTalkingIOManager {
         fileprivate let stagedInputs: KeepTalkingStagingIOManager.PreparedInputs
         fileprivate let workspaceThreadID: UUID?
         fileprivate let workspaceRunStarted: Bool
-        /// The private directory of a run that does not share a thread
-        /// workspace; removed once its outputs are delivered.
         fileprivate let runDirectory: URL?
-        /// The workspace's files as the run found them, so the harvest
-        /// delivers only what this run wrote.
         fileprivate let workspaceBaseline: [String: WorkspaceFileStamp]
     }
 
@@ -533,12 +519,15 @@ final class KeepTalkingIOManager {
         var runDirectory: URL?
         if action.payload.runsInThreadWorkspace {
             workspaceThreadID =
-                (try? await client.ensureContextMainThread(
-                    for: request.contextID))?.id
+                (try? await KeepTalkingMessagingActuator.ensureContextMainThread(
+                    for: request.contextID
+                )(client.context))?.id
             if let threadID = workspaceThreadID {
-                workspaceDir = try? await client.threadWorkspace(for: threadID)
+                workspaceDir = try? await KeepTalkingWorkspaceActuator.threadWorkspace(
+                    for: threadID
+                )(client.context)
                 if workspaceDir != nil {
-                    await client.beginThreadWorkspaceRun(threadID)
+                    await KeepTalkingWorkspaceActuator.beginThreadWorkspaceRun(threadID)(client.context)
                     workspaceRunStarted = true
                 }
             }
@@ -570,13 +559,6 @@ final class KeepTalkingIOManager {
         let outputSlots = workspaceDir == nil ? [] : binding.outputs
         prepareOutputSlots(outputSlots)
 
-        // Plugin calls carry ONLY intentional reads: resources bound to a
-        // declared object or explicitly named in `input_handles`. Skills keep
-        // the catch-all (their scripts browse $KT_ATTACHMENTS by design), but a
-        // plugin handler addresses declared names — unnamed context attachments
-        // are noise that widens disclosure AND poisons lookups: one call's
-        // harvested output attachment would make the next call's sole-input
-        // fallback ambiguous (the exact live failure this rule came from).
         var manifestBinding = binding
         if action.payload.limitsManifestInputsToDeclared {
             let explicitlyNamed = Set(request.call.inputHandles ?? [])
@@ -608,7 +590,9 @@ final class KeepTalkingIOManager {
 
     private func cleanup(_ run: PreparedActionRun, consumedInputHandles: [UUID]?) {
         if run.workspaceRunStarted, let threadID = run.workspaceThreadID {
-            Task { [weak client] in await client?.endThreadWorkspaceRun(threadID) }
+            Task { [kt = client.context] in
+                await KeepTalkingWorkspaceActuator.endThreadWorkspaceRun(threadID)(kt)
+            }
         }
         if let runDirectory = run.runDirectory {
             Task { [weak client] in await client?.threadWorkspaces.discardRunDirectory(runDirectory) }

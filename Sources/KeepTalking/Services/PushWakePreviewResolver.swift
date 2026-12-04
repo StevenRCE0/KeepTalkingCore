@@ -6,16 +6,10 @@ public struct KeepTalkingResolvedPushWakePreview: Sendable, Hashable {
     public var body: String
     public var contextID: UUID
     public var messageID: UUID?
-    /// Who sent it, and how they resolve in the context — for a host that
-    /// draws the sender (a communication notification's person).
     public var sender: KeepTalkingContextMessage.Sender?
     public var senderResolution: KeepTalkingAliasResolution?
-    /// The node the sender is, or — for an agent — runs on, resolved in the
-    /// context. An agent's avatar is drawn from its node's.
     public var senderNodeResolution: KeepTalkingAliasResolution?
-    /// How the context itself resolves — its name and appearance.
     public var conversation: KeepTalkingAliasResolution?
-    /// Whether the push carried the message whole and this resolve stored it.
     public var storedMessage: Bool
     public var imagePreviews: [KeepTalkingPushWakeImagePreview]
 
@@ -48,11 +42,8 @@ public struct KeepTalkingResolvedPushWakeAction: Sendable, Hashable {
     public var title: String
     public var body: String
     public var contextID: UUID
-    /// The node asking to run the action, and how it resolves in the context
-    /// — for a host that draws the caller.
     public var callerNodeID: UUID?
     public var callerResolution: KeepTalkingAliasResolution?
-    /// How the context itself resolves — its name and appearance.
     public var conversation: KeepTalkingAliasResolution?
 
     public init(
@@ -128,12 +119,11 @@ public enum KeepTalkingPushWakePreviewResolver {
                 body = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 messageID = message.id
                 storedMessage =
-                    (try? await KeepTalkingClient.storeIncomingMessages(
+                    (try? await KeepTalkingMessagingActuator.storeIncomingMessages(
                         [message],
                         in: contextID,
-                        localNodeID: localNodeID,
-                        on: database
-                    )) ?? false
+                        localNodeID: localNodeID
+                    )(database)) ?? false
             case .preview(let preview):
                 sender = preview.sender
                 body =

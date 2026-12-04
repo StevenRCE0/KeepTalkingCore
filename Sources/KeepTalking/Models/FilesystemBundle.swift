@@ -23,9 +23,6 @@ public enum KeepTalkingFilesystemOperation: String, Codable, Sendable, Hashable,
     /// path on the host.
     case putFile = "put-file"
 
-    /// Minimum structural verb required to invoke this operation. A "read" grant
-    /// scope expands to `{.read, .ls, .grep}` (see `ScopeResolver`), so `ls`/`grep`
-    /// gate on their own verbs while `read-file`/`stat`/`get-file` gate on `.read`.
     public var requiredVerb: KeepTalkingActionVerb {
         switch self {
             case .ls:
@@ -49,10 +46,6 @@ public struct KeepTalkingFilesystemBundle: KeepTalkingActionBundle {
     public var name: String
     public var indexDescription: String
 
-    /// Required path prefix that sandboxes every operation. ALL caller paths are
-    /// resolved strictly relative to this root, and anything resolving outside
-    /// it is rejected. There is no unsandboxed mode; an empty root fails closed
-    /// at execution.
     public var rootPath: String
 
     public init(
@@ -84,7 +77,6 @@ public struct KeepTalkingFilesystemTool: Codable, Sendable {
 }
 
 extension KeepTalkingFilesystemOperation {
-    /// Human-readable description of this operation for catalog displays.
     public var toolDescription: String {
         switch self {
             case .ls:
@@ -113,7 +105,6 @@ extension KeepTalkingFilesystemOperation {
         }
     }
 
-    /// OpenAI-compatible JSON-schema for this operation's arguments.
     public var inputSchemaProperties: [String: [String: String]] {
         switch self {
             case .ls:

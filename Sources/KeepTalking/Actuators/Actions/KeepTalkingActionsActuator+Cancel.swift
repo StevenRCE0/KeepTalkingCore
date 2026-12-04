@@ -1,0 +1,82 @@
+import Foundation
+import MCP
+
+extension KeepTalkingActionsActuator {
+    static let cancelActionID = UUID(uuidString: "00000000-0000-0000-0000-000000434E4C")!
+    static let cancelledBeforeArrivalCacheLimit = 256
+
+    static func actionCallCancelledResult(
+        _ request: KeepTalkingActionCallRequest
+    ) -> KeepTalkingActionCallResult {
+        KeepTalkingActionCallResult(
+            requestID: request.id,
+            contextID: request.contextID,
+            callerNodeID: request.callerNodeID,
+            targetNodeID: request.targetNodeID,
+            actionID: request.call.action,
+            content: [],
+            isError: true,
+            errorMessage: "cancelled"
+        )
+    }
+
+    @KeepTalkingOperation
+    private static func handleIncomingCancelRequest(
+        _ kt: KeepTalkingClientContext,
+        _ request: KeepTalkingActionCallRequest
+    ) -> KeepTalkingActionCallResult {
+        guard
+            let raw = request.call.arguments["target_request_id"]?.stringValue,
+            let targetID = UUID(uuidString: raw)
+        else {
+            return actionCallCancelledResult(request)
+        }
+        let canceller = request.callerNodeID
+        let outcome = kt.actionCallCoordinator.cancelIncoming(
+            targetID: targetID,
+            canceller: canceller
+        )
+        kt.onLog?(
+            "[action-cancel/recv] target=\(targetID.uuidString.prefix(8)) caller=\(canceller.uuidString.prefix(8)) → \(outcome)"
+        )
+
+        return KeepTalkingActionCallResult(
+            requestID: request.id,
+            contextID: request.contextID,
+            callerNodeID: request.callerNodeID,
+            targetNodeID: request.targetNodeID,
+            actionID: cancelActionID,
+            content: [.text(text: "cancel accepted", annotations: nil, _meta: nil)],
+            isError: false
+        )
+    }
+
+    @KeepTalkingOperation
+    private static func sendCancelFireAndForget(
+        _ kt: KeepTalkingClientContext,
+        requestID: UUID,
+        targetNodeID: UUID,
+        contextID: UUID,
+        reason: KeepTalkingActionCancelReason = .runAborted
+    ) {
+        let call = KeepTalkingActionCall(
+            action: cancelActionID,
+            arguments: [
+                "target_request_id": .string(requestID.uuidString.lowercased()),
+                "reason": .string(reason.rawValue),
+            ]
+        )
+        let request = KeepTalkingActionCallRequest(
+            contextID: contextID,
+            callerNodeID: kt.config.node,
+            targetNodeID: targetNodeID,
+            call: call
+        )
+        kt.onLog?(
+            "[action-cancel/send] target_request=\(requestID.uuidString.prefix(8)) to=\(targetNodeID.uuidString.prefix(8)) reason=\(reason.rawValue)"
+        )
+        Task {
+            try? await sendRemoteActionCallRequest(request, deliveryDescription: "cancel")(kt)
+        }
+    }
+}

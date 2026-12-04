@@ -146,8 +146,6 @@ extension KeepTalkingPrimitiveActionKind {
 }
 
 extension KeepTalkingPrimitiveActionKind {
-    /// The schema keyword naming the scope keys a key never shares an item
-    /// with. On a conflict the declaring key keeps the item.
     public static let opposesKeyword = "x-opposes"
 
     public func scopeKeys(opposing key: String) -> [String] {
@@ -217,11 +215,6 @@ public struct KeepTalkingPrimitiveActionResponse: Sendable {
 
 public struct KeepTalkingPrimitiveRegistry: Sendable {
     public let toolParameters: @Sendable (KeepTalkingPrimitiveActionKind) -> [String: AIProxyJSONValue]
-    /// Executes a primitive call. `allowedScopeKeys` is the resolved per-grant
-    /// scope-key allowlist (`nil` = no narrowing beyond the bundle's own scope).
-    /// `manifest` is the run's KTRM: the resources the call named in
-    /// `inputHandles`, readable for the duration of the call only. `nil` unless
-    /// the kind declares input files and the call named some.
     public let callAction:
         @Sendable (
             KeepTalkingPrimitiveBundle,

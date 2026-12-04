@@ -19,13 +19,9 @@ public final class KeepTalkingSideNote: Model, @unchecked Sendable {
     @Field(key: "is_archived")
     public var isArchived: Bool
 
-    /// Monotonic within a context. Allocated as `max(counter) + 1` at write
-    /// time, inside the same transaction that writes the row.
     @Field(key: "version_counter")
     public var versionCounter: Int
 
-    /// The node that made this write. Breaks counter ties deterministically so
-    /// two partitioned nodes converge without consulting a clock.
     @Field(key: "version_writer")
     public var versionWriter: UUID
 
@@ -58,8 +54,6 @@ public final class KeepTalkingSideNote: Model, @unchecked Sendable {
         self.versionWriter = versionWriter
     }
 
-    /// Writer stamped on rows that predate versioning. Always loses to a real
-    /// write, because any real write allocates a higher counter.
     static let unknownWriter = UUID(
         uuidString: "00000000-0000-0000-0000-000000000000")!
 

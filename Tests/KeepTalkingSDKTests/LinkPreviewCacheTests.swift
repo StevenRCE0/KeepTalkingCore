@@ -65,6 +65,7 @@ struct LinkPreviewCacheTests {
         try? await Task.sleep(for: .milliseconds(20))
         impatient.cancel()
 
+        #expect(await impatient.value == nil)
         let patient = await cache.preview(for: Self.url)
         #expect(patient?.metadata.title == "example.com")
         #expect(await upstream.calls.value == 1)

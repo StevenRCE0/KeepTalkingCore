@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 import Testing
 
 @testable import KeepTalkingSDK
@@ -72,22 +73,26 @@ struct ActionApprovalFailClosedTests {
     func deniesWhenHandlerMissing() async throws {
         let fixture = try await makeFixture(blockingAuthorisation: true)
         // Deliberately install nothing.
-        let result = await fixture.client.executeActionCallRequest(
-            fixture.request,
-            context: fixture.context
-        )
-        #expect(result.isError == true)
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            let result = await KeepTalkingActionsActuator.executeActionCallRequest(
+                fixture.request,
+                context: fixture.context
+            )(kt)
+            #expect(result.isError == true)
+        }
     }
 
     @Test("a blocking-authorisation action is denied when the handler refuses")
     func deniesWhenHandlerReturnsFalse() async throws {
         let fixture = try await makeFixture(blockingAuthorisation: true)
         fixture.client.setActionApprovalHandler { _, _, _ in false }
-        let result = await fixture.client.executeActionCallRequest(
-            fixture.request,
-            context: fixture.context
-        )
-        #expect(result.isError == true)
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            let result = await KeepTalkingActionsActuator.executeActionCallRequest(
+                fixture.request,
+                context: fixture.context
+            )(kt)
+            #expect(result.isError == true)
+        }
     }
 
     @Test("a blocking-authorisation action is denied when the context cannot be resolved")
@@ -96,11 +101,152 @@ struct ActionApprovalFailClosedTests {
         // A handler is installed, but with no context there is nothing to show
         // the user, so this must still deny rather than fall through.
         fixture.client.setActionApprovalHandler { _, _, _ in true }
-        let result = await fixture.client.executeActionCallRequest(
-            fixture.request,
-            context: nil
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            let result = await KeepTalkingActionsActuator.executeActionCallRequest(
+                fixture.request,
+                context: nil
+            )(kt)
+            #expect(result.isError == true)
+        }
+    }
+
+    private func makeRemoteFixture(
+        blockingAuthorisation: Bool
+    ) async throws -> (
+        client: KeepTalkingClient,
+        context: KeepTalkingContext,
+        request: KeepTalkingActionCallRequest
+    ) {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let owner = KeepTalkingNode(id: UUID())
+        let remoteCaller = KeepTalkingNode(id: UUID())
+        let context = KeepTalkingContext(id: UUID())
+        try await owner.save(on: store.database)
+        try await remoteCaller.save(on: store.database)
+        try await context.save(on: store.database)
+
+        let relation = try KeepTalkingNodeRelation(
+            from: owner,
+            to: remoteCaller,
+            relationship: .trusted([context])
         )
-        #expect(result.isError == true)
+        try await relation.save(on: store.database)
+
+        let bundle = KeepTalkingPrimitiveBundle(
+            name: "open-with-url",
+            indexDescription: "Open a URL",
+            action: .openWithURL
+        )
+        let action = KeepTalkingAction(
+            payload: .primitive(bundle),
+            remoteAuthorisable: true,
+            blockingAuthorisation: blockingAuthorisation
+        )
+        let ownerID = try owner.requireID()
+        let callerID = try remoteCaller.requireID()
+        let contextID = try context.requireID()
+
+        action.$node.id = ownerID
+        action.descriptor = KeepTalkingActionDescriptor(
+            subject: nil,
+            action: KeepTalkingActionWithDescription(description: "Open a URL"),
+            object: nil
+        )
+        try await action.save(on: store.database)
+
+        let approval = try KeepTalkingNodeRelationActionRelation(
+            relation: relation,
+            action: action,
+            approvingContext: .contexts([context]),
+            permission: .all
+        )
+        try await approval.save(on: store.database)
+
+        let client = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: contextID, node: ownerID),
+            localStore: store
+        )
+        let request = KeepTalkingActionCallRequest(
+            contextID: contextID,
+            callerNodeID: callerID,
+            targetNodeID: ownerID,
+            call: KeepTalkingActionCall(action: try #require(action.id), arguments: [:])
+        )
+        return (client, context, request)
+    }
+
+    @Test("remote caller on blockingAuthorisation == true fails closed without handler or continuation")
+    func remoteBlockingAuthorisationFailsClosed() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            let result = await KeepTalkingActionsActuator.executeActionCallRequest(
+                fixture.request,
+                context: fixture.context
+            )(kt)
+            #expect(result.isError == true)
+            #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
+        }
+    }
+
+    @Test("approvedByContinuation bypasses interactive approval handler prompt safely")
+    func approvedByContinuationSkipsApprovalHandler() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let handlerInvoked = NIOLockedValueBox(false)
+        fixture.client.setActionApprovalHandler { _, _, _ in
+            handlerInvoked.withLockedValue { $0 = true }
+            return false
+        }
+
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            let result = await KeepTalkingActionsActuator.executeActionCallRequest(
+                fixture.request,
+                context: fixture.context,
+                approvedByContinuation: true
+            )(kt)
+            #expect(!handlerInvoked.withLockedValue { $0 })
+            #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") != true)
+        }
+    }
+
+    @Test("pre-arrival cancel request short-circuits subsequent incoming action call atomically")
+    func preArrivalCancelShortCircuitsExecution() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let handlerInvoked = NIOLockedValueBox(false)
+        fixture.client.setActionApprovalHandler { _, _, _ in
+            handlerInvoked.withLockedValue { $0 = true }
+            return true
+        }
+
+        let cancelRequest = KeepTalkingActionCallRequest(
+            contextID: fixture.request.contextID,
+            callerNodeID: fixture.request.callerNodeID,
+            targetNodeID: fixture.request.targetNodeID,
+            call: KeepTalkingActionCall(
+                action: KeepTalkingActionsActuator.cancelActionID,
+                arguments: [
+                    "target_request_id": .string(fixture.request.id.uuidString.lowercased())
+                ]
+            )
+        )
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            let cancelAck = KeepTalkingActionsActuator.handleIncomingCancelRequest(
+                cancelRequest
+            )(kt)
+            #expect(cancelAck.isError == false)
+
+            do {
+                try await KeepTalkingActionsActuator.handleIncomingActionCallRequest(
+                    fixture.request
+                )(kt)
+            } catch {}
+
+            #expect(!handlerInvoked.withLockedValue { $0 })
+            let cached = fixture.client.actionCallCoordinator.completedIncomingResult(
+                for: fixture.request.id
+            )
+            #expect(cached?.isError == true)
+            #expect(cached?.errorMessage == "cancelled")
+        }
     }
 
     // Deliberately not covered here: the positive path (an approving handler

@@ -39,7 +39,13 @@ extension KeepTalkingCompanionLink {
             !scope.permitsNamed(requestedTool, classWildcard: .callTool)
         {
             return ActionCallOutput(
-                content: [.text("Denied: tool '\(requestedTool)' is outside the granted scope.")],
+                content: [
+                    .text(
+                        text: "Denied: tool '\(requestedTool)' is outside the granted scope.",
+                        annotations: nil,
+                        _meta: nil
+                    )
+                ],
                 isError: true,
                 elucidations: []
             )
@@ -188,7 +194,7 @@ extension KeepTalkingCompanionLink {
                 if case .object(let fields) = item,
                     case .string(let text)? = fields["text"]
                 {
-                    return .text(text)
+                    return .text(text: text, annotations: nil, _meta: nil)
                 }
                 return nil
             }
@@ -197,7 +203,7 @@ extension KeepTalkingCompanionLink {
         if let data = try? JSONEncoder().encode(value),
             let rendered = String(data: data, encoding: .utf8)
         {
-            return [.text(rendered)]
+            return [.text(text: rendered, annotations: nil, _meta: nil)]
         }
         return []
     }

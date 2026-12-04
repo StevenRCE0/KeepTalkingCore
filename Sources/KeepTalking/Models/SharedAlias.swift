@@ -8,13 +8,9 @@ import Foundation
 /// ``KeepTalkingAliasSuggestion`` — what the node calls itself, never what the
 /// user calls it.
 public struct KeepTalkingSharedAlias: Codable, Hashable, Sendable {
-    /// The context this alias applies in; nil for the global alias.
     public var contextID: UUID?
     public var name: String?
     public var appearance: KeepTalkingMappingAppearance?
-    /// When the sender sent it, on its node-status clock (wall-clock
-    /// milliseconds that never step back): newer wins, and a newer one saying
-    /// the same thing changes nothing — so re-sending as-is costs nothing.
     public var revision: UInt64
 
     public init(
@@ -29,8 +25,6 @@ public struct KeepTalkingSharedAlias: Codable, Hashable, Sendable {
         self.revision = revision
     }
 
-    /// No name and no appearance: the sender shares nothing here. Receiving
-    /// one clears what was stored.
     public var isEmpty: Bool {
         name == nil && appearance == nil
     }
@@ -45,7 +39,6 @@ public struct KeepTalkingSharedAlias: Codable, Hashable, Sendable {
 /// at it.
 public struct KeepTalkingAliasSuggestion: Codable, Hashable, Sendable {
     public var alias: KeepTalkingSharedAlias
-    /// The revision the user last accepted or ignored.
     public var reviewedRevision: UInt64?
 
     public init(alias: KeepTalkingSharedAlias, reviewedRevision: UInt64? = nil) {
@@ -53,7 +46,6 @@ public struct KeepTalkingAliasSuggestion: Codable, Hashable, Sendable {
         self.reviewedRevision = reviewedRevision
     }
 
-    /// A revision the user hasn't accepted or ignored yet.
     public var isPending: Bool {
         alias.revision > (reviewedRevision ?? 0)
     }
@@ -71,9 +63,7 @@ public enum KeepTalkingAliasLayer: String, Codable, Hashable, Sendable {
 /// and the user's decision for each. A nil decision is undecided, which
 /// shares by default.
 public struct KeepTalkingContextAliasSharing: Hashable, Sendable {
-    /// Whether a global alias with something in it exists.
     public let hasGlobal: Bool
-    /// Whether an alias scoped to this context with something in it exists.
     public let hasScoped: Bool
     public let global: Bool?
     public let scoped: Bool?
@@ -85,13 +75,10 @@ public struct KeepTalkingContextAliasSharing: Hashable, Sendable {
         self.scoped = scoped
     }
 
-    /// Whether the user has decided anything for this context.
     public var isDecided: Bool {
         global != nil || scoped != nil
     }
 
-    /// What actually goes out: each alias that exists, unless the user
-    /// turned it off here.
     public var sharesGlobal: Bool { hasGlobal && (global ?? true) }
     public var sharesScoped: Bool { hasScoped && (scoped ?? true) }
 }

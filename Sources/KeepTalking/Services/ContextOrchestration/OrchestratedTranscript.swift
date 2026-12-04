@@ -12,11 +12,8 @@ struct OrchestratedRow: Sendable, Equatable {
     let sender: KeepTalkingContextMessage.Sender
     let content: String
     let agentTurnID: UUID?
-    /// Flagged chitter-chatter. Live rows render regardless; stored threads
-    /// leave them out of consult chunks and presented transcripts.
     let isChitterChatter: Bool
 
-    /// The row as the model sees it — the same shape the legacy layout uses.
     var message: AIMessage {
         switch sender {
             case .autonomous: return .assistant(content)
@@ -24,7 +21,6 @@ struct OrchestratedRow: Sendable, Equatable {
         }
     }
 
-    /// `[speaker] text`, for transcripts inside a single row.
     var line: String {
         switch sender {
             case .autonomous(let name, _, _): return "[\(name)] \(content)"
@@ -50,14 +46,10 @@ struct OrchestratedThread: Sendable, Equatable {
 /// plus the positions the run needs to stitch and to remember the prefix.
 struct OrchestratedPrompt: Sendable {
     var messages: [AIMessage]
-    /// Index of `user_n`; the trailing turn-context row follows it.
     let userMessageIndex: Int
     var trailingRowIndex: Int { userMessageIndex + 1 }
-    /// Hash of the system prompt and the index row (the durable prefix).
     let durablePrefixDigest: String
-    /// The live rows rendered, oldest first.
     let liveRowIDs: [UUID]
-    /// Approximate tokens through `user_n`.
     let prefixTokens: Int
 
     struct TurnContextParts: Sendable {
@@ -91,7 +83,6 @@ struct OrchestratedPrompt: Sendable {
 struct ContextOrchestrationMemory: Sendable {
     var durablePrefixDigest: String?
     var liveRowIDs: [UUID] = []
-    /// Start message ids of the threads consulted as `present` last turn.
     var presentedThreadStarts: Set<UUID> = []
 }
 
@@ -113,7 +104,7 @@ final class KeepTalkingContextOrchestrationMemoryStore: Sendable {
 
 // MARK: - Rendering
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
 
     /// The deterministic part of the request (§5): the same threads in, a
     /// byte-identical prefix out.

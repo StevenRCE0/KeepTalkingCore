@@ -43,44 +43,36 @@ struct WorkspacePlanRecordTests {
             prompt: "write a paper",
             plan: makePlan(peerID: UUID(), createID: UUID(), fromPeerID: UUID())
         )
-        try await KeepTalkingClient.saveWorkspacePlanRecord(
-            record,
-            on: localStore.database
-        )
+        try await KeepTalkingWorkspaceActuator.saveWorkspacePlanRecord(
+            record
+        )(localStore.database)
 
         // Unestablished until a context is recorded.
         #expect(
-            try await KeepTalkingClient.workspacePlanRecord(
-                for: contextID,
-                on: localStore.database
-            ) == nil
+            try await KeepTalkingWorkspaceActuator.workspacePlanRecord(
+                for: contextID
+            )(localStore.database) == nil
         )
         #expect(
-            try await KeepTalkingClient.unestablishedWorkspacePlanRecords(
-                on: localStore.database
-            ).count == 1
+            try await KeepTalkingWorkspaceActuator.unestablishedWorkspacePlanRecords()(localStore.database).count == 1
         )
 
         record.recordContext(contextID)
-        try await KeepTalkingClient.saveWorkspacePlanRecord(
-            record,
-            on: localStore.database
-        )
+        try await KeepTalkingWorkspaceActuator.saveWorkspacePlanRecord(
+            record
+        )(localStore.database)
 
         let fetched = try #require(
-            try await KeepTalkingClient.workspacePlanRecord(
-                for: contextID,
-                on: localStore.database
-            )
+            try await KeepTalkingWorkspaceActuator.workspacePlanRecord(
+                for: contextID
+            )(localStore.database)
         )
         #expect(fetched.contextID == contextID)
         #expect(fetched.plan?.contextName == "Paper Workspace")
         #expect(fetched.unboundPeers.count == 1)
         #expect(fetched.pendingActions.count == 2)
         #expect(
-            try await KeepTalkingClient.unestablishedWorkspacePlanRecords(
-                on: localStore.database
-            ).isEmpty
+            try await KeepTalkingWorkspaceActuator.unestablishedWorkspacePlanRecords()(localStore.database).isEmpty
         )
     }
 
@@ -158,32 +150,27 @@ struct WorkspacePlanRecordTests {
             plan: makePlan(peerID: UUID(), createID: UUID(), fromPeerID: UUID())
         )
         record.recordContext(contextID)
-        try await KeepTalkingClient.saveWorkspacePlanRecord(
-            record,
-            on: localStore.database
-        )
+        try await KeepTalkingWorkspaceActuator.saveWorkspacePlanRecord(
+            record
+        )(localStore.database)
 
         // Delete-then-save re-creates the row — the revise-after-complete edge
         // relies on Fluent clearing `_$idExists` on delete.
-        try await KeepTalkingClient.deleteWorkspacePlanRecord(
-            record,
-            on: localStore.database
-        )
+        try await KeepTalkingWorkspaceActuator.deleteWorkspacePlanRecord(
+            record
+        )(localStore.database)
         #expect(
-            try await KeepTalkingClient.workspacePlanRecord(
-                for: contextID,
-                on: localStore.database
-            ) == nil
+            try await KeepTalkingWorkspaceActuator.workspacePlanRecord(
+                for: contextID
+            )(localStore.database) == nil
         )
-        try await KeepTalkingClient.saveWorkspacePlanRecord(
-            record,
-            on: localStore.database
-        )
+        try await KeepTalkingWorkspaceActuator.saveWorkspacePlanRecord(
+            record
+        )(localStore.database)
         #expect(
-            try await KeepTalkingClient.workspacePlanRecord(
-                for: contextID,
-                on: localStore.database
-            ) != nil
+            try await KeepTalkingWorkspaceActuator.workspacePlanRecord(
+                for: contextID
+            )(localStore.database) != nil
         )
 
         try await context.delete(on: localStore.database)
@@ -290,7 +277,7 @@ struct WorkspacePlanRecordTests {
 
         // A local action fulfills the create slot; the peer hosts the action
         // the `.fromPeer` slot expects, matched by label.
-        let localAction = try await KeepTalkingClient.registerAction(
+        let localAction = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "Compile Draft",
@@ -298,10 +285,9 @@ struct WorkspacePlanRecordTests {
                     action: .accessCalendar
                 )
             ),
-            node: selfNode,
-            on: db
-        )
-        _ = try await KeepTalkingClient.registerAction(
+            node: selfNode
+        )(db)
+        _ = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "Review Draft",
@@ -309,9 +295,8 @@ struct WorkspacePlanRecordTests {
                     action: .accessCalendar
                 )
             ),
-            node: peerNode,
-            on: db
-        )
+            node: peerNode
+        )(db)
 
         let peerID = UUID()
         let createID = UUID()
@@ -322,73 +307,75 @@ struct WorkspacePlanRecordTests {
         )
         record.recordContext(contextID)
         try record.recordSlotInvite(peerID)
-        try await KeepTalkingClient.saveWorkspacePlanRecord(record, on: db)
+        try await KeepTalkingWorkspaceActuator.saveWorkspacePlanRecord(record)(db)
 
         // Untrusted → the gate throws and nothing binds.
-        await #expect(throws: KeepTalkingWorkspacePlanError.self) {
-            try await client.bindWorkspacePlanPeer(
+        try await withKeepTalkingClient(client.context) { kt in
+            await #expect(throws: KeepTalkingWorkspacePlanError.self) {
+                try await KeepTalkingWorkspaceActuator.bindWorkspacePlanPeer(
+                    record,
+                    peerID: peerID,
+                    toNodeID: peerNodeID
+                )(kt)
+            }
+            #expect(record.unboundPeers.count == 1)
+
+            // Trust the peer in this context, fulfill the create slot, then bind.
+            let relation = try KeepTalkingNodeRelation(
+                from: selfNode,
+                to: peerNode,
+                relationship: .trusted([context])
+            )
+            try await relation.save(on: db)
+            try await KeepTalkingWorkspaceActuator.fulfillWorkspacePlanSlot(
+                record,
+                planActionID: createID,
+                withActionID: localAction.requireID()
+            )(kt)
+
+            let finalized = try await KeepTalkingWorkspaceActuator.bindWorkspacePlanPeer(
                 record,
                 peerID: peerID,
                 toNodeID: peerNodeID
+            )(kt)
+
+            // Binding consumed the invite; the sweep resolved the `.fromPeer`
+            // slot from the peer's hosted action; the side note keeps it pending.
+            #expect(!finalized)
+            #expect(record.fulfillment.slotInvites.isEmpty)
+            #expect(record.fulfillment.peerBindings[peerID] == peerNodeID)
+            #expect(record.fulfillment.actionFulfillments[fromPeerID] != nil)
+
+            // The role alias landed scoped to this context — the global name is
+            // untouched.
+            #expect(
+                try await KeepTalkingNodesActuator.alias(
+                    for: .node(peerNodeID),
+                    scopeContextID: contextID
+                )(db) == "Reviewer"
+            )
+            #expect(
+                try await KeepTalkingNodesActuator.alias(for: .node(peerNodeID))(db) == nil
+            )
+
+            // The fulfilled create-slot action was granted to the bound peer.
+            let grants =
+                try await KeepTalkingNodeRelationActionRelation
+                .query(on: db)
+                .all()
+            #expect(grants.count == 1)
+
+            // The last pending item completes → delete-on-complete removes the row.
+            record.recordSideNoteApplied("sop")
+            try await KeepTalkingWorkspaceActuator.finalizeWorkspacePlanRecordIfComplete(
+                record
+            )(kt)
+            #expect(
+                try await KeepTalkingWorkspaceActuator.workspacePlanRecord(
+                    for: contextID
+                )(db) == nil
             )
         }
-        #expect(record.unboundPeers.count == 1)
-
-        // Trust the peer in this context, fulfill the create slot, then bind.
-        let relation = try KeepTalkingNodeRelation(
-            from: selfNode,
-            to: peerNode,
-            relationship: .trusted([context])
-        )
-        try await relation.save(on: db)
-        _ = try await client.fulfillWorkspacePlanSlot(
-            record,
-            planActionID: createID,
-            withActionID: localAction.requireID()
-        )
-
-        let finalized = try await client.bindWorkspacePlanPeer(
-            record,
-            peerID: peerID,
-            toNodeID: peerNodeID
-        )
-
-        // Binding consumed the invite; the sweep resolved the `.fromPeer`
-        // slot from the peer's hosted action; the side note keeps it pending.
-        #expect(!finalized)
-        #expect(record.fulfillment.slotInvites.isEmpty)
-        #expect(record.fulfillment.peerBindings[peerID] == peerNodeID)
-        #expect(record.fulfillment.actionFulfillments[fromPeerID] != nil)
-
-        // The role alias landed scoped to this context — the global name is
-        // untouched.
-        #expect(
-            try await KeepTalkingClient.alias(
-                for: .node(peerNodeID),
-                scopeContextID: contextID,
-                on: db
-            ) == "Reviewer"
-        )
-        #expect(
-            try await KeepTalkingClient.alias(for: .node(peerNodeID), on: db) == nil
-        )
-
-        // The fulfilled create-slot action was granted to the bound peer.
-        let grants =
-            try await KeepTalkingNodeRelationActionRelation
-            .query(on: db)
-            .all()
-        #expect(grants.count == 1)
-
-        // The last pending item completes → delete-on-complete removes the row.
-        record.recordSideNoteApplied("sop")
-        _ = try await client.finalizeWorkspacePlanRecordIfComplete(record)
-        #expect(
-            try await KeepTalkingClient.workspacePlanRecord(
-                for: contextID,
-                on: db
-            ) == nil
-        )
     }
 
     @Test("revise prunes invites for dropped peers and keeps survivors")

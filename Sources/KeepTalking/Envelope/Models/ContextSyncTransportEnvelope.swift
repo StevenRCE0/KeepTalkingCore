@@ -18,7 +18,7 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onContextSync(
-        _ handler: @escaping @Sendable (KeepTalkingContextSyncEnvelope) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingContextSyncEnvelope) async throws -> Void
     ) {
         register(KeepTalkingContextSyncEnvelope.self, handler)
     }

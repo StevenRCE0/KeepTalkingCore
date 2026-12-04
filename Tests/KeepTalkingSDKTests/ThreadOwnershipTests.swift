@@ -20,19 +20,31 @@ struct ThreadOwnershipTests {
         try await stored.save(on: store.database)
         try await main.save(on: store.database)
 
-        #expect(try await client.owningThread(for: messages[1].id!, in: contextID)?.id == stored.id)
-        #expect(try await client.owningThread(for: messages[2].id!, in: contextID)?.id == stored.id)
-        #expect(try await client.owningThread(for: messages[5].id!, in: contextID)?.id == main.id)
-        #expect(try await client.owningThread(for: UUID(), in: contextID) == nil)
-        await store.shutdown()
+        try await withKeepTalkingClient(client.context) { kt async throws in
+            #expect(
+                try await KeepTalkingMessagingActuator.owningThread(for: messages[1].id!, in: contextID)(kt)?.id
+                    == stored.id)
+            #expect(
+                try await KeepTalkingMessagingActuator.owningThread(for: messages[2].id!, in: contextID)(kt)?.id
+                    == stored.id)
+            #expect(
+                try await KeepTalkingMessagingActuator.owningThread(for: messages[5].id!, in: contextID)(kt)?.id
+                    == main.id)
+            #expect(try await KeepTalkingMessagingActuator.owningThread(for: UUID(), in: contextID)(kt) == nil)
+            await store.shutdown()
+        }
     }
 
     @Test("setChitterChatter returns false for a row no thread holds")
     func setChitterChatterUnheld() async throws {
         let (client, store, contextID, messages) = try await Self.fixture()
         // No threads at all: nothing owns the row.
-        #expect(try await client.setChitterChatter(messageID: messages[0].id!, in: contextID, marked: true) == false)
-        await store.shutdown()
+        try await withKeepTalkingClient(client.context) { kt async throws in
+            #expect(
+                try await KeepTalkingMessagingActuator.setChitterChatter(
+                    messageID: messages[0].id!, in: contextID, marked: true)(kt) == false)
+            await store.shutdown()
+        }
     }
 
     @Test("thread changes carry the context they happened in")
@@ -47,13 +59,17 @@ struct ThreadOwnershipTests {
         let subscription = client.threadChanges.observe { changes.record($0) }
         defer { subscription.cancel() }
 
-        try await client.toggleChitterChatter(messageID: messages[1].id!, in: thread.id!)
-        #expect(try await client.setChitterChatter(messageID: messages[2].id!, in: contextID, marked: true))
-        try await client.archiveThread(thread.id!)
-        await changes.waitForCount(3)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingMessagingActuator.toggleChitterChatter(messageID: messages[1].id!, in: thread.id!)(kt)
+            #expect(
+                try await KeepTalkingMessagingActuator.setChitterChatter(
+                    messageID: messages[2].id!, in: contextID, marked: true)(kt))
+            try await KeepTalkingMessagingActuator.archiveThread(thread.id!)(kt)
+            await changes.waitForCount(3)
 
-        #expect(changes.snapshot == [contextID, contextID, contextID])
-        await store.shutdown()
+            #expect(changes.snapshot == [contextID, contextID, contextID])
+            await store.shutdown()
+        }
     }
 
     private static func fixture() async throws -> (

@@ -28,35 +28,24 @@ public final class KeepTalkingVoiceTranscriptLine: Model, @unchecked Sendable {
     @ID(key: .id)
     public var id: UUID?
 
-    /// The shared voice-session id this line belongs to. Plain field (no FK) so
-    /// the line stands alone — the in-memory call record is keyed by this id.
     @Field(key: "session")
     public var sessionID: UUID
 
-    /// Denormalised context id (plain field, no FK) so lines can be scoped/queried
-    /// by context without a join and without depending on the context row.
     @Field(key: "context")
     public var contextID: UUID
 
-    /// The node that spoke and transcribed this line (the sole author).
     @Field(key: "author")
     public var author: UUID
 
     @Field(key: "text")
     public var text: String
 
-    /// Who produced this line, reusing `KeepTalkingContextMessage.Sender`:
-    /// `.node(id)` for a human's mic, `.autonomous(name:node:)` for the agent's
-    /// spoken reply — the `name` carries the agent's wake keyword so peers render
-    /// it without any extra lookup. Replaces the old `.local`/`.realtime` source.
     @Field(key: "sender")
     public var sender: KeepTalkingContextMessage.Sender
 
     @Field(key: "timestamp")
     public var timestamp: Date
 
-    /// Per-(session, author) monotonic cursor. Lets a peer request "author X's
-    /// lines since N" for incremental gap-fetch, and (author, sequence) dedups.
     @Field(key: "sequence")
     public var sequence: Int
 
@@ -156,9 +145,7 @@ public struct KeepTalkingVoiceTranscriptSessionSummary: Sendable, Equatable {
     public let lineCount: Int
     public let firstAt: Date
     public let lastAt: Date
-    /// Distinct speakers in first-spoken order (node ids; map via alias lookup).
     public let authors: [UUID]
-    /// Sum of the lines' text bytes — an approximate size for the listing.
     public let textByteCount: Int
 
     public init(

@@ -116,7 +116,6 @@ extension SkillManager {
         let referenceIndex = manifestContext.referencesFiles.joined(separator: "\n")
         let assetIndex = manifestContext.assets.joined(separator: "\n")
 
-        // Build accessible directories list from parameters that look like paths
         let directoryParams = bundle.parameters.filter { _, value in
             value.hasPrefix("/") && FileManager.default.fileExists(atPath: value)
         }

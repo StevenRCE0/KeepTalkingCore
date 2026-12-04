@@ -34,8 +34,6 @@ public struct KeepTalkingOneTimeBlobRef: Codable, Sendable {
 /// sealed to the recipient via the existing asym pathway; chunks are encrypted
 /// with that key (AES-GCM, random nonce per chunk → integrity per chunk).
 enum KeepTalkingOneTimeBlobCrypto {
-    /// Plaintext chunk size. Ciphertext adds a nonce and tag, and the
-    /// transport's seal a little more, still well under a blob-stream frame.
     static let plaintextChunkSize = 128 * 1024
 
     static func generateKey() -> SymmetricKey {

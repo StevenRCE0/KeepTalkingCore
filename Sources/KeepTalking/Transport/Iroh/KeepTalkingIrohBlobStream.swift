@@ -78,7 +78,6 @@ extension KeepTalkingIrohTransportHost {
         for (id, kind) in targets { ensureLink(to: id, kind: kind) }
     }
 
-    /// How long opening a blob transfer waits for a link to the member.
     static let blobLinkTimeout: Duration = .seconds(20)
 
     /// Opens a blob transfer to `node`, a member of `topic`: asks for a peer

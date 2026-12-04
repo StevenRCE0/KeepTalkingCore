@@ -2,21 +2,16 @@ import AIProxy
 import FluentKit
 import Foundation
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
 
     // MARK: - Decay constants
 
-    /// Exponential decay applied to messages inside the live (contextMain) thread.
-    /// A smaller value means messages reach further back before falling off.
     static let contextMainDecayLambda: Double = 0.015
 
-    /// Exponential decay applied to messages inside completed (stored/archived) threads.
     static let storedThreadDecayLambda: Double = 0.03
 
-    /// Maximum messages taken from the live thread  (= floor(1 / λ₀)).
-    static let contextMainMessageBudget: Int = 80  // floor(1/0.05)
+    static let contextMainMessageBudget: Int = 80
 
-    /// Shared message budget across all completed threads  (= floor(1 / λ₁) * 1.5, rounded).
     static let storedTotalMessageBudget: Int = 100
 
     // MARK: - Context transcript
@@ -24,20 +19,21 @@ extension KeepTalkingClient {
     /// Loads threads + messages for `context` and applies decay-weighted selection,
     /// returning the raw grouped result for use by both the metadata formatter and the
     /// message-list builder.
-    func loadContextSelection(
+    @KeepTalkingOperation
+    private static func loadContextSelection(
+        _ kt: KeepTalkingClientContext,
         contextID: UUID
     ) async throws -> (
         allMessages: [KeepTalkingContextMessage],
         threadedSegments: [(thread: KeepTalkingThread, messages: [KeepTalkingContextMessage])],
         selected: [(thread: KeepTalkingThread?, messages: [KeepTalkingContextMessage])]
     ) {
-        let threads = try await KeepTalkingThread.query(on: localStore.database)
+        let threads = try await KeepTalkingThread.query(on: kt.localStore.database)
             .filter(\.$context.$id, .equal, contextID)
             .all()
 
-        // Ranges resolve by position, so read in the order threads are cut in.
         let allMessages = try await KeepTalkingContextMessage.query(
-            on: localStore.database
+            on: kt.localStore.database
         )
         .filter(\.$context.$id, .equal, contextID)
         .all()
@@ -61,7 +57,9 @@ extension KeepTalkingClient {
 
     /// Returns metadata-only context string (thread map, node names, attachments, action stubs).
     /// Conversation messages are excluded — use `agentContextMessages` for those.
-    func agentContextTranscript(
+    @KeepTalkingOperation
+    private static func agentContextTranscript(
+        _ kt: KeepTalkingClientContext,
         _ context: KeepTalkingContext,
         actionStubs: [KeepTalkingActionStub],
         remoteActionCreationEntries: [KeepTalkingActionCreationCatalogEntry] = []
@@ -70,7 +68,7 @@ extension KeepTalkingClient {
             context,
             actionStubs: actionStubs,
             remoteActionCreationEntries: remoteActionCreationEntries
-        )
+        )(kt)
         return [parts.perTurn, parts.stable].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
@@ -83,7 +81,9 @@ extension KeepTalkingClient {
     ///
     /// `threadMap` overrides the legacy decay-selection thread map; `nodeMessages`
     /// overrides the messages node names are collected from.
-    func agentContextTranscriptParts(
+    @KeepTalkingOperation
+    private static func agentContextTranscriptParts(
+        _ kt: KeepTalkingClientContext,
         _ context: KeepTalkingContext,
         actionStubs: [KeepTalkingActionStub],
         remoteActionCreationEntries: [KeepTalkingActionCreationCatalogEntry] = [],
@@ -93,9 +93,7 @@ extension KeepTalkingClient {
         guard let contextID = context.id else {
             return ("", "")
         }
-        // Scoped view: this context's per-context aliases overlay the global
-        // ones for every name the transcript renders.
-        let aliasLookup = try await aliasLookup().scoped(to: contextID)
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.localStore.database).scoped(to: contextID)
 
         let threadMapSummary: String
         let allSelectedMessages: [KeepTalkingContextMessage]
@@ -105,7 +103,7 @@ extension KeepTalkingClient {
         } else {
             let (_, threadedSegments, selectedMessages) = try await loadContextSelection(
                 contextID: contextID
-            )
+            )(kt)
             threadMapSummary = renderThreadMapSummary(
                 segments: threadedSegments,
                 aliasLookup: aliasLookup
@@ -113,14 +111,13 @@ extension KeepTalkingClient {
             allSelectedMessages = selectedMessages.flatMap(\.messages)
         }
 
-        // --- Attachment summary ---
         let attachmentCount = try await KeepTalkingContextAttachment.query(
-            on: localStore.database
+            on: kt.localStore.database
         )
         .filter(\.$context.$id, .equal, contextID)
         .count()
         let recentAttachmentNames = try await KeepTalkingContextAttachment.query(
-            on: localStore.database
+            on: kt.localStore.database
         )
         .filter(\.$context.$id, .equal, contextID)
         .sort(\.$createdAt, .descending)
@@ -142,12 +139,11 @@ extension KeepTalkingClient {
             attachmentSummary = ""
         }
 
-        // --- Voice call transcript summary ---
-        // Transcripts stay in the database and are exposed to the agent as
-        // virtual attachments (attachment_id == the call's session id), read via
-        // the same context-attachment tools.
         let transcriptSessions =
-            (try? await voiceTranscriptSessionSummaries(in: contextID)) ?? []
+            (try? await KeepTalkingVoiceActuator.voiceTranscriptSessionSummaries(
+                in: contextID
+            )(kt.localStore.database))
+            ?? []
         let voiceTranscriptSummary: String
         if !transcriptSessions.isEmpty {
             let transcriptDate = DateFormatter()
@@ -165,16 +161,15 @@ extension KeepTalkingClient {
             voiceTranscriptSummary = ""
         }
 
-        // --- Node name summary (derived from selected messages) ---
         let nodeNameSummary = renderNodeNameSummary(
             nodeIDs: nodeIDs ?? Self.senderNodeIDs(allSelectedMessages),
             aliasLookup: aliasLookup
-        )
+        )(kt)
         let actionNodeSummary = renderActionNodeSummary(actionStubs, aliasLookup: aliasLookup)
         let actionCreationPeerSummary = renderActionCreationPeerSummary(
             remoteActionCreationEntries,
             aliasLookup: aliasLookup
-        )
+        )(kt)
 
         let perTurn = [threadMapSummary, nodeNameSummary, attachmentSummary, voiceTranscriptSummary]
             .filter { !$0.isEmpty }
@@ -182,13 +177,16 @@ extension KeepTalkingClient {
         let stable = [actionNodeSummary, actionCreationPeerSummary]
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
+
         return (stable, perTurn)
     }
 
     /// Returns the decay-weighted conversation history as proper API messages,
     /// filtering out intermediate/noise messages. Insert between the system message
     /// and the current user message in the request messages array.
-    func agentContextMessages(
+    @KeepTalkingOperation
+    private static func agentContextMessages(
+        _ kt: KeepTalkingClientContext,
         _ context: KeepTalkingContext,
         excludingMessageID: UUID? = nil,
         excludingAgentTurnID: UUID? = nil
@@ -197,7 +195,9 @@ extension KeepTalkingClient {
             return []
         }
 
-        let (_, _, selected) = try await loadContextSelection(contextID: contextID)
+        let (_, _, selected) = try await loadContextSelection(
+            contextID: contextID
+        )(kt)
 
         return selected.flatMap(\.messages).compactMap { message -> AIMessage? in
             if let excludeID = excludingMessageID, message.id == excludeID {
@@ -213,14 +213,6 @@ extension KeepTalkingClient {
                 case .autonomous:
                     return .assistant(message.content)
                 case .node(let nodeID):
-                    // Unaliased nodes read as their friendly name, not a raw
-                    // UUID: this prefix is on EVERY message, so a wall of hex
-                    // both drowns the transcript and gives the model 36
-                    // characters per line it can misread as meaningful.
-                    // The HANDLE, never the alias: an alias is user-editable
-                    // free text that `UUIDFriendlyName.resolve` cannot decode,
-                    // so attributing a message to one would name a speaker the
-                    // agent then cannot refer to.
                     let name = nodeID.friendlyNameToken
                     return .user("[\(name)] \(message.content)")
             }
@@ -231,7 +223,7 @@ extension KeepTalkingClient {
 
     /// Groups all context messages into ordered (thread, [message]) pairs.
     /// Threads without any messages are omitted.
-    private func buildThreadedSegments(
+    private static func buildThreadedSegments(
         threads: [KeepTalkingThread],
         allMessages: [KeepTalkingContextMessage]
     ) -> [(thread: KeepTalkingThread, messages: [KeepTalkingContextMessage])] {
@@ -250,7 +242,6 @@ extension KeepTalkingClient {
         var result: [(thread: KeepTalkingThread, messages: [KeepTalkingContextMessage])] = []
         for (thread, range) in sorted {
             let slice = Array(allMessages[range])
-            // Exclude chitter-chatter messages from the prompt.
             let chitterSet = Set(thread.chitterChatter)
             let filtered = slice.filter { msg in
                 guard let id = msg.id else { return true }
@@ -268,7 +259,7 @@ extension KeepTalkingClient {
     /// - contextMain: takes up to `contextMainMessageBudget` tail messages with λ₀ decay.
     /// - stored/archived: all threads share `storedTotalMessageBudget` tail messages with λ₁ decay;
     ///   each individual thread receives a proportional slice.
-    private func decayWeightedSelection(
+    private static func decayWeightedSelection(
         segments: [(thread: KeepTalkingThread, messages: [KeepTalkingContextMessage])]
     ) -> [(thread: KeepTalkingThread?, messages: [KeepTalkingContextMessage])] {
         let λ₀ = Self.contextMainDecayLambda
@@ -277,7 +268,7 @@ extension KeepTalkingClient {
         /// Number of tail messages to keep for a thread with a given decay λ and budget cap.
         /// Uses `ceil(-ln(0.01) / λ)` — the position at which the weight drops below 1 %.
         func tailCount(lambda: Double, cap: Int, available: Int) -> Int {
-            let depth = Int(ceil(-Foundation.log(0.01) / lambda))  // ~99 % of cumulative weight
+            let depth = Int(ceil(-Foundation.log(0.01) / lambda))
             return min(cap, min(depth, available))
         }
 
@@ -308,7 +299,7 @@ extension KeepTalkingClient {
 
     // MARK: - Thread rendering helpers
 
-    func threadTopicName(
+    static func threadTopicName(
         for thread: KeepTalkingThread,
         messages: [KeepTalkingContextMessage],
         aliasLookup: KeepTalkingAliasLookup
@@ -328,7 +319,7 @@ extension KeepTalkingClient {
         return derivedThreadTopic(from: messages)
     }
 
-    private func derivedThreadTopic(
+    private static func derivedThreadTopic(
         from messages: [KeepTalkingContextMessage]
     ) -> String {
         for message in messages.reversed() where message.type == .message {
@@ -340,7 +331,7 @@ extension KeepTalkingClient {
         return "untitled"
     }
 
-    private func normalizedTopicSnippet(_ raw: String) -> String {
+    private static func normalizedTopicSnippet(_ raw: String) -> String {
         let collapsedWhitespace =
             raw
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -365,8 +356,7 @@ extension KeepTalkingClient {
         return words.prefix(6).joined(separator: " ")
     }
 
-    /// Renders a single-line thread topic map injected before the transcript.
-    func renderThreadMapSummary(
+    static func renderThreadMapSummary(
         segments: [(thread: KeepTalkingThread, messages: [KeepTalkingContextMessage])],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
@@ -427,7 +417,7 @@ extension KeepTalkingClient {
         }.joined(separator: "; ")
     }
 
-    func renderActionNodeSummary(
+    static func renderActionNodeSummary(
         _ stubs: [KeepTalkingActionStub],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
@@ -468,12 +458,15 @@ extension KeepTalkingClient {
             """
     }
 
-    func renderActionCreationPeerSummary(
+    @KeepTalkingOperation
+    private static func renderActionCreationPeerSummary(
+        _ kt: KeepTalkingClientContext,
         _ entries: [KeepTalkingActionCreationCatalogEntry],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
-        let currentNodeName = config.node.friendlyNameToken
-        let currentAlias = aliasLookup.alias(for: .node(config.node))
+        let localNode = kt.config.node
+        let currentNodeName = localNode.friendlyNameToken
+        let currentAlias = aliasLookup.alias(for: .node(localNode))
         let currentAliasSuffix = currentAlias.map { "  (\($0))" } ?? ""
         var lines = ["- node: \(currentNodeName)\(currentAliasSuffix)  (current)"]
 
@@ -485,7 +478,7 @@ extension KeepTalkingClient {
         }
 
         return """
-            Action-creation nodes (pass a node's name as `node_id` on \(Self.createActionToolFunctionName)):
+            Action-creation nodes (pass a node's name as `node_id` on \(createActionToolFunctionName)):
             \(lines.joined(separator: "\n"))
             """
     }
@@ -519,26 +512,31 @@ extension KeepTalkingClient {
         )
     }
 
-    func renderNodeNameSummary(
+    @KeepTalkingOperation
+    private static func renderNodeNameSummary(
+        _ kt: KeepTalkingClientContext,
         recentMessages: [KeepTalkingContextMessage],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
-        renderNodeNameSummary(nodeIDs: Self.senderNodeIDs(recentMessages), aliasLookup: aliasLookup)
+        renderNodeNameSummary(
+            nodeIDs: senderNodeIDs(recentMessages),
+            aliasLookup: aliasLookup
+        )(kt)
     }
 
-    func renderNodeNameSummary(
+    @KeepTalkingOperation
+    private static func renderNodeNameSummary(
+        _ kt: KeepTalkingClientContext,
         nodeIDs senderNodeIDs: Set<UUID>,
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
+        let localNode = kt.config.node
         var nodeIDs = senderNodeIDs
-        nodeIDs.insert(config.node)
+        nodeIDs.insert(localNode)
 
         let sortedNodeIDs = nodeIDs.sorted { $0.uuidString < $1.uuidString }
         let lines = sortedNodeIDs.map { nodeID in
-            let prefix = nodeID == config.node ? "current_node" : "node"
-            // A node is ALWAYS listed by its handle. Its alias, when the user
-            // has set one, rides alongside as a description — it is a label,
-            // not an identifier, and cannot be resolved back to a node.
+            let prefix = nodeID == localNode ? "current_node" : "node"
             let alias = aliasLookup.alias(for: .node(nodeID))
             let aliasSuffix = alias.map { "  (\($0))" } ?? ""
             return "- \(prefix): \(nodeID.friendlyNameToken)\(aliasSuffix)"
@@ -551,39 +549,19 @@ extension KeepTalkingClient {
             """
     }
 
-    // MARK: - Voice routing context
-
-    /// Text-only context block injected into the audio bridge's `extractIntent`
-    /// turn. The audio model uses it both to route accurately AND to answer
-    /// simple things directly without a round trip to the main agent — so it
-    /// carries real conversation content, not just a routing hint. Never throws —
-    /// any fetch failure produces an empty string so the bridge always has
-    /// *something* to inject (even if it's blank).
-    ///
-    /// Sections (all bounded):
-    /// - Environment (local time / timezone / platform)
-    /// - Conversation thread topics (what's been discussed)
-    /// - Known participant names
-    /// - Recent conversation tail (~8 turns, per-message capped)
-    /// - Ongoing voice transcript lines (~20 lines) — omitted when `sessionID` is nil
-    public func voiceRoutingContext(
+    @KeepTalkingOperation(.public)
+    private static func voiceRoutingContext(
+        _ kt: KeepTalkingClientContext,
         contextID: UUID,
         sessionID: UUID?
     ) async -> String {
+        let db = kt.localStore.database
         var sections: [String] = []
 
-        // --- Environment ---
-        // Ground the bridge in the same local time / timezone / platform the
-        // main agent sees, so spoken answers and routing decisions can reason
-        // about "now" correctly instead of being time-blind.
         sections.append("Environment:\n\(KeepTalkingEnvironmentContext.summaryLine())")
 
-        // --- Side notes ---
-        // Persistent context notes the main agent maintains (key/value pairs).
-        // The audio bridge needs them to route intelligently — e.g. a note
-        // "Current project: X" should inform which requests get delegated.
         let activeSideNotes =
-            (try? await KeepTalkingSideNote.query(on: localStore.database)
+            (try? await KeepTalkingSideNote.query(on: db)
                 .filter(\.$context.$id, .equal, contextID)
                 .filter(\.$isArchived == false)
                 .sort(\.$updatedAt, .descending)
@@ -600,35 +578,36 @@ extension KeepTalkingClient {
                 appear here. To create, update, or archive a note, delegate the request \
                 to the backend agent.
                 \(body)
-                """)
+                """
+            )
         }
 
-        // --- Conversation-derived sections (single load) ---
-        // One load feeds thread topics, participant names, and the recent tail —
-        // the situational picture the model needs to answer in place.
-        let nameLookup = (try? await aliasLookup())?.scoped(to: contextID)
+        let nameLookup = (try? await KeepTalkingNodesActuator.aliasLookup()(db))?.scoped(to: contextID)
         if let aliasLookup = nameLookup,
             let (allMessages, threadedSegments, _) = try? await loadContextSelection(
-                contextID: contextID)
+                contextID: contextID
+            )(kt)
         {
-            // Thread topics — lets the model tell a follow-up from a new request.
             let threadMap = renderThreadMapSummary(
-                segments: threadedSegments, aliasLookup: aliasLookup)
+                segments: threadedSegments,
+                aliasLookup: aliasLookup
+            )
             if !threadMap.isEmpty { sections.append(threadMap) }
 
-            // Participant names — so it can attribute and answer "who" questions.
             let nodeNames = renderNodeNameSummary(
-                recentMessages: allMessages, aliasLookup: aliasLookup)
+                recentMessages: allMessages,
+                aliasLookup: aliasLookup
+            )(kt)
             if !nodeNames.isEmpty { sections.append(nodeNames) }
 
-            // Recent conversation tail — actual message content.
             let tail = voiceRoutingTail(messages: allMessages, aliasLookup: aliasLookup)
             if !tail.isEmpty { sections.append(tail) }
         }
 
-        // --- Ongoing voice transcript ---
         if let sessionID,
-            let lines = try? await loadVoiceTranscriptLines(forSession: sessionID),
+            let lines = try? await KeepTalkingVoiceActuator.loadVoiceTranscriptLines(
+                forSession: sessionID
+            )(db),
             !lines.isEmpty
         {
             let recent = lines.suffix(20)
@@ -648,12 +627,7 @@ extension KeepTalkingClient {
         return sections.joined(separator: "\n\n")
     }
 
-    /// Formats the recent conversation tail for the audio bridge. Pure — takes
-    /// pre-loaded, timestamp-sorted messages (so the tail is always the most
-    /// recent turns regardless of thread structure). Keeps the last 8 `.message`
-    /// turns, each capped independently so a long earlier turn can't starve the
-    /// most recent — and most relevant — ones the way a shared budget would.
-    private func voiceRoutingTail(
+    private static func voiceRoutingTail(
         messages: [KeepTalkingContextMessage],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
@@ -682,7 +656,7 @@ extension KeepTalkingClient {
 
     // MARK: - Shared utilities
 
-    func previewList(_ values: [String], maxItems: Int) -> String {
+    static func previewList(_ values: [String], maxItems: Int) -> String {
         guard !values.isEmpty else {
             return "<none>"
         }
@@ -693,11 +667,11 @@ extension KeepTalkingClient {
         return "\(preview), ...[\(values.count - maxItems) more]"
     }
 
-    func clipped(_ text: String, maxCharacters: Int) -> String {
+    static func clipped(_ text: String, maxCharacters: Int) -> String {
         skillCatalogContextLoader.clipped(text, maxCharacters: maxCharacters)
     }
 
-    func jsonString(_ object: Any) -> String {
+    static func jsonString(_ object: Any) -> String {
         guard JSONSerialization.isValidJSONObject(object) else {
             return "{\"ok\":false,\"error\":\"invalid_json_object\"}"
         }

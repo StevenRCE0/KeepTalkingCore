@@ -58,25 +58,13 @@ public struct KTPPKindDeclaration: Codable, Sendable, Equatable {
     public var scopeSchema: Value?
     public var defaultScope: Value?
     public var subTools: [KTPPSubTool]?
-    /// Resources this kind exposes, declared beside its tools in MCP's
-    /// `resources/list` shape — for a plugin wrapping an MCP server, the
-    /// server resources it forwards. Read through the plugin-resources meta
-    /// tool; never fetched behind a call.
     public var resources: [KTPPResourceDeclaration]?
-    /// Directioned file objects this kind consumes/produces (§3.3 of the
-    /// resources design doc). Absent = the kind does no file IO.
     public var objects: [KTPPObjectDeclaration]?
-    /// Capabilities from the FIXED `KTPPPluginCapability` vocabulary this kind
-    /// needs. The declaration is the kind-level ceiling; instances may narrow
-    /// it via the reserved `capabilities` scope key.
     public var capabilities: [String]?
     public var remoteAuthorisable: Bool?
     public var blockingAuthorisation: Bool?
     public var access: KTPPAccessDeclaration?
 
-    /// The recognized declared capability set: `capabilities` filtered to the
-    /// fixed vocabulary (unknown tokens dropped — a plugin bug or a newer
-    /// plugin's token must not widen anything).
     public var declaredCapabilities: Set<KTPPPluginCapability> {
         Set((capabilities ?? []).compactMap(KTPPPluginCapability.init(rawValue:)))
     }
@@ -100,17 +88,11 @@ public struct KTPPSubTool: Codable, Sendable, Equatable {
 /// choices the plugin supplies at form time, or standard JSON Schema `enum`
 /// (`items.enum` for arrays) for fixed ones.
 public struct KTPPScopeOptionsSpec: Sendable, Equatable {
-    /// The schema keyword a scope key declares live options with.
     public static let keyword = "x-ktpp-options"
 
-    /// The plugin answers scope-options requests for this key.
     public var isLive: Bool
-    /// Values outside the offered choices may be entered by hand. Defaults to
-    /// true for live options and false for a fixed `enum`.
     public var allowsCustom: Bool
-    /// The key takes a list of choices (`type: array`) rather than one.
     public var isMultiple: Bool
-    /// Choices fixed in the schema itself.
     public var fixedChoices: [Value]
 
     /// The spec for `key`, or nil when the key offers no choices.
@@ -157,19 +139,15 @@ public struct KTPPScopeOptionsRequest: Codable, Sendable {
 /// call and the plugin re-enforces — an option grants nothing by itself.
 public struct KTPPScopeOption: Codable, Sendable, Hashable, Identifiable {
     public struct Icon: Codable, Sendable, Hashable {
-        /// An SF Symbol name.
         public var symbol: String?
-        /// An application bundle identifier; the host draws that app's icon.
         public var app: String?
     }
 
     public var value: Value
     public var label: String
     public var detail: String?
-    /// Section the choice is listed under ("Open now", "Installed", …).
     public var group: String?
     public var icon: Icon?
-    /// A short warning shown with the choice ("can run any shell command").
     public var caution: String?
 
     public var id: Value { value }
@@ -220,7 +198,6 @@ public struct KTPPScopeOptionsResult: Codable, Sendable {
 /// and drives input staging / output-slot minting for plugin calls.
 public struct KTPPObjectDeclaration: Codable, Sendable, Equatable {
     public var name: String
-    /// "input" | "output" | "inout" (`KeepTalkingResourceDirection` raw values).
     public var direction: String
     public var description: String?
 
@@ -301,24 +278,12 @@ public struct KTPPResourceReadResult: Codable, Sendable {
 /// SDK does direct local IO on the path and OBSCURES it from handler code,
 /// which sees only handles + streams (DESIGN_PLUGIN_RESOURCES_ACT.md §3.2).
 public struct KTPPResourceEntry: Codable, Sendable, Equatable {
-    /// `KT_<KIND>_<HEX>` — identical to the manifest entry's `envKey`, so the
-    /// orchestrating agent, a skill's `$KT_…` env var, and a plugin entry all
-    /// name the same resource with the same token.
     public var handle: String
-    /// Resource family: "attachment" | "otb" | "fs".
     public var kind: String
-    /// `.read` (input) or `.write` (output slot the host harvests after the
-    /// call) — typed at the wire boundary; encodes as "read"/"write".
     public var direction: KTResourceManifest.Direction
-    /// Sanitized display name (host-side control-character strip).
     public var name: String
-    /// The declared SVO object this resource binds to, when any.
     public var objectName: String?
-    /// Resolved absolute path on this host — SDK-private on the plugin side,
-    /// never surfaced to handler code. Absent for fs-reached entries (none in
-    /// v1). Local-socket only; node-to-node envelopes never carry it.
     public var path: String?
-    /// Directory resources (collection slots / staged dirs) take child files.
     public var isDirectory: Bool
 
     public init(
@@ -379,9 +344,8 @@ public struct KTPPCallRequest: Codable, Sendable {
     public var callerNodeID: String
     public var kindName: String
     public var tool: String?
-    public var arguments: Value  // object
+    public var arguments: Value
     public var instance: KTPPInstanceRef
-    /// Resources provisioned for this call (§3.1 of the resources design doc).
     public var resources: KTPPResources?
     public var authorization: KeepTalkingAttestation?
 }
@@ -394,7 +358,6 @@ public struct KTPPInstanceRef: Codable, Sendable {
 /// Units of one declared meter a call consumed, reported by the plugin.
 public struct KTPPMeterUsage: Codable, Sendable, Equatable {
     public var meter: String
-    /// Whole units of the meter's declared quantum.
     public var units: Int
 
     public init(meter: String, units: Int) {
@@ -408,7 +371,7 @@ public struct KTPPMeterUsage: Codable, Sendable, Equatable {
 /// produces one.
 public struct KTPPCallResult: Codable, Sendable {
     public var requestID: String
-    public var content: Value  // array of Tool.Content-shaped objects
+    public var content: Value
     public var isError: Bool
     public var usage: [KTPPMeterUsage]?
     public var receipt: KeepTalkingAttestation?
@@ -421,15 +384,10 @@ public struct KTPPCallResult: Codable, Sendable {
 /// always local to the plugin's host node; remote callers contribute
 /// attribution only (resources design doc §4.2).
 public struct KTPPActRequest: Codable, Sendable {
-    /// The in-flight call's `requestID` this turn is bound to.
     public var requestID: String
     public var task: String
-    /// Extra system guidance, appended to the host's plugin-ACT preamble.
     public var system: String?
-    /// Resource handles FROM THIS CALL's `resources` block whose (text) content
-    /// the host injects into the transcript.
     public var attachments: [String]?
-    /// "text" (default) | "json".
     public var expects: String?
     public var maxOutputTokens: Int?
 }
@@ -473,8 +431,6 @@ public struct KTPPActElucidation: Codable, Sendable {
 
 /// plugin → host `ProposeAction` payload.
 public struct KTPPActionCreateRequest: Codable, Sendable {
-    /// The proposing plugin (its `Hello.name`); it may only propose its own
-    /// kinds.
     public var pluginName: String
     public var kindName: String
     public var suggestedName: String?
@@ -497,7 +453,7 @@ public struct KTPPUIAddActionRequest: Codable, Sendable {
 
 /// host → plugin response: what the user decided.
 public struct KTPPActionCreateResult: Codable, Sendable {
-    public var status: String  // "created" | "declined" | "unsupported"
+    public var status: String
     public var actionID: String?
     public var message: String?
 }

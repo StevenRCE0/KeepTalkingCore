@@ -9,8 +9,6 @@ struct ThreadSearchHit: Sendable {
     let threadID: String
     let label: String
     let score: Double
-    /// The ranker's excerpt: all a caller gets of a peer's thread in a
-    /// context it doesn't hold.
     let excerpt: String
     let nodeID: String
     let nodeLabel: String
@@ -20,10 +18,8 @@ struct ThreadSearchHit: Sendable {
 struct RetrievedThread: Sendable {
     let thread: OrchestratedThread
     let score: Double
-    /// False when its oldest rows were past the read ceiling and left unread.
     let complete: Bool
 
-    /// What its substantive rows cost verbatim.
     var tokens: Int {
         thread.substantiveRows.reduce(24) { $0 + AIMessage.approximateTokens($1.line) + 1 }
     }
@@ -72,17 +68,16 @@ extension ThreadSearchHandOver {
     }
 
     func consult(
-        _ threads: [RetrievedThread], query: String, on client: KeepTalkingClient
+        _ kt: KeepTalkingClientContext, _ threads: [RetrievedThread], query: String
     ) async -> ThreadConsultResolution? {
         guard !threads.isEmpty else { return nil }
-        // Chronological labels, so a chunk's text depends only on its threads.
         let labelled = threads.sorted(by: RetrievedThread.chronological).enumerated()
             .map { (label: "t\($0.offset + 1)", thread: $0.element.thread) }
-        return await client.consult(
-            KeepTalkingClient.consultChunks(labelled, targetTokens: consultant.chunkTokens),
+        return await KeepTalkingOrchestrationActuator.consult(
+            KeepTalkingOrchestrationActuator.consultChunks(labelled, targetTokens: consultant.chunkTokens),
             brief: .search(query: query, userPrompt: userPrompt),
             with: consultant
-        )
+        )(kt)
     }
 
     func toolResult(
@@ -173,19 +168,21 @@ extension ThreadSearchHandOver {
 
 // MARK: - Reading, and remembering what was revealed
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
     /// A thread's `.message` rows, read by key from its newest edge until
     /// `ceilingTokens` — never the whole context. Nil when the thread is not
     /// stored here (a peer's, in a context this node doesn't hold).
-    func retrievedThread(
+    @KeepTalkingOperation
+    private static func retrievedThread(
+        _ kt: KeepTalkingClientContext,
         _ threadID: UUID,
         score: Double,
         aliasLookup: KeepTalkingAliasLookup,
         ceilingTokens: Int
     ) async throws -> RetrievedThread? {
-        let database = localStore.database
+        let database = kt.localStore.database
         guard let thread = try await KeepTalkingThread.find(threadID, on: database),
-            let range = try await Self.threadRange(threadID, on: database)
+            let range = try await KeepTalkingMessagingActuator.threadRange(threadID)(database)
         else { return nil }
         let contextID = thread.$context.id
         var newestFirst: [KeepTalkingContextMessage] = []
@@ -193,17 +190,22 @@ extension KeepTalkingClient {
         var complete = true
         var cursor = range
         pages: while true {
-            let page = try await Self.messagePage(
-                in: contextID, range: cursor, direction: .backward,
-                limit: Self.documentPageSize, attachments: .none, on: database
-            )
+            let page = try await KeepTalkingMessagingActuator.messagePage(
+                in: contextID,
+                range: cursor,
+                direction: .backward,
+                limit: KeepTalkingSemantics.documentPageSize,
+                attachments: .none
+            )(database)
             for message in page.messages.reversed() {
                 guard spent < ceilingTokens else {
                     complete = false
                     break pages
                 }
                 newestFirst.append(message)
-                if message.type == .message { spent += AIMessage.approximateTokens(message.content) + 8 }
+                if message.type == .message {
+                    spent += AIMessage.approximateTokens(message.content) + 8
+                }
             }
             guard page.hasMore, let first = page.firstKey else { break }
             cursor = cursor.before(first)
@@ -212,6 +214,7 @@ extension KeepTalkingClient {
         let chitter = Set(thread.chitterChatter)
         let rows = messages.compactMap { message -> OrchestratedRow? in
             guard let id = message.id, message.type == .message else { return nil }
+
             return OrchestratedRow(
                 id: id,
                 timestamp: message.timestamp,
@@ -222,6 +225,7 @@ extension KeepTalkingClient {
             )
         }
         guard !rows.isEmpty else { return nil }
+
         return RetrievedThread(
             thread: OrchestratedThread(
                 threadID: threadID,
@@ -243,18 +247,21 @@ extension KeepTalkingClient {
                 var header =
                     "— thread \"\(retrieved.thread.name)\" · \(retrieved.thread.rows.count) messages · \(dateRange(of: retrieved.thread))"
                 if !retrieved.complete { header += " · newest rows only, older ones not read" }
-                return ([header] + retrieved.thread.substantiveRows.map(\.line)).joined(separator: "\n")
+                return ([header] + retrieved.thread.substantiveRows.map(\.line)).joined(
+                    separator: "\n"
+                )
             }
             .joined(separator: "\n\n")
     }
 
-    /// A search's Output row: the threads it revealed, sealed to this node,
-    /// right after the search's own row — so the next turn's first pass
-    /// carries them again. The parameter holds comma-separated thread ids.
     public static let revealedThreadsParameter = "revealed_threads"
 
-    func publishRevealedThreads(
-        _ threadIDs: [UUID], query: String, publisher: AIOrchestrator.ToolHintPublisher?
+    @KeepTalkingOperation
+    private static func publishRevealedThreads(
+        _ kt: KeepTalkingClientContext,
+        _ threadIDs: [UUID],
+        query: String,
+        publisher: AIOrchestrator.ToolHintPublisher?
     ) async {
         guard let publisher, !threadIDs.isEmpty else { return }
         let name = String(query.prefix(80))
@@ -262,43 +269,55 @@ extension KeepTalkingClient {
             try await publisher(
                 name,
                 .intermediate(
-                    hint: "Output", targetNodeID: nil, actionID: nil, actionName: name, sealedParameters: nil),
+                    hint: "Output",
+                    targetNodeID: nil,
+                    actionID: nil,
+                    actionName: name,
+                    sealedParameters: nil
+                ),
                 [
                     "query": query,
-                    Self.revealedThreadsParameter: threadIDs.map { $0.uuidString.lowercased() }.joined(separator: ","),
+                    revealedThreadsParameter: threadIDs.map { $0.uuidString.lowercased() }.joined(
+                        separator: ","
+                    ),
                 ]
             )
         } catch {
-            onLog?("[search-threads] recording revealed threads failed error=\(error.localizedDescription)")
+            kt.onLog?(
+                "[search-threads] recording revealed threads failed error=\(error.localizedDescription)"
+            )
         }
     }
 
-    /// Threads searches revealed in `messages`, newest first, at most `limit`;
-    /// rows of `excludingAgentTurnID` (a resumed turn's own) left out. Opens
-    /// at most `scanLimit` Output rows.
-    func revealedThreadIDs(
+    @KeepTalkingOperation
+    private static func revealedThreadIDs(
+        _ kt: KeepTalkingClientContext,
         in messages: [KeepTalkingContextMessage],
         excludingAgentTurnID: UUID?,
         limit: Int,
         scanLimit: Int = 64
     ) async -> [UUID] {
         guard limit > 0 else { return [] }
+
         var found: [UUID] = []
         var opened = 0
         for message in messages.reversed() {
             guard opened < scanLimit, found.count < limit else { break }
-            guard case .intermediate(let hint, _, _, _, let sealed?) = message.type, hint == "Output",
+            guard case .intermediate(let hint, _, _, _, let sealed?) = message.type,
+                hint == "Output",
                 excludingAgentTurnID == nil || message.agentTurnID != excludingAgentTurnID
             else { continue }
             opened += 1
-            guard let parameters = await openSealedCallParameters(sealed),
-                let ids = parameters[Self.revealedThreadsParameter]
+            guard
+                let parameters = await KeepTalkingActionsActuator.openSealedCallParameters(sealed)(kt),
+                let ids = parameters[revealedThreadsParameter]
             else { continue }
             for id in ids.split(separator: ",").compactMap({ UUID(uuidString: String($0)) })
             where !found.contains(id) && found.count < limit {
                 found.append(id)
             }
         }
+
         return found
     }
 }

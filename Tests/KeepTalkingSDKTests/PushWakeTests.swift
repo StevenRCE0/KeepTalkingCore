@@ -13,19 +13,21 @@ struct PushWakeTests {
             echoCooldown: 1
         )
 
-        await fixture.client.sendContextWakeNotificationsIfNeeded(
-            for: fixture.context,
-            message: KeepTalkingContextMessage(
-                context: fixture.context,
-                sender: .autonomous(name: "ai", node: fixture.localNodeID),
-                content: "Done"
-            ),
-            carriesAttachments: false
-        )
+        await withKeepTalkingClient(fixture.client.context) { kt in
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: fixture.context,
+                message: KeepTalkingContextMessage(
+                    context: fixture.context,
+                    sender: .autonomous(name: "ai", node: fixture.localNodeID),
+                    content: "Done"
+                ),
+                carriesAttachments: false
+            )(kt)
 
-        let sent = await fixture.wake.sent
-        #expect(sent.map(\.kind) == [.context])
-        #expect(sent.first?.handle == fixture.sealedHandle)
+            let sent = await fixture.wake.sent
+            #expect(sent.map(\.kind) == [.context])
+            #expect(sent.first?.handle == fixture.sealedHandle)
+        }
     }
 
     @Test("a message that fits rides the push whole, and the receiver stores it once")
@@ -38,53 +40,55 @@ struct PushWakeTests {
             timestamp: Date(timeIntervalSince1970: 1_800_000_000)
         )
 
-        await fixture.client.sendContextWakeNotificationsIfNeeded(
-            for: fixture.context,
-            message: message,
-            carriesAttachments: false
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: fixture.context,
+                message: message,
+                carriesAttachments: false
+            )(kt)
 
-        let envelope = try #require(try await fixture.sentContextEnvelopes().first)
-        let payload = try await fixture.open(envelope)
-        guard case .message(let carried) = payload.track else {
-            Issue.record("expected the message track, sent \(payload.track)")
-            return
-        }
-        #expect(carried.id == message.id)
-        #expect(carried.content == message.content)
-        #expect(payload.imagePreviews == nil)
+            let envelope = try #require(try await fixture.sentContextEnvelopes().first)
+            let payload = try await fixture.open(envelope)
+            guard case .message(let carried) = payload.track else {
+                Issue.record("expected the message track, sent \(payload.track)")
+                return
+            }
+            #expect(carried.id == message.id)
+            #expect(carried.content == message.content)
+            #expect(payload.imagePreviews == nil)
 
-        let receiver = try await KeepTalkingInMemoryStore.make()
-        let contextID = try fixture.context.requireID()
-        try await KeepTalkingContext(id: contextID).save(on: receiver.database)
-        let first = try #require(
-            try await KeepTalkingPushWakePreviewResolver.resolve(
+            let receiver = try await KeepTalkingInMemoryStore.make()
+            let contextID = try fixture.context.requireID()
+            try await KeepTalkingContext(id: contextID).save(on: receiver.database)
+            let first = try #require(
+                try await KeepTalkingPushWakePreviewResolver.resolve(
+                    envelope,
+                    in: contextID,
+                    localNodeID: fixture.remoteNodeID,
+                    on: receiver.database,
+                    keychain: fixture.client.keychain
+                )
+            )
+            #expect(first.storedMessage)
+            #expect(first.body == message.content)
+            #expect(first.messageID == message.id)
+
+            let stored = try #require(
+                try await KeepTalkingContextMessage.find(message.id, on: receiver.database)
+            )
+            #expect(stored.content == message.content)
+            #expect(stored.sender == message.sender)
+            #expect(stored.timestamp == message.timestamp)
+
+            let second = try await KeepTalkingPushWakePreviewResolver.resolve(
                 envelope,
                 in: contextID,
                 localNodeID: fixture.remoteNodeID,
                 on: receiver.database,
                 keychain: fixture.client.keychain
             )
-        )
-        #expect(first.storedMessage)
-        #expect(first.body == message.content)
-        #expect(first.messageID == message.id)
-
-        let stored = try #require(
-            try await KeepTalkingContextMessage.find(message.id, on: receiver.database)
-        )
-        #expect(stored.content == message.content)
-        #expect(stored.sender == message.sender)
-        #expect(stored.timestamp == message.timestamp)
-
-        let second = try await KeepTalkingPushWakePreviewResolver.resolve(
-            envelope,
-            in: contextID,
-            localNodeID: fixture.remoteNodeID,
-            on: receiver.database,
-            keychain: fixture.client.keychain
-        )
-        #expect(second?.storedMessage == false)
+            #expect(second?.storedMessage == false)
+        }
     }
 
     @Test("a message too large for APNs, or one with attachments, rides the preview track")
@@ -92,34 +96,36 @@ struct PushWakeTests {
         let fixture = try await ContextWakeFixture.make()
         let long = String(repeating: "长", count: 2_000)
 
-        await fixture.client.sendContextWakeNotificationsIfNeeded(
-            for: fixture.context,
-            message: KeepTalkingContextMessage(
-                context: fixture.context,
-                sender: .node(node: fixture.localNodeID),
-                content: long
-            ),
-            carriesAttachments: false
-        )
-        await fixture.client.sendContextWakeNotificationsIfNeeded(
-            for: fixture.context,
-            message: KeepTalkingContextMessage(
-                context: fixture.context,
-                sender: .node(node: fixture.localNodeID),
-                content: "photo"
-            ),
-            carriesAttachments: true
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: fixture.context,
+                message: KeepTalkingContextMessage(
+                    context: fixture.context,
+                    sender: .node(node: fixture.localNodeID),
+                    content: long
+                ),
+                carriesAttachments: false
+            )(kt)
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: fixture.context,
+                message: KeepTalkingContextMessage(
+                    context: fixture.context,
+                    sender: .node(node: fixture.localNodeID),
+                    content: "photo"
+                ),
+                carriesAttachments: true
+            )(kt)
 
-        let envelopes = try await fixture.sentContextEnvelopes()
-        #expect(envelopes.count == 2)
-        for envelope in envelopes {
-            #expect(try JSONEncoder().encode(envelope).count <= 4096 - 256)
-            guard case .preview(let preview) = try await fixture.open(envelope).track else {
-                Issue.record("expected the preview track")
-                continue
+            let envelopes = try await fixture.sentContextEnvelopes()
+            #expect(envelopes.count == 2)
+            for envelope in envelopes {
+                #expect(try JSONEncoder().encode(envelope).count <= 4096 - 256)
+                guard case .preview(let preview) = try await fixture.open(envelope).track else {
+                    Issue.record("expected the preview track")
+                    continue
+                }
+                #expect(preview.content.count <= 160)
             }
-            #expect(preview.content.count <= 160)
         }
     }
 
@@ -128,26 +134,28 @@ struct PushWakeTests {
         let fixture = try await ContextWakeFixture.make()
         await fixture.wake.reply(with: [413, 200])
 
-        await fixture.client.sendContextWakeNotificationsIfNeeded(
-            for: fixture.context,
-            message: KeepTalkingContextMessage(
-                context: fixture.context,
-                sender: .node(node: fixture.localNodeID),
-                content: "short"
-            ),
-            carriesAttachments: false
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: fixture.context,
+                message: KeepTalkingContextMessage(
+                    context: fixture.context,
+                    sender: .node(node: fixture.localNodeID),
+                    content: "short"
+                ),
+                carriesAttachments: false
+            )(kt)
 
-        let envelopes = try await fixture.sentContextEnvelopes()
-        #expect(envelopes.count == 2)
-        guard envelopes.count == 2 else { return }
-        if case .message = try await fixture.open(envelopes[0]).track {
-        } else {
-            Issue.record("expected the message track first")
-        }
-        if case .preview = try await fixture.open(envelopes[1]).track {
-        } else {
-            Issue.record("expected the preview track on retry")
+            let envelopes = try await fixture.sentContextEnvelopes()
+            #expect(envelopes.count == 2)
+            guard envelopes.count == 2 else { return }
+            if case .message = try await fixture.open(envelopes[0]).track {
+            } else {
+                Issue.record("expected the message track first")
+            }
+            if case .preview = try await fixture.open(envelopes[1]).track {
+            } else {
+                Issue.record("expected the preview track on retry")
+            }
         }
     }
 
@@ -172,27 +180,30 @@ struct PushWakeTests {
             type: .thinking
         ).save(on: fixture.store.database)
 
-        try await fixture.client.deleteMessages([messageID, thinkingID], in: fixture.context.requireID())
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingMessagingActuator.deleteMessages(
+                [messageID, thinkingID], in: fixture.context.requireID())(kt)
 
-        var attempts = 0
-        while await fixture.wake.sent.isEmpty, attempts < 100 {
-            attempts += 1
-            try await Task.sleep(for: .milliseconds(20))
+            var attempts = 0
+            while await fixture.wake.sent.isEmpty, attempts < 100 {
+                attempts += 1
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let sent = await fixture.wake.sent
+            #expect(sent.map(\.kind) == [.revocation])
+            let payload = try #require(sent.first?.payload)
+            let wire = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            #expect(Array(wire.keys) == ["ciphertext"])
+            let envelope = try JSONDecoder().decode(KeepTalkingPushWakeContextEnvelope.self, from: payload)
+            #expect(!envelope.ciphertext.contains(messageID.uuidString))
+            #expect(
+                try await KeepTalkingPushWakePreviewResolver.revokedMessageIDs(
+                    envelope,
+                    in: fixture.context.requireID(),
+                    keychain: fixture.client.keychain
+                ) == [messageID]
+            )
         }
-        let sent = await fixture.wake.sent
-        #expect(sent.map(\.kind) == [.revocation])
-        let payload = try #require(sent.first?.payload)
-        let wire = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
-        #expect(Array(wire.keys) == ["ciphertext"])
-        let envelope = try JSONDecoder().decode(KeepTalkingPushWakeContextEnvelope.self, from: payload)
-        #expect(!envelope.ciphertext.contains(messageID.uuidString))
-        #expect(
-            try await KeepTalkingPushWakePreviewResolver.revokedMessageIDs(
-                envelope,
-                in: fixture.context.requireID(),
-                keychain: fixture.client.keychain
-            ) == [messageID]
-        )
     }
 
     @Test("a push names no context: the device finds it from the handle it minted")
@@ -281,19 +292,21 @@ struct PushWakeTests {
         forged.contextWakeHandles = [
             KeepTalkingPushWakeHandle(id: UUID(), purpose: .contextMessage, opaqueValue: "apns:Zm9yZ2Vk")
         ]
-        try await fixture.client.mergeDiscoveredNode(forged)
-        let blank = KeepTalkingNode(id: fixture.remoteNodeID)
-        try await fixture.client.mergeDiscoveredNode(blank)
-        #expect(
-            try await KeepTalkingNode.find(fixture.remoteNodeID, on: fixture.store.database)?.contextWakeHandles
-                == original
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNode(forged)(kt)
+            let blank = KeepTalkingNode(id: fixture.remoteNodeID)
+            try await KeepTalkingNodesActuator.mergeDiscoveredNode(blank)(kt)
+            #expect(
+                try await KeepTalkingNode.find(fixture.remoteNodeID, on: fixture.store.database)?.contextWakeHandles
+                    == original
+            )
 
-        try await fixture.client.mergeDiscoveredNode(forged, sealed: true)
-        #expect(
-            try await KeepTalkingNode.find(fixture.remoteNodeID, on: fixture.store.database)?.contextWakeHandles
-                == forged.contextWakeHandles
-        )
+            try await KeepTalkingNodesActuator.mergeDiscoveredNode(forged, sealed: true)(kt)
+            #expect(
+                try await KeepTalkingNode.find(fixture.remoteNodeID, on: fixture.store.database)?.contextWakeHandles
+                    == forged.contextWakeHandles
+            )
+        }
     }
 
     @Test("a published handle names its provider, and an unprefixed one can't be sent through")

@@ -64,21 +64,21 @@ struct MappingAppearanceTests {
             let target = try await makeNodeTarget(on: database)
             let appearance = Appearance(color: [.init(" #ABCDEF ")])
 
-            try await KeepTalkingClient.setAppearance(appearance, for: target, on: database)
-            #expect(try await KeepTalkingClient.alias(for: target, on: database) == nil)
+            try await KeepTalkingNodesActuator.setAppearance(appearance, for: target)(database)
+            #expect(try await KeepTalkingNodesActuator.alias(for: target)(database) == nil)
             #expect(
-                try await KeepTalkingClient.appearance(for: target, on: database)
+                try await KeepTalkingNodesActuator.appearance(for: target)(database)
                     == Appearance(color: [.init("#ABCDEF")])
             )
 
-            let lookup = KeepTalkingClient.aliasLookup(
+            let lookup = KeepTalkingNodesActuator.aliasLookup(
                 mappings: try await KeepTalkingMapping.query(on: database).all()
             )
             let resolution = lookup.resolve(target)
             #expect(resolution.alias == nil)
             #expect(resolution.appearance?.color(for: .apple) == "#ABCDEF")
 
-            try await KeepTalkingClient.setAppearance(nil, for: target, on: database)
+            try await KeepTalkingNodesActuator.setAppearance(nil, for: target)(database)
             #expect(try await liveAliasRows(for: target, on: database).isEmpty)
         }
     }
@@ -88,13 +88,12 @@ struct MappingAppearanceTests {
         try await withStore { database, blobStore in
             let target = try await makeNodeTarget(on: database)
 
-            try await KeepTalkingClient.setAlias("Mum", for: target, on: database)
-            try await KeepTalkingClient.setAppearance(
+            try await KeepTalkingNodesActuator.setAlias("Mum", for: target)(database)
+            try await KeepTalkingNodesActuator.setAppearance(
                 Appearance(icon: [.init(.emoji(value: "🌷"))]),
-                for: target,
-                on: database
-            )
-            try await KeepTalkingClient.setAlias(nil, for: target, on: database)
+                for: target
+            )(database)
+            try await KeepTalkingNodesActuator.setAlias(nil, for: target)(database)
 
             let rows = try await liveAliasRows(for: target, on: database)
             #expect(rows.count == 1)
@@ -102,10 +101,10 @@ struct MappingAppearanceTests {
             #expect(rows.first?.appearance?.icon == [.init(.emoji(value: "🌷"))])
 
             // Clearing the appearance on a named row keeps the name.
-            try await KeepTalkingClient.setAlias("Mum", for: target, on: database)
-            try await KeepTalkingClient.setAppearance(nil, for: target, on: database)
-            #expect(try await KeepTalkingClient.alias(for: target, on: database) == "Mum")
-            #expect(try await KeepTalkingClient.appearance(for: target, on: database) == nil)
+            try await KeepTalkingNodesActuator.setAlias("Mum", for: target)(database)
+            try await KeepTalkingNodesActuator.setAppearance(nil, for: target)(database)
+            #expect(try await KeepTalkingNodesActuator.alias(for: target)(database) == "Mum")
+            #expect(try await KeepTalkingNodesActuator.appearance(for: target)(database) == nil)
         }
     }
 
@@ -113,11 +112,10 @@ struct MappingAppearanceTests {
     func emptyStoredAsNil() async throws {
         try await withStore { database, blobStore in
             let target = try await makeNodeTarget(on: database)
-            try await KeepTalkingClient.setAppearance(
+            try await KeepTalkingNodesActuator.setAppearance(
                 Appearance(color: [.init("   ")], icon: [.init(.emoji(value: ""))]),
-                for: target,
-                on: database
-            )
+                for: target
+            )(database)
             #expect(try await liveAliasRows(for: target, on: database).isEmpty)
         }
     }
@@ -130,19 +128,17 @@ struct MappingAppearanceTests {
             try await context.save(on: database)
             let contextID = try #require(context.id)
 
-            try await KeepTalkingClient.setAppearance(
+            try await KeepTalkingNodesActuator.setAppearance(
                 Appearance(color: [.init("#111111")], icon: [.init(.emoji(value: "🏠"))]),
-                for: target,
-                on: database
-            )
-            try await KeepTalkingClient.setAppearance(
+                for: target
+            )(database)
+            try await KeepTalkingNodesActuator.setAppearance(
                 Appearance(color: [.init("#222222")]),
                 for: target,
-                scopeContextID: contextID,
-                on: database
-            )
+                scopeContextID: contextID
+            )(database)
 
-            let lookup = KeepTalkingClient.aliasLookup(
+            let lookup = KeepTalkingNodesActuator.aliasLookup(
                 mappings: try await KeepTalkingMapping.query(on: database).all()
             )
             let expected = Appearance(color: [.init("#222222")], icon: [.init(.emoji(value: "🏠"))])
@@ -159,19 +155,19 @@ struct MappingAppearanceTests {
         try await withStore { database, blobStore in
             let target = try await makeNodeTarget(on: database)
 
-            let first = try await KeepTalkingClient.storeBlob(
-                Data("first".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            try await KeepTalkingClient.setAppearance(
-                Appearance(avatar: .init(blobID: first)), for: target, on: database, blobStore: blobStore)
-            #expect(try await KeepTalkingClient.pruneAllStrayBlobs(on: database, blobStore: blobStore).isEmpty)
+            let first = try await KeepTalkingTransferActuator.storeBlob(
+                Data("first".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            try await KeepTalkingNodesActuator.setAppearance(
+                Appearance(avatar: .init(blobID: first)), for: target, blobStore: blobStore)(database)
+            #expect(try await KeepTalkingTransferActuator.pruneAllStrayBlobs(blobStore: blobStore)(database).isEmpty)
 
-            let second = try await KeepTalkingClient.storeBlob(
-                Data("second".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            try await KeepTalkingClient.setAppearance(
-                Appearance(avatar: .init(blobID: second)), for: target, on: database, blobStore: blobStore)
+            let second = try await KeepTalkingTransferActuator.storeBlob(
+                Data("second".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            try await KeepTalkingNodesActuator.setAppearance(
+                Appearance(avatar: .init(blobID: second)), for: target, blobStore: blobStore)(database)
             #expect(try await blobRecordIDs(on: database) == [second])
 
-            try await KeepTalkingClient.setAppearance(nil, for: target, on: database, blobStore: blobStore)
+            try await KeepTalkingNodesActuator.setAppearance(nil, for: target, blobStore: blobStore)(database)
             #expect(try await blobRecordIDs(on: database).isEmpty)
         }
     }
@@ -180,8 +176,8 @@ struct MappingAppearanceTests {
     func softDeleteReleasesAvatar() async throws {
         try await withStore { database, blobStore in
             let target = try await makeNodeTarget(on: database)
-            let blobID = try await KeepTalkingClient.storeBlob(
-                Data("dup".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
+            let blobID = try await KeepTalkingTransferActuator.storeBlob(
+                Data("dup".utf8), mimeType: "image/png", blobStore: blobStore)(database)
 
             // A second live alias row, as an older build or a merge could leave.
             let duplicate = KeepTalkingMapping(
@@ -194,8 +190,8 @@ struct MappingAppearanceTests {
             try await KeepTalkingMapping(target: target, kind: .alias, value: "New").save(on: database)
 
             // Naming picks one live row; the other is soft-deleted with its face.
-            try await KeepTalkingClient.setAlias("New", for: target, on: database, blobStore: blobStore)
-            let all = try await KeepTalkingClient.mappings(for: target, includeDeleted: true, on: database)
+            try await KeepTalkingNodesActuator.setAlias("New", for: target, blobStore: blobStore)(database)
+            let all = try await KeepTalkingNodesActuator.mappings(for: target, includeDeleted: true)(database)
             #expect(all.filter { $0.deletedAt != nil }.allSatisfy { $0.appearance == nil })
             let survivor = try #require(all.first { $0.deletedAt == nil })
             #expect(survivor.value == "New")
@@ -213,21 +209,21 @@ struct MappingAppearanceTests {
             try await context.save(on: database)
             let contextID = try #require(context.id)
 
-            let scoped = try await KeepTalkingClient.storeBlob(
-                Data("scoped".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            let named = try await KeepTalkingClient.storeBlob(
-                Data("named".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            try await KeepTalkingClient.setAppearance(
-                Appearance(avatar: .init(blobID: scoped)), for: target, scopeContextID: contextID, on: database)
-            try await KeepTalkingClient.setAppearance(
-                Appearance(avatar: .init(blobID: named)), for: .context(contextID), on: database)
+            let scoped = try await KeepTalkingTransferActuator.storeBlob(
+                Data("scoped".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            let named = try await KeepTalkingTransferActuator.storeBlob(
+                Data("named".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            try await KeepTalkingNodesActuator.setAppearance(
+                Appearance(avatar: .init(blobID: scoped)), for: target, scopeContextID: contextID)(database)
+            try await KeepTalkingNodesActuator.setAppearance(
+                Appearance(avatar: .init(blobID: named)), for: .context(contextID))(database)
 
-            let referenced = try await KeepTalkingClient.blobIDsReferenced(byContextID: contextID, on: database)
+            let referenced = try await KeepTalkingTransferActuator.blobIDsReferenced(byContextID: contextID)(database)
             #expect(referenced == [scoped, named])
 
             try await context.delete(on: database)
-            let pruned = try await KeepTalkingClient.pruneStrayBlobs(
-                among: referenced, on: database, blobStore: blobStore)
+            let pruned = try await KeepTalkingTransferActuator.pruneStrayBlobs(
+                among: referenced, blobStore: blobStore)(database)
             #expect(Set(pruned) == [scoped, named])
         }
     }
@@ -236,13 +232,13 @@ struct MappingAppearanceTests {
     func nodeDeletePrunesAvatar() async throws {
         try await withStore { database, blobStore in
             let target = try await makeNodeTarget(on: database)
-            let blobID = try await KeepTalkingClient.storeBlob(
-                Data("node".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            try await KeepTalkingClient.setAppearance(
-                Appearance(avatar: .init(blobID: blobID)), for: target, on: database)
+            let blobID = try await KeepTalkingTransferActuator.storeBlob(
+                Data("node".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            try await KeepTalkingNodesActuator.setAppearance(
+                Appearance(avatar: .init(blobID: blobID)), for: target)(database)
 
-            try await KeepTalkingClient.deleteNodeLocally(
-                target.id, localNodeID: UUID(), on: database, blobStore: blobStore)
+            try await KeepTalkingNodesActuator.deleteNodeLocally(
+                target.id, localNodeID: UUID(), blobStore: blobStore)(database)
             #expect(try await blobRecordIDs(on: database).isEmpty)
         }
     }
@@ -277,7 +273,7 @@ struct MappingAppearanceTests {
         for target: KeepTalkingMappingTarget,
         on database: any Database
     ) async throws -> [KeepTalkingMapping] {
-        try await KeepTalkingClient.mappings(for: target, on: database).filter { $0.kind == .alias }
+        try await KeepTalkingNodesActuator.mappings(for: target)(database).filter { $0.kind == .alias }
     }
 
     private func blobRecordIDs(on database: any Database) async throws -> Set<String> {

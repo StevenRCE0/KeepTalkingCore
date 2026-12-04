@@ -75,6 +75,23 @@ struct PassKVServiceTests {
         #expect(requests[3].storedOwnedNodes == [Self.node, Self.other, Self.third])
     }
 
+    @Test("corrupt ktOwnedNodes throws invalidStoredValue without overwriting")
+    func rejectsCorruptOwnedNodes() async throws {
+        let (service, recorder) = try await Self.service(listing: [
+            ["key": "ktOwnedNodes", "value": "{corrupt-json"]
+        ])
+
+        await #expect(throws: KeepTalkingKVServiceError.invalidStoredValue) {
+            try await service.storeNodeMetadata(
+                nodeID: Self.node,
+                name: "node",
+                purposes: []
+            )
+        }
+        let sent = await recorder.requests.map(\.method)
+        #expect(sent == ["GET"])
+    }
+
     private static let node = "00000000-0000-0000-0000-000000000001"
     private static let other = "00000000-0000-0000-0000-000000000002"
     private static let third = "00000000-0000-0000-0000-000000000003"
@@ -179,6 +196,10 @@ private struct RecordedPassKVRequest: Sendable {
     }
 }
 
+private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
 private final class PassKVURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var recorder: PassKVRequestRecorder?
 
@@ -189,20 +210,16 @@ private final class PassKVURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func startLoading() {
-        // corelibs, and Foundation as of the 27 SDKs, mark URLProtocol's
-        // Sendable conformance unavailable, so the class's @unchecked Sendable
-        // doesn't take and the task can't capture self; it gets the same
-        // instance through an unchecked let.
-        nonisolated(unsafe) let loader = self
+        let loader = UncheckedSendableBox(value: self)
         Task {
             do {
                 let recorder = try #require(Self.recorder)
-                let (response, data) = try await recorder.response(for: loader.request)
-                loader.client?.urlProtocol(loader, didReceive: response, cacheStoragePolicy: .notAllowed)
-                loader.client?.urlProtocol(loader, didLoad: data)
-                loader.client?.urlProtocolDidFinishLoading(loader)
+                let (response, data) = try await recorder.response(for: loader.value.request)
+                loader.value.client?.urlProtocol(loader.value, didReceive: response, cacheStoragePolicy: .notAllowed)
+                loader.value.client?.urlProtocol(loader.value, didLoad: data)
+                loader.value.client?.urlProtocolDidFinishLoading(loader.value)
             } catch {
-                loader.client?.urlProtocol(loader, didFailWithError: error)
+                loader.value.client?.urlProtocol(loader.value, didFailWithError: error)
             }
         }
     }

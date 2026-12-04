@@ -15,12 +15,6 @@ public struct KeepTalkingTrustRequestPayload: Codable, Sendable {
     public let to: UUID
     public let contextID: UUID
     public let initiatorEphemeralPub: Data
-    /// Workspace-plan peer slot the initiator is claiming — carried from a
-    /// slot invite link so the responder can bind the right role the moment
-    /// trust lands. Advisory routing data, deliberately OUTSIDE the handshake
-    /// transcript: it changes which slot the responder's app binds, never
-    /// whether or how trust is established. Absent on links and builds that
-    /// predate it (optional decode).
     public let slot: UUID?
 
     public init(
@@ -52,12 +46,8 @@ public struct KeepTalkingTrustAcceptPayload: Codable, Sendable {
     public let from: UUID
     public let to: UUID
     public let contextID: UUID
-    /// Trust scope chosen by the responder. The initiator persists its own
-    /// outgoing relation against this scope after verifying the seal.
     public let scope: KeepTalkingTrustScopeWire
     public let responderEphemeralPub: Data
-    /// AES-GCM-sealed inner payload containing the responder's long-term
-    /// identity public key (Base64) and a signature/HMAC over the transcript.
     public let sealedIdentity: Data
 
     public init(
@@ -180,25 +170,25 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onTrustRequest(
-        _ handler: @escaping @Sendable (KeepTalkingTrustRequestPayload) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingTrustRequestPayload) async throws -> Void
     ) {
         register(KeepTalkingTrustRequestPayload.self, handler)
     }
 
     public mutating func onTrustAccept(
-        _ handler: @escaping @Sendable (KeepTalkingTrustAcceptPayload) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingTrustAcceptPayload) async throws -> Void
     ) {
         register(KeepTalkingTrustAcceptPayload.self, handler)
     }
 
     public mutating func onTrustComplete(
-        _ handler: @escaping @Sendable (KeepTalkingTrustCompletePayload) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingTrustCompletePayload) async throws -> Void
     ) {
         register(KeepTalkingTrustCompletePayload.self, handler)
     }
 
     public mutating func onTrustReject(
-        _ handler: @escaping @Sendable (KeepTalkingTrustRejectPayload) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingTrustRejectPayload) async throws -> Void
     ) {
         register(KeepTalkingTrustRejectPayload.self, handler)
     }

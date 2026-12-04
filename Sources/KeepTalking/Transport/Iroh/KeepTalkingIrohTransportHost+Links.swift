@@ -81,69 +81,15 @@ extension KeepTalkingIrohTransportHost {
         to addr: EndpointAddr,
         within timeout: Duration
     ) async throws -> Connection {
-        try Task.checkCancellation()
-
-        struct DialState: Sendable {
-            var settled = false
-            var continuation: CheckedContinuation<Connection, Error>?
-            var timeoutTask: Task<Void, Never>?
-        }
-
-        let dialState = NIOLockedValueBox(DialState())
-
-        @Sendable
-        func settle(_ result: Result<Connection, Error>) -> Bool {
-            let extracted = dialState.withLockedValue {
-                state -> (CheckedContinuation<Connection, Error>?, Task<Void, Never>?)? in
-                guard !state.settled else { return nil }
-                state.settled = true
-                let continuation = state.continuation
-                let timeoutTask = state.timeoutTask
-                state.continuation = nil
-                state.timeoutTask = nil
-                return (continuation, timeoutTask)
+        try await withDetachedTimeout(
+            timeout,
+            cancelOperationOnSettle: false,
+            onTimeout: { HostError.dialTimedOut(timeout) },
+            onLateSuccess: { connection in
+                try? connection.close(errorCode: 0, reason: Data("dial timed out".utf8))
             }
-            guard let (continuation, timeoutTask) = extracted else { return false }
-            timeoutTask?.cancel()
-            continuation?.resume(with: result)
-            return true
-        }
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let started = dialState.withLockedValue { state -> Bool in
-                    guard !state.settled, !Task.isCancelled else {
-                        state.settled = true
-                        return false
-                    }
-                    state.continuation = continuation
-                    state.timeoutTask = Task {
-                        do {
-                            try await Task.sleep(for: timeout)
-                        } catch {
-                            return
-                        }
-                        _ = settle(.failure(HostError.dialTimedOut(timeout)))
-                    }
-                    return true
-                }
-                guard started else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                Task {
-                    do {
-                        let connection = try await endpoint.connect(addr: addr, alpn: peerALPN)
-                        if !settle(.success(connection)) {
-                            try? connection.close(errorCode: 0, reason: Data("dial timed out".utf8))
-                        }
-                    } catch {
-                        _ = settle(.failure(error))
-                    }
-                }
-            }
-        } onCancel: {
-            _ = settle(.failure(CancellationError()))
+        ) {
+            try await endpoint.connect(addr: addr, alpn: peerALPN)
         }
     }
 
@@ -222,7 +168,6 @@ extension KeepTalkingIrohTransportHost {
             )
             guard case .installed(let replacedID) = result else { return (false, nil) }
             let previous = state.io[endpointID]
-            // A dial slot's io holds only the dial task, which is finishing.
             let replaced = replacedID == nil ? nil : previous
             state.io[endpointID] = LinkIO(connection: connection, doorbells: bells)
             return (true, replaced)
@@ -347,8 +292,6 @@ extension KeepTalkingIrohTransportHost {
             switch type {
                 case .lane(let lane):
                     while let prefix = try await Self.readPrefixOrEnd(recv) {
-                        // Until a link shows it shares a context, its frames
-                        // stay small.
                         let proven = state.withLockedValue { $0.membership.isMember(endpointID) }
                         guard
                             let length = KeepTalkingIrohPeerFrame.bodyLength(fromPrefix: prefix, proven: proven)
@@ -437,8 +380,6 @@ extension KeepTalkingIrohTransportHost {
             return state.io[endpointID]?.connection
         }
         guard let connection else { return }
-        // A connection whose every path closed lingers until QUIC times it
-        // out while swallowing what we write: stop routing through it now.
         let pathless = connection.paths().isEmpty
         let changed = mutateLinks(touching: [endpointID]) { state in
             state.table.setPathless(endpointID, stableID: stableID, pathless)
@@ -559,7 +500,6 @@ extension KeepTalkingIrohTransportHost {
             log("malformed hello from \(Self.hex(endpointID).prefix(10))")
             return
         }
-        // Open outside the lock: up to 64 blobs × contexts of AES-GCM.
         var opened: [(topic: Data, presence: KeepTalkingIrohPresenceSeal.Presence)] = []
         for (topic, key) in keys {
             if let presence = blobs.lazy.compactMap({ KeepTalkingIrohPresenceSeal.open($0, key: key) }).first {

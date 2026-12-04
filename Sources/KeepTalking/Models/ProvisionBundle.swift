@@ -39,12 +39,11 @@ public nonisolated struct ProvisionedValue<T: Codable & Sendable>: Codable, Send
 // MARK: - Provider entry
 
 public nonisolated struct ProvisionedProvider: Codable, Sendable {
-    public var kind: String  // LLMProviderKind.rawValue
+    public var kind: String
     public var displayName: String
     public var apiKey: String?
     public var baseURL: String?
     public var webSearchEnabled: Bool?
-    /// Per-provider policy. Defaults to locked + identity-scoped when empty.
     public var policies: [ProvisionPolicy]
 
     public init(
@@ -63,8 +62,6 @@ public nonisolated struct ProvisionedProvider: Codable, Sendable {
         self.policies = policies
     }
 
-    /// Whether the user may edit this provider's settings after provisioning.
-    /// Absent policy → locked (matches the "defaults to locked when empty" rule).
     public var isUserConfigurable: Bool { policies.contains(.userConfigurable) }
 }
 
@@ -135,7 +132,7 @@ public nonisolated struct ProvisionedRoleAssignments: Codable, Sendable {
 
 /// Global standalone web search configuration (mirrors `WebSearchSettings`).
 public nonisolated struct ProvisionedWebSearch: Codable, Sendable {
-    public var kind: String  // StandaloneWebSearchConfiguration.Kind.rawValue
+    public var kind: String
     public var apiKey: String?
     public var isEnabled: Bool
 
@@ -170,7 +167,6 @@ public nonisolated enum ProvisionSecurity: String, Codable, Sendable, CaseIterab
 /// Transport: JSON → base64url → `ktprovision://import?payload=<value>`
 /// or exported as a `.ktprovision` file (raw JSON or the packed form).
 public nonisolated struct KeepTalkingProvisionBundle: Codable, Sendable, Identifiable {
-    /// Stable identity for `sheet(item:)` — derived from bundle contents.
     public var id: String {
         (try? KeepTalkingProvisionEncoder().encodePayload(self)) ?? "\(version)"
     }
@@ -180,22 +176,15 @@ public nonisolated struct KeepTalkingProvisionBundle: Codable, Sendable, Identif
     // MARK: Topology
 
     public var passKVServerURL: ProvisionedValue<String>?
-    /// The iroh relay the node's transport uses, e.g. `https://signal.example/`.
     public var relayURL: ProvisionedValue<String>?
-    /// The SFU's endpoint id. Absent: looked up at `<relay>/kt/sfu`.
     public var sfuEndpointID: ProvisionedValue<String>?
 
     // MARK: AI
 
-    /// Providers to install. Existing providers with the same `displayName`
-    /// are updated in-place; others are inserted.
     public var providers: ProvisionedValue<[ProvisionedProvider]>?
 
-    /// Enum-indexed role → provider `displayName` assignments. Re-linked by
-    /// name after providers are installed, so UUIDs are not required.
     public var roleAssignments: ProvisionedValue<ProvisionedRoleAssignments>?
 
-    /// Global standalone web search backend (independent of any provider).
     public var webSearch: ProvisionedValue<ProvisionedWebSearch>?
 
     // MARK: Preferences
@@ -204,8 +193,6 @@ public nonisolated struct KeepTalkingProvisionBundle: Codable, Sendable, Identif
     public var responseLanguages: ProvisionedValue<[String]>?
     public var maxConnectedContexts: ProvisionedValue<Int>?
     public var attachmentSyncLookbackDays: ProvisionedValue<Int>?
-    /// Opt-in for anonymous usage analytics (FeedbackKit user journeys).
-    /// Mirrors the app's `SelfNode.analyticsEnabled`.
     public var analyticsEnabled: ProvisionedValue<Bool>?
 
     public init(

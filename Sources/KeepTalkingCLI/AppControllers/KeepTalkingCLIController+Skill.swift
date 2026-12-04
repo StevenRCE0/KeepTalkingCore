@@ -3,41 +3,45 @@ import KeepTalkingSDK
 
 extension KeepTalkingCLIController {
     func runSkillManagementCommand(_ command: SkillManagementCommand) async throws {
-        switch command {
-            case .list:
-                await listSkillActions()
-            case .remove(let actionID):
-                try await client.removeSkillAction(actionID: actionID)
-                print("[skill] removed action=\(actionID.uuidString.lowercased())")
-            case .addDirectory(let name, let directory, let description):
-                try await registerDirectorySkillAction(
-                    name: name,
-                    directory: directory,
-                    description: description ?? ""
-                )
+        try await withKeepTalkingClient(client.context) { kt in
+            switch command {
+                case .list:
+                    await listSkillActions()
+                case .remove(let actionID):
+                    try await KeepTalkingActionsActuator.removeSkillAction(actionID: actionID)(kt)
+                    print("[skill] removed action=\(actionID.uuidString.lowercased())")
+                case .addDirectory(let name, let directory, let description):
+                    try await registerDirectorySkillAction(
+                        name: name,
+                        directory: directory,
+                        description: description ?? ""
+                    )
+            }
         }
     }
 
     func listSkillActions() async {
-        do {
-            let actions = try await client.listAvailableActions()
-                .filter { $0.isSkill }
-            if actions.isEmpty {
-                print("[skill] none")
-                return
-            }
-
-            print("[skill] total=\(actions.count)")
-            for action in actions {
-                print(
-                    "- id=\(action.actionID.uuidString.lowercased()) name=\(action.name)"
-                )
-                if !action.description.isEmpty {
-                    print("  desc=\(action.description)")
+        await withKeepTalkingClient(client.context) { kt in
+            do {
+                let actions = try await KeepTalkingActionsActuator.listAvailableActions()(kt)
+                    .filter { $0.isSkill }
+                if actions.isEmpty {
+                    print("[skill] none")
+                    return
                 }
+
+                print("[skill] total=\(actions.count)")
+                for action in actions {
+                    print(
+                        "- id=\(action.actionID.uuidString.lowercased()) name=\(action.name)"
+                    )
+                    if !action.description.isEmpty {
+                        print("  desc=\(action.description)")
+                    }
+                }
+            } catch {
+                Self.writeStderr("List skill actions failed: \(error.localizedDescription)\n")
             }
-        } catch {
-            Self.writeStderr("List skill actions failed: \(error.localizedDescription)\n")
         }
     }
 
@@ -47,11 +51,13 @@ extension KeepTalkingCLIController {
             print("Invalid action UUID: \(trimmedActionID)")
             return
         }
-        do {
-            try await client.removeSkillAction(actionID: actionID)
-            print("[skill] removed action=\(actionID.uuidString.lowercased())")
-        } catch {
-            Self.writeStderr("Skill remove failed: \(error.localizedDescription)\n")
+        await withKeepTalkingClient(client.context) { kt in
+            do {
+                try await KeepTalkingActionsActuator.removeSkillAction(actionID: actionID)(kt)
+                print("[skill] removed action=\(actionID.uuidString.lowercased())")
+            } catch {
+                Self.writeStderr("Skill remove failed: \(error.localizedDescription)\n")
+            }
         }
     }
 
@@ -96,16 +102,19 @@ extension KeepTalkingCLIController {
             ? "Skill directory: \(name)"
             : trimmedDescription
 
-        let action = try await client.registerAction(
-            payload: .skill(KeepTalkingSkillBundle(
-                name: name,
-                indexDescription: indexDescription,
-                directory: directory
-            ))
-        )
-        let actionID = action.id?.uuidString.lowercased() ?? "unknown"
-        print(
-            "[skill] registered action=\(actionID) name=\(name) directory=\(directory.path)"
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let action = try await KeepTalkingActionsActuator.registerAction(
+                payload: .skill(
+                    KeepTalkingSkillBundle(
+                        name: name,
+                        indexDescription: indexDescription,
+                        directory: directory
+                    ))
+            )(kt)
+            let actionID = action.id?.uuidString.lowercased() ?? "unknown"
+            print(
+                "[skill] registered action=\(actionID) name=\(name) directory=\(directory.path)"
+            )
+        }
     }
 }

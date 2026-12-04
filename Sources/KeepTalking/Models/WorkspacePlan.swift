@@ -14,8 +14,6 @@ public struct KeepTalkingWorkspacePlan: Codable, Sendable {
         public var id: UUID
         public var alias: String
         public var expectedCapabilities: [String]
-        /// Action slot IDs granted TO this peer — local actions (existing or
-        /// to-create) the peer's agent can invoke once the slot is bound.
         public var grantedActions: [UUID]
 
         public init(

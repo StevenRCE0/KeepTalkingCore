@@ -12,10 +12,8 @@ import Foundation
 /// as markup.
 public struct KeepTalkingLinkPreview: Codable, Sendable, Hashable {
     public struct Image: Codable, Sendable, Hashable {
-        /// Encoded image bytes; base64 in every JSON form of the message.
         public var data: Data
         public var mimeType: String
-        /// Pixel size, so a renderer can reserve the image's box up front.
         public var width: Int?
         public var height: Int?
         public var alt: String?
@@ -29,8 +27,6 @@ public struct KeepTalkingLinkPreview: Codable, Sendable, Hashable {
         }
     }
 
-    /// The link exactly as the message text writes it. Renderers match the
-    /// links they parse against this string.
     public var url: String
     public var title: String?
     public var summary: String?
@@ -55,8 +51,6 @@ public struct KeepTalkingLinkPreview: Codable, Sendable, Hashable {
 // MARK: - Which links get a preview
 
 extension KeepTalkingLinkPreview {
-    /// Previews one message may carry. Each costs a page fetch on the send path
-    /// and possibly an image transfer to every peer.
     public static let maximumPerMessage = 3
 
     /// The links in `text` that stand on a line of their own — a bare
@@ -94,24 +88,15 @@ extension KeepTalkingLinkPreview {
 /// Built once per message rather than kept in statics: `Regex` isn't
 /// `Sendable`.
 private struct LinkLine {
-    /// A code fence: three or more backticks (whose info string holds no
-    /// backtick) or tildes, indented at most three spaces.
     let fenceOpener = #/ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)/#
-    /// A fence that closes: the opener's character, at least as many times,
-    /// and nothing after it.
     let fenceCloser = #/ {0,3}(`+|~+)[ \t]*/#
-    /// The text of a line that isn't indented code: at most three spaces in.
     let content = #/ {0,3}(\S(?:.*\S)?)\s*/#
-    /// `<https://…>`, an autolink.
     let autolink = #/<((?i:https?)://[^\s<>]+)>/#
-    /// `[label](destination "title")` and nothing else; the label may hold one
-    /// level of balanced brackets, the destination may be `<…>`.
     let inlineLink =
         #/\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*(?:<([^<>\s]+)>|(\S+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/#
     /// A bare URL, minus any that end in punctuation GFM leaves out of an
     /// autolink — the renderer would read that line as a link plus text.
     let bareURL = #/(?i:https?)://\S*[^\s?!.,:*_~'"]/#
-    /// An http(s) URL with no whitespace; `webURL(_:)` then wants a host.
     let httpURL = #/(?i:https?)://\S+/#
 
     func closes(_ opener: Substring, _ line: Substring) -> Bool {

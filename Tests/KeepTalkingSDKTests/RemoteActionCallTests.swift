@@ -39,18 +39,17 @@ struct RemoteActionCallTests {
             ),
             localStore: store
         )
-        let preferredRelation = try await KeepTalkingClient.preferredTrustedRelation(
+        let preferredRelation = try await KeepTalkingActionsActuator.preferredTrustedRelation(
             from: ownerID,
             to: callerID,
-            allowing: context,
-            on: store.database
-        )
+            allowing: context
+        )(store.database)
         let preferred = try #require(preferredRelation)
         let granted = try #require(
             [first, second].first { $0.id != preferred.id }
         )
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "calendar",
@@ -58,9 +57,8 @@ struct RemoteActionCallTests {
                     action: .accessCalendar
                 )
             ),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         let approval = try KeepTalkingNodeRelationActionRelation(
             relation: granted,
             action: action,
@@ -69,21 +67,22 @@ struct RemoteActionCallTests {
         )
         try await approval.save(on: store.database)
 
-        let permission = try await client.allowedActionScope(
-            node: caller,
-            action: action,
-            context: context
-        )
-        let isGranted = try await KeepTalkingClient.isActionGrantedToNode(
-            node: caller,
-            action: action,
-            context: context,
-            selfNode: owner,
-            on: store.database
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let permission = try await KeepTalkingActionsActuator.allowedActionScope(
+                node: caller,
+                action: action,
+                context: context
+            )(kt.database)
+            let isGranted = try await KeepTalkingActionsActuator.isActionGrantedToNode(
+                node: caller,
+                action: action,
+                context: context,
+                selfNode: owner
+            )(store.database)
 
-        #expect(permission == .verbs([.named("read")]))
-        #expect(isGranted)
+            #expect(permission == .verbs([.named("read")]))
+            #expect(isGranted)
+        }
     }
 
     @Test("incoming node status stores grants on an existing trusted local-to-remote relation")
@@ -157,25 +156,26 @@ struct RemoteActionCallTests {
             ]
         )
 
-        try await client.mergeDiscoveredNodeStatus(status)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
 
-        let mergedRelation = try await KeepTalkingNodeRelation.query(
-            on: localStore.database
-        )
-        .filter(\.$from.$id, .equal, localNodeID)
-        .filter(\.$to.$id, .equal, remoteNodeID)
-        .first()
-        let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
-        let isGranted = try await KeepTalkingClient.isActionGrantedToNode(
-            node: localNode,
-            action: try #require(action),
-            context: context,
-            selfNode: localNode,
-            on: localStore.database
-        )
+            let mergedRelation = try await KeepTalkingNodeRelation.query(
+                on: localStore.database
+            )
+            .filter(\.$from.$id, .equal, localNodeID)
+            .filter(\.$to.$id, .equal, remoteNodeID)
+            .first()
+            let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
+            let isGranted = try await KeepTalkingActionsActuator.isActionGrantedToNode(
+                node: localNode,
+                action: try #require(action),
+                context: context,
+                selfNode: localNode
+            )(localStore.database)
 
-        #expect(mergedRelation?.id == relation.id)
-        #expect(isGranted)
+            #expect(mergedRelation?.id == relation.id)
+            #expect(isGranted)
+        }
     }
 
     @Test("remote action refreshes from broadcasts and returns after local removal")
@@ -218,43 +218,45 @@ struct RemoteActionCallTests {
                     )
                 }
 
-        try await client.mergeNodeActions([
-            advertised("original-action", "Original description", .openWithURL)
-        ])
-        try await client.mergeNodeActions([
-            advertised("updated-action", "Updated description", .accessCalendar)
-        ])
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingActionsActuator.mergeNodeActions([
+                advertised("original-action", "Original description", .openWithURL)
+            ])(kt)
+            try await KeepTalkingActionsActuator.mergeNodeActions([
+                advertised("updated-action", "Updated description", .accessCalendar)
+            ])(kt)
 
-        let updatedAction = try #require(
-            try await KeepTalkingAction.find(actionID, on: store.database)
-        )
-        guard case .primitive(let updatedBundle) = updatedAction.payload else {
-            Issue.record("Expected an updated remote primitive")
-            return
+            let updatedAction = try #require(
+                try await KeepTalkingAction.find(actionID, on: store.database)
+            )
+            guard case .primitive(let updatedBundle) = updatedAction.payload else {
+                Issue.record("Expected an updated remote primitive")
+                return
+            }
+            #expect(updatedBundle.name == "updated-action")
+            #expect(updatedBundle.indexDescription == "Updated description")
+            #expect(updatedBundle.action == .accessCalendar)
+            #expect(updatedAction.descriptor?.action?.description == "Updated description")
+            #expect(updatedAction.remoteAuthorisable == true)
+            #expect(updatedAction.blockingAuthorisation == true)
+            #expect(updatedAction.disabled == true)
+
+            try await KeepTalkingActionsActuator.forgetRemoteAction(actionID: actionID)(kt)
+            #expect(try await KeepTalkingAction.find(actionID, on: store.database) == nil)
+
+            try await KeepTalkingActionsActuator.mergeNodeActions([
+                advertised("updated-action", "Updated description", .accessCalendar)
+            ])(kt)
+            let restoredAction = try #require(
+                try await KeepTalkingAction.find(actionID, on: store.database)
+            )
+            guard case .primitive(let restoredBundle) = restoredAction.payload else {
+                Issue.record("Expected the remote primitive to return")
+                return
+            }
+            #expect(restoredBundle.name == "updated-action")
+            #expect(restoredBundle.indexDescription == "Updated description")
         }
-        #expect(updatedBundle.name == "updated-action")
-        #expect(updatedBundle.indexDescription == "Updated description")
-        #expect(updatedBundle.action == .accessCalendar)
-        #expect(updatedAction.descriptor?.action?.description == "Updated description")
-        #expect(updatedAction.remoteAuthorisable == true)
-        #expect(updatedAction.blockingAuthorisation == true)
-        #expect(updatedAction.disabled == true)
-
-        try await client.forgetRemoteAction(actionID: actionID)
-        #expect(try await KeepTalkingAction.find(actionID, on: store.database) == nil)
-
-        try await client.mergeNodeActions([
-            advertised("updated-action", "Updated description", .accessCalendar)
-        ])
-        let restoredAction = try #require(
-            try await KeepTalkingAction.find(actionID, on: store.database)
-        )
-        guard case .primitive(let restoredBundle) = restoredAction.payload else {
-            Issue.record("Expected the remote primitive to return")
-            return
-        }
-        #expect(restoredBundle.name == "updated-action")
-        #expect(restoredBundle.indexDescription == "Updated description")
     }
 
     @Test("incoming owner grant is recorded in its advertised context, scoped to it")
@@ -323,42 +325,42 @@ struct RemoteActionCallTests {
             ]
         )
 
-        try await client.mergeDiscoveredNodeStatus(status)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
 
-        let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
-        let actionLink = try await KeepTalkingNodeRelationActionRelation.query(
-            on: localStore.database
-        )
-        .filter(\.$relation.$id, .equal, try #require(trustedRelation.id))
-        .filter(\.$action.$id, .equal, actionID)
-        .first()
-        let requiredAction = try #require(action)
-        // The owner (remote) advertised the grant in `grantedContext`, so the
-        // receiver records it there and honours it...
-        let grantedInAdvertisedContext = try await KeepTalkingClient.isActionGrantedToNode(
-            node: localNode,
-            action: requiredAction,
-            context: grantedContext,
-            selfNode: localNode,
-            on: localStore.database
-        )
-        // ...but it's SCOPED to that context: an unrelated context the local node
-        // happens to trust the remote in does not inherit the grant. The receiver
-        // materializes the incoming (remote→local) trust in the grant's own
-        // context and deliberately does not re-gate on the local node's outgoing
-        // trust scope (see mergeIncomingActionAuthorisations).
-        let grantedInUnrelatedContext = try await KeepTalkingClient.isActionGrantedToNode(
-            node: localNode,
-            action: requiredAction,
-            context: trustedContext,
-            selfNode: localNode,
-            on: localStore.database
-        )
+            let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
+            let actionLink = try await KeepTalkingNodeRelationActionRelation.query(
+                on: localStore.database
+            )
+            .filter(\.$relation.$id, .equal, try #require(trustedRelation.id))
+            .filter(\.$action.$id, .equal, actionID)
+            .first()
+            let requiredAction = try #require(action)
+            // The owner (remote) advertised the grant in `grantedContext`, so the
+            // receiver records it there and honours it...
+            let grantedInAdvertisedContext = try await KeepTalkingActionsActuator.isActionGrantedToNode(
+                node: localNode,
+                action: requiredAction,
+                context: grantedContext,
+                selfNode: localNode
+            )(localStore.database)
+            // ...but it's SCOPED to that context: an unrelated context the local node
+            // happens to trust the remote in does not inherit the grant. The receiver
+            // materializes the incoming (remote→local) trust in the grant's own
+            // context and deliberately does not re-gate on the local node's outgoing
+            // trust scope (see mergeIncomingActionAuthorisations).
+            let grantedInUnrelatedContext = try await KeepTalkingActionsActuator.isActionGrantedToNode(
+                node: localNode,
+                action: requiredAction,
+                context: trustedContext,
+                selfNode: localNode
+            )(localStore.database)
 
-        // The grant lands on the incoming relation, never on the local→remote outgoing one.
-        #expect(actionLink == nil)
-        #expect(grantedInAdvertisedContext)
-        #expect(!grantedInUnrelatedContext)
+            // The grant lands on the incoming relation, never on the local→remote outgoing one.
+            #expect(actionLink == nil)
+            #expect(grantedInAdvertisedContext)
+            #expect(!grantedInUnrelatedContext)
+        }
     }
 
     @Test("grant action permission supports actions hosted on owned nodes")
@@ -401,7 +403,7 @@ struct RemoteActionCallTests {
         )
         try await targetRelation.save(on: localStore.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -409,25 +411,26 @@ struct RemoteActionCallTests {
                     action: .openWithURL
                 )
             ),
-            node: ownedHostNode,
-            on: localStore.database
-        )
+            node: ownedHostNode
+        )(localStore.database)
 
-        try await client.grantActionPermission(
-            actionID: try #require(action.id),
-            toNodeID: targetNodeID,
-            scope: .context(context)
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                actionID: try #require(action.id),
+                toNodeID: targetNodeID,
+                scope: .context(context)
+            )(kt)
 
-        let approval =
-            try await KeepTalkingNodeRelationActionRelation
-            .query(on: localStore.database)
-            .filter(\.$relation.$id, .equal, try #require(targetRelation.id))
-            .filter(\.$action.$id, .equal, try #require(action.id))
-            .first()
+            let approval =
+                try await KeepTalkingNodeRelationActionRelation
+                .query(on: localStore.database)
+                .filter(\.$relation.$id, .equal, try #require(targetRelation.id))
+                .filter(\.$action.$id, .equal, try #require(action.id))
+                .first()
 
-        #expect(approval != nil)
-        #expect(approval?.applicable(in: context) == true)
+            #expect(approval != nil)
+            #expect(approval?.applicable(in: context) == true)
+        }
     }
 
     @Test("incoming node status stores grants on the advertised action owner relation")
@@ -503,25 +506,26 @@ struct RemoteActionCallTests {
             ]
         )
 
-        try await client.mergeDiscoveredNodeStatus(status)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
 
-        let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
-        let mergedLink = try await KeepTalkingNodeRelationActionRelation.query(
-            on: localStore.database
-        )
-        .filter(\.$relation.$id, .equal, try #require(reverseRelation.id))
-        .filter(\.$action.$id, .equal, actionID)
-        .first()
-        let isGranted = try await KeepTalkingClient.isActionGrantedToNode(
-            node: localNode,
-            action: try #require(action),
-            context: context,
-            selfNode: localNode,
-            on: localStore.database
-        )
+            let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
+            let mergedLink = try await KeepTalkingNodeRelationActionRelation.query(
+                on: localStore.database
+            )
+            .filter(\.$relation.$id, .equal, try #require(reverseRelation.id))
+            .filter(\.$action.$id, .equal, actionID)
+            .first()
+            let isGranted = try await KeepTalkingActionsActuator.isActionGrantedToNode(
+                node: localNode,
+                action: try #require(action),
+                context: context,
+                selfNode: localNode
+            )(localStore.database)
 
-        #expect(mergedLink != nil)
-        #expect(isGranted)
+            #expect(mergedLink != nil)
+            #expect(isGranted)
+        }
     }
 
     @Test("incoming node status replaces grants only in its context")
@@ -588,40 +592,42 @@ struct RemoteActionCallTests {
                     )
                 }
 
-        try await client.mergeDiscoveredNodeStatus(
-            try status(firstContext, [advertised(.verbs([.named("read")]))])
-        )
-        try await client.mergeDiscoveredNodeStatus(
-            try status(firstContext, [advertised(.verbs([.named("write")]))])
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try status(firstContext, [advertised(.verbs([.named("read")]))])
+            )(kt)
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try status(firstContext, [advertised(.verbs([.named("write")]))])
+            )(kt)
 
-        var links = try await KeepTalkingNodeRelationActionRelation.query(
-            on: store.database
-        )
-        .filter(\.$relation.$id, .equal, try #require(relation.id))
-        .filter(\.$action.$id, .equal, actionID)
-        .all()
-        #expect(links.count == 1)
-        #expect(links.first?.permission == .verbs([.named("write")]))
+            var links = try await KeepTalkingNodeRelationActionRelation.query(
+                on: store.database
+            )
+            .filter(\.$relation.$id, .equal, try #require(relation.id))
+            .filter(\.$action.$id, .equal, actionID)
+            .all()
+            #expect(links.count == 1)
+            #expect(links.first?.permission == .verbs([.named("write")]))
 
-        try await client.mergeDiscoveredNodeStatus(
-            try status(secondContext, [advertised(.verbs([.named("read")]))])
-        )
-        try await client.mergeDiscoveredNodeStatus(
-            try status(firstContext, [])
-        )
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try status(secondContext, [advertised(.verbs([.named("read")]))])
+            )(kt)
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try status(firstContext, [])
+            )(kt)
 
-        links = try await KeepTalkingNodeRelationActionRelation.query(
-            on: store.database
-        )
-        .filter(\.$relation.$id, .equal, try #require(relation.id))
-        .filter(\.$action.$id, .equal, actionID)
-        .all()
-        #expect(links.count == 1)
-        #expect(links.first?.applicable(in: firstContext) == false)
-        #expect(links.first?.applicable(in: secondContext) == true)
-        #expect(links.first?.permission == .verbs([.named("read")]))
-        #expect(try await KeepTalkingAction.find(actionID, on: store.database) != nil)
+            links = try await KeepTalkingNodeRelationActionRelation.query(
+                on: store.database
+            )
+            .filter(\.$relation.$id, .equal, try #require(relation.id))
+            .filter(\.$action.$id, .equal, actionID)
+            .all()
+            #expect(links.count == 1)
+            #expect(links.first?.applicable(in: firstContext) == false)
+            #expect(links.first?.applicable(in: secondContext) == true)
+            #expect(links.first?.permission == .verbs([.named("read")]))
+            #expect(try await KeepTalkingAction.find(actionID, on: store.database) != nil)
+        }
     }
 
     @Test("node status advertises the effective grant scope")
@@ -640,7 +646,7 @@ struct RemoteActionCallTests {
             relationship: .trusted([context])
         )
         try await relation.save(on: store.database)
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "calendar",
@@ -648,9 +654,8 @@ struct RemoteActionCallTests {
                     action: .accessCalendar
                 )
             ),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         let grant = try KeepTalkingNodeRelationActionRelation(
             relation: relation,
             action: action,
@@ -666,12 +671,14 @@ struct RemoteActionCallTests {
             ),
             localStore: store
         )
-        let status = try await client.currentNodeStatus(
-            context: context,
-            recipientNodeID: recipient.id
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let status = try await KeepTalkingNodesActuator.currentNodeStatus(
+                context: context,
+                recipientNodeID: recipient.id
+            )(kt)
 
-        #expect(status.nodeRelations.first?.actions.first?.grantScope == .verbs([.named("read")]))
+            #expect(status.nodeRelations.first?.actions.first?.grantScope == .verbs([.named("read")]))
+        }
     }
 
     @Test("action authorization is scoped to the relation target node")
@@ -709,7 +716,7 @@ struct RemoteActionCallTests {
         )
         try await otherRelation.save(on: localStore.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -717,9 +724,8 @@ struct RemoteActionCallTests {
                     action: .openWithURL
                 )
             ),
-            node: ownerNode,
-            on: localStore.database
-        )
+            node: ownerNode
+        )(localStore.database)
 
         let approval = try KeepTalkingNodeRelationActionRelation(
             relation: grantedRelation,
@@ -729,21 +735,19 @@ struct RemoteActionCallTests {
         try await approval.save(on: localStore.database)
 
         let grantedAuthorized =
-            try await KeepTalkingClient.isActionGrantedToNode(
+            try await KeepTalkingActionsActuator.isActionGrantedToNode(
                 node: grantedNode,
                 action: action,
                 context: context,
-                selfNode: ownerNode,
-                on: localStore.database
-            )
+                selfNode: ownerNode
+            )(localStore.database)
         let otherAuthorized =
-            try await KeepTalkingClient.isActionGrantedToNode(
+            try await KeepTalkingActionsActuator.isActionGrantedToNode(
                 node: otherNode,
                 action: action,
                 context: context,
-                selfNode: ownerNode,
-                on: localStore.database
-            )
+                selfNode: ownerNode
+            )(localStore.database)
 
         #expect(grantedAuthorized)
         #expect(!otherAuthorized)
@@ -782,7 +786,7 @@ struct RemoteActionCallTests {
         )
         try await trustedRelation.save(on: localStore.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -790,9 +794,8 @@ struct RemoteActionCallTests {
                     action: .openWithURL
                 )
             ),
-            node: ownerNode,
-            on: localStore.database
-        )
+            node: ownerNode
+        )(localStore.database)
 
         let approval = try KeepTalkingNodeRelationActionRelation(
             relation: trustedRelation,
@@ -801,13 +804,12 @@ struct RemoteActionCallTests {
         )
         try await approval.save(on: localStore.database)
 
-        let isAuthorized = try await KeepTalkingClient.isActionGrantedToNode(
+        let isAuthorized = try await KeepTalkingActionsActuator.isActionGrantedToNode(
             node: targetNode,
             action: action,
             context: context,
-            selfNode: ownerNode,
-            on: localStore.database
-        )
+            selfNode: ownerNode
+        )(localStore.database)
 
         #expect(isAuthorized)
     }
@@ -851,7 +853,7 @@ struct RemoteActionCallTests {
         )
         try await trustedRelation.save(on: localStore.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -859,31 +861,32 @@ struct RemoteActionCallTests {
                     action: .openWithURL
                 )
             ),
-            node: ownerNode,
-            on: localStore.database
-        )
+            node: ownerNode
+        )(localStore.database)
 
-        try await client.grantActionPermission(
-            actionID: try #require(action.id),
-            toNodeID: targetNodeID,
-            scope: .context(context)
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                actionID: try #require(action.id),
+                toNodeID: targetNodeID,
+                scope: .context(context)
+            )(kt)
 
-        let trustedApproval =
-            try await KeepTalkingNodeRelationActionRelation
-            .query(on: localStore.database)
-            .filter(\.$relation.$id, .equal, try #require(trustedRelation.id))
-            .filter(\.$action.$id, .equal, try #require(action.id))
-            .first()
-        let pendingApproval =
-            try await KeepTalkingNodeRelationActionRelation
-            .query(on: localStore.database)
-            .filter(\.$relation.$id, .equal, try #require(pendingRelation.id))
-            .filter(\.$action.$id, .equal, try #require(action.id))
-            .first()
+            let trustedApproval =
+                try await KeepTalkingNodeRelationActionRelation
+                .query(on: localStore.database)
+                .filter(\.$relation.$id, .equal, try #require(trustedRelation.id))
+                .filter(\.$action.$id, .equal, try #require(action.id))
+                .first()
+            let pendingApproval =
+                try await KeepTalkingNodeRelationActionRelation
+                .query(on: localStore.database)
+                .filter(\.$relation.$id, .equal, try #require(pendingRelation.id))
+                .filter(\.$action.$id, .equal, try #require(action.id))
+                .first()
 
-        #expect(trustedApproval != nil)
-        #expect(pendingApproval == nil)
+            #expect(trustedApproval != nil)
+            #expect(pendingApproval == nil)
+        }
     }
 
     @Test("grant action permission accepts context scoped trust for context grants")
@@ -918,7 +921,7 @@ struct RemoteActionCallTests {
         )
         try await trustedRelation.save(on: localStore.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -926,25 +929,26 @@ struct RemoteActionCallTests {
                     action: .openWithURL
                 )
             ),
-            node: ownerNode,
-            on: localStore.database
-        )
+            node: ownerNode
+        )(localStore.database)
 
-        try await client.grantActionPermission(
-            actionID: try #require(action.id),
-            toNodeID: targetNodeID,
-            scope: .context(context)
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                actionID: try #require(action.id),
+                toNodeID: targetNodeID,
+                scope: .context(context)
+            )(kt)
 
-        let approval =
-            try await KeepTalkingNodeRelationActionRelation
-            .query(on: localStore.database)
-            .filter(\.$relation.$id, .equal, try #require(trustedRelation.id))
-            .filter(\.$action.$id, .equal, try #require(action.id))
-            .first()
+            let approval =
+                try await KeepTalkingNodeRelationActionRelation
+                .query(on: localStore.database)
+                .filter(\.$relation.$id, .equal, try #require(trustedRelation.id))
+                .filter(\.$action.$id, .equal, try #require(action.id))
+                .first()
 
-        #expect(approval != nil)
-        #expect(approval?.applicable(in: context) == true)
+            #expect(approval != nil)
+            #expect(approval?.applicable(in: context) == true)
+        }
     }
 
     @Test("staged action grant on pre-trusted relation activates after trust")
@@ -958,7 +962,7 @@ struct RemoteActionCallTests {
         try await targetNode.save(on: store.database)
         try await context.save(on: store.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -966,22 +970,20 @@ struct RemoteActionCallTests {
                     action: .openWithURL
                 )
             ),
-            node: ownerNode,
-            on: store.database
-        )
+            node: ownerNode
+        )(store.database)
 
         let contextID = try #require(context.id)
         let actionID = try #require(action.id)
         let ownerNodeID = try #require(ownerNode.id)
         let targetNodeID = try #require(targetNode.id)
 
-        try await KeepTalkingClient.stageActionPermissionWithTrustInvitation(
+        try await KeepTalkingActionsActuator.stageActionPermissionWithTrustInvitation(
             contextID: contextID,
             actionID: actionID,
             toNodeID: targetNodeID,
-            node: ownerNode,
-            on: store.database
-        )
+            node: ownerNode
+        )(store.database)
 
         let relation = try #require(
             try await KeepTalkingNodeRelation.query(on: store.database)
@@ -1004,25 +1006,23 @@ struct RemoteActionCallTests {
         )
         #expect(approval.applicable(in: context))
 
-        let authorizedBeforeTrust = try await KeepTalkingClient.isActionGrantedToNode(
+        let authorizedBeforeTrust = try await KeepTalkingActionsActuator.isActionGrantedToNode(
             node: targetNode,
             action: action,
             context: context,
-            selfNode: ownerNode,
-            on: store.database
-        )
+            selfNode: ownerNode
+        )(store.database)
         #expect(!authorizedBeforeTrust)
 
         relation.relationship = .trusted([context])
         try await relation.save(on: store.database)
 
-        let authorizedAfterTrust = try await KeepTalkingClient.isActionGrantedToNode(
+        let authorizedAfterTrust = try await KeepTalkingActionsActuator.isActionGrantedToNode(
             node: targetNode,
             action: action,
             context: context,
-            selfNode: ownerNode,
-            on: store.database
-        )
+            selfNode: ownerNode
+        )(store.database)
         #expect(authorizedAfterTrust)
     }
 
@@ -1049,21 +1049,23 @@ struct RemoteActionCallTests {
             content: [.text(text: "ok", annotations: nil, _meta: nil)]
         )
 
-        #expect(!client.resolvePendingActionCall(result))
+        try await withKeepTalkingClient(client.context) { kt in
+            #expect(!KeepTalkingActionsActuator.resolvePendingActionCall(result)(kt))
 
-        // The result was cached by resolvePendingActionCall above, so this
-        // returns immediately via the cache short-circuit — the patient wait /
-        // target liveness path is never entered.
-        let received = try await client.waitForActionCallResult(
-            requestID: requestID,
-            targetNodeID: targetNodeID
-        )
+            // The result was cached by resolvePendingActionCall above, so this
+            // returns immediately via the cache short-circuit — the patient wait /
+            // target liveness path is never entered.
+            let received = try await KeepTalkingActionsActuator.waitForActionCallResult(
+                requestID: requestID,
+                targetNodeID: targetNodeID
+            )(kt)
 
-        #expect(received.requestID == requestID)
-        #expect(
-            received.content
-                == [.text(text: "ok", annotations: nil, _meta: nil)]
-        )
+            #expect(received.requestID == requestID)
+            #expect(
+                received.content
+                    == [.text(text: "ok", annotations: nil, _meta: nil)]
+            )
+        }
     }
 
     @Test("early action-call acknowledgement is cached until the caller waits for it")
@@ -1091,16 +1093,18 @@ struct RemoteActionCallTests {
             message: "Received by target node."
         )
 
-        #expect(!client.resolvePendingActionCallAcknowledgement(acknowledgement))
+        try await withKeepTalkingClient(client.context) { kt in
+            #expect(!KeepTalkingActionsActuator.resolvePendingActionCallAcknowledgement(acknowledgement)(kt))
 
-        let received = try await client.waitForActionCallAcknowledgement(
-            requestID: requestID,
-            timeoutSeconds: 0.1
-        )
+            let received = try await KeepTalkingActionsActuator.waitForActionCallAcknowledgement(
+                requestID: requestID,
+                timeoutSeconds: 0.1
+            )(kt)
 
-        #expect(received?.requestID == requestID)
-        #expect(received?.state == .received)
-        #expect(received?.actionID == actionID)
+            #expect(received?.requestID == requestID)
+            #expect(received?.state == .received)
+            #expect(received?.actionID == actionID)
+        }
     }
 
     @Test("incoming remote action call for a context this node does not have is refused without a row")
@@ -1140,11 +1144,10 @@ struct RemoteActionCallTests {
             indexDescription: "Open a URL",
             action: .openWithURL
         )
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(bundle),
-            node: selfNode,
-            on: localStore.database
-        )
+            node: selfNode
+        )(localStore.database)
 
         let approval = try KeepTalkingNodeRelationActionRelation(
             relation: relation,
@@ -1166,17 +1169,19 @@ struct RemoteActionCallTests {
             )
         )
 
-        await #expect(throws: KeepTalkingClientError.self) {
-            try await client.handleIncomingActionCallRequest(request)
+        try await withKeepTalkingClient(client.context) { kt in
+            await #expect(throws: KeepTalkingClientError.self) {
+                try await KeepTalkingActionsActuator.handleIncomingActionCallRequest(request)(kt)
+            }
+
+            let storedContext = try await KeepTalkingContext.query(
+                on: localStore.database
+            )
+            .filter(\.$id, .equal, contextID)
+            .first()
+
+            #expect(storedContext == nil)
+            #expect(activityRecorder.snapshot().isEmpty)
         }
-
-        let storedContext = try await KeepTalkingContext.query(
-            on: localStore.database
-        )
-        .filter(\.$id, .equal, contextID)
-        .first()
-
-        #expect(storedContext == nil)
-        #expect(activityRecorder.snapshot().isEmpty)
     }
 }

@@ -1,6 +1,7 @@
 // swift-tools-version: 6.1
 // The swift-tools-version declares the minimum version of Swift required to build this package.
 
+import CompilerPluginSupport
 import PackageDescription
 
 let package = Package(
@@ -55,11 +56,21 @@ let package = Package(
         .package(url: "https://github.com/mhayes853/swift-uuidv7.git", from: "0.6.1"),
         // DocC catalog build: `swift package generate-documentation`.
         .package(url: "https://github.com/apple/swift-docc-plugin", from: "1.0.0"),
+        .package(url: "https://github.com/swiftlang/swift-syntax.git", "600.0.0"..<"700.0.0"),
     ],
     targets: [
+        .macro(
+            name: "KeepTalkingMacros",
+            dependencies: [
+                .product(name: "SwiftSyntaxMacros", package: "swift-syntax"),
+                .product(name: "SwiftCompilerPlugin", package: "swift-syntax"),
+            ],
+            path: "Sources/KeepTalkingMacros"
+        ),
         .target(
             name: "KeepTalkingSDK",
             dependencies: [
+                "KeepTalkingMacros",
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "FluentKit", package: "fluent-kit"),
                 .product(

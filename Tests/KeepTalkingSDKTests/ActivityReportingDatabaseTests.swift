@@ -78,7 +78,11 @@ struct ActivityReportingDatabaseTests {
     ) throws -> (ActivityReportingDatabase, ActivityRecorder) {
         let wrapped = try #require(store.database as? ActivityReportingDatabase)
         let activity = ActivityRecorder()
-        let gate = DatabaseGate(configuration: .automatic, connections: 2, activity: activity.hooks)
+        let gate = DatabaseGate(
+            connections: 2,
+            onBegin: activity.begin,
+            onEnd: activity.end
+        )
         return (ActivityReportingDatabase(base: wrapped.base, gate: gate), activity)
     }
 }

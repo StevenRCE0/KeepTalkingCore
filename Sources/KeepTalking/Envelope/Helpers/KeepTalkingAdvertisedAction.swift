@@ -75,21 +75,11 @@ public struct KeepTalkingAdvertisedAction: Codable, Sendable {
     public let payloadSummary: PayloadSummary
     public let remoteAuthorisable: Bool
     public let blockingAuthorisation: Bool
-    /// Effective permission granted to this status recipient in the status
-    /// context. `nil` is the existing unrestricted-grant representation.
     public let grantScope: KeepTalkingActionScope?
-    /// Live runtime state — connectivity for MCP, `.notApplicable` otherwise.
-    /// `.disabled` takes the place of the old boolean `disabled` flag.
     public let availability: KeepTalkingAdvertisedActionAvailability
-    /// For MCP-backed actions: tool names currently exposed by the live server,
-    /// already filtered by the recipient's per-grant tool allowlist. `nil` if
-    /// the owner has no live information yet (e.g. server not connected).
     public let tools: [String]?
     public let createdAt: Date?
     public let lastUsed: Date?
-    /// The owner's own global alias look for this action — colour and icon
-    /// only: avatars live in the blob store, which doesn't sync for actions.
-    /// Nil when it has none; absent from older peers, which reads the same.
     public let appearance: KeepTalkingMappingAppearance?
 
     public init(

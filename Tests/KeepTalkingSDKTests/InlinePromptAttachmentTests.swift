@@ -15,21 +15,23 @@ struct InlinePromptAttachmentTests {
         )
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        let prepared = try await client.prepareLocalAttachments(
-            [
-                KeepTalkingLocalAttachmentInput(sourceURL: fileURL)
-            ]
-        )
-        try FileManager.default.removeItem(at: fileURL)
+        try await withKeepTalkingClient(client.context) { kt in
+            let prepared = try await KeepTalkingMessagingActuator.prepareLocalAttachments(
+                [
+                    KeepTalkingLocalAttachmentInput(sourceURL: fileURL)
+                ]
+            )(kt)
+            try FileManager.default.removeItem(at: fileURL)
 
-        let message = try await client.currentPromptUserMessage(
-            prompt: "Inspect this file",
-            attachments: prepared
-        )
+            let message = try await KeepTalkingOrchestrationActuator.currentPromptUserMessage(
+                prompt: "Inspect this file",
+                attachments: prepared
+            )(kt)
 
-        let text = try #require(userText(from: message))
-        #expect(text.contains("snapshot-content"))
-        #expect(text.contains("inline-note.txt"))
+            let text = try #require(userText(from: message))
+            #expect(text.contains("snapshot-content"))
+            #expect(text.contains("inline-note.txt"))
+        }
     }
 
     @Test("prepared prompt attachments reuse normal context attachment persistence")
@@ -58,24 +60,26 @@ struct InlinePromptAttachmentTests {
         )
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        let prepared = try await client.prepareLocalAttachments(
-            [
-                KeepTalkingLocalAttachmentInput(sourceURL: fileURL)
-            ]
-        )
-        let saved = try await client.persistOutgoingAttachments(
-            prepared,
-            in: context,
-            parentMessage: message,
-            sender: sender
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let prepared = try await KeepTalkingMessagingActuator.prepareLocalAttachments(
+                [
+                    KeepTalkingLocalAttachmentInput(sourceURL: fileURL)
+                ]
+            )(kt)
+            let saved = try await KeepTalkingMessagingActuator.persistOutgoingAttachments(
+                prepared,
+                in: context,
+                parentMessage: message,
+                sender: sender
+            )(kt)
 
-        let attachment = try #require(saved.first)
-        #expect(saved.count == 1)
-        #expect(attachment.$parentMessage.id == message.id)
-        #expect(attachment.filename == "persisted.txt")
-        #expect(attachment.byteCount == "persist-me".utf8.count)
-        #expect(attachment.metadata.textPreview == "persist-me")
+            let attachment = try #require(saved.first)
+            #expect(saved.count == 1)
+            #expect(attachment.$parentMessage.id == message.id)
+            #expect(attachment.filename == "persisted.txt")
+            #expect(attachment.byteCount == "persist-me".utf8.count)
+            #expect(attachment.metadata.textPreview == "persist-me")
+        }
     }
 
     @Test("agent run failures are published back into context")
@@ -85,35 +89,38 @@ struct InlinePromptAttachmentTests {
         let contextID = UUID(uuidString: "F0000000-0000-0000-0000-000000000031")!
         let agentTurnID = UUID()
 
-        await client.publishAgentRunFailure(
-            contextID: contextID,
-            agentTurnID: agentTurnID,
-            roleName: "ai",
-            model: "gpt-5-codex",
-            message: "Attachment preparation failed."
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
+            await KeepTalkingOrchestrationActuator.publishAgentRunFailure(
+                contextID: contextID,
+                agentTurnID: agentTurnID,
+                roleName: "ai",
+                model: "gpt-5-codex",
+                message: "Attachment preparation failed."
+            )(kt)
 
-        let messages = try await KeepTalkingContextMessage.query(
-            on: localStore.database
-        )
-        .filter(\.$context.$id == contextID)
-        .sort(\.$timestamp, .ascending)
-        .all()
+            let messages = try await KeepTalkingContextMessage.query(
+                on: localStore.database
+            )
+            .filter(\.$context.$id == contextID)
+            .sort(\.$timestamp, .ascending)
+            .all()
 
-        let message = try #require(messages.first)
-        #expect(messages.count == 1)
-        // The published message is deliberately neutral: internal failure detail
-        // stays in `onLog?` and reaches the user through the failed queue entry's
-        // localized message, not through the conversation transcript.
-        #expect(message.content == "AI error")
-        #expect(message.type == .haywire(reason: .failed))
-        // Part of the turn it ends, so deleting that turn takes it along.
-        #expect(message.agentTurnID == agentTurnID)
-        if case .autonomous(let name, _, let model) = message.sender {
-            #expect(name == "ai")
-            #expect(model == "gpt-5-codex")
-        } else {
-            Issue.record("Expected an autonomous sender for the run failure message")
+            let message = try #require(messages.first)
+            #expect(messages.count == 1)
+            // The published message is deliberately neutral: internal failure detail
+            // stays in `onLog?` and reaches the user through the failed queue entry's
+            // localized message, not through the conversation transcript.
+            #expect(message.content == "AI error")
+            #expect(message.type == .haywire(reason: .failed))
+            // Part of the turn it ends, so deleting that turn takes it along.
+            #expect(message.agentTurnID == agentTurnID)
+            if case .autonomous(let name, _, let model) = message.sender {
+                #expect(name == "ai")
+                #expect(model == "gpt-5-codex")
+            } else {
+                Issue.record("Expected an autonomous sender for the run failure message")
+            }
         }
     }
 

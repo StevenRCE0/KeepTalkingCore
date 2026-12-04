@@ -41,4 +41,119 @@ struct ConnectorTurnTimeoutTests {
             try await task.value
         }
     }
+
+    @Test("AIOrchestrator and executeAgentToolCalls propagate CancellationError immediately without retrying")
+    func cancellationPropagatesWithoutRetrying() async throws {
+        let probe = OrchestratorCancellationProbe()
+        let orchestrator = AIOrchestrator(
+            dependencies: .init(
+                aiConnector: StubConnector(),
+                turnRunner: { _, _, _, _, _, _, _ in
+                    AITurnResult(
+                        assistantText: nil,
+                        toolCalls: [.init(id: "c1", name: "slow", argumentsJSON: "{}")]
+                    )
+                },
+                assistantMessageBuilder: { turn in
+                    .assistantToolCalls(turn.toolCalls, text: turn.assistantText)
+                },
+                toolExecutor: { _ in
+                    await probe.recordAttempt()
+                    throw CancellationError()
+                },
+                assistantPublisher: { _ in },
+                toolRetryObserver: { _, _, _ in
+                    await probe.recordRetryCallback()
+                }
+            ),
+            configuration: .init(maxTurns: 2, maxToolRetries: 3)
+        )
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await orchestrator.run(messages: [.user("hi")], tools: [], model: "test")
+        }
+        #expect(await probe.attempts == 1)
+        #expect(await probe.retryCallbacks == 0)
+
+        struct Boom: Error {}
+        let negativeRetryOrchestrator = AIOrchestrator(
+            dependencies: .init(
+                aiConnector: StubConnector(),
+                turnRunner: { _, _, _, _, _, _, _ in
+                    AITurnResult(
+                        assistantText: nil,
+                        toolCalls: [.init(id: "c2", name: "fail", argumentsJSON: "{}")]
+                    )
+                },
+                assistantMessageBuilder: { turn in
+                    .assistantToolCalls(turn.toolCalls, text: turn.assistantText)
+                },
+                toolExecutor: { _ in throw Boom() },
+                assistantPublisher: { _ in }
+            ),
+            configuration: .init(maxTurns: 1, maxToolRetries: -2)
+        )
+        await #expect(throws: Boom.self) {
+            _ = try await negativeRetryOrchestrator.run(messages: [.user("hi")], tools: [], model: "test")
+        }
+
+        let store = try await KeepTalkingInMemoryStore.make()
+        let contextID = UUID()
+        let client = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: contextID, node: UUID()),
+            localStore: store
+        )
+        await client.awaitStartupWork()
+        let context = KeepTalkingContext(id: contextID)
+        try await context.save(on: store.database)
+
+        let emptyCatalog = KeepTalkingActionRuntimeCatalog(
+            catalog: KeepTalkingActionToolCatalog(definitions: []),
+            routesByFunctionName: [:],
+            actionStubs: [],
+            remoteSemanticRetrievalActions: [],
+            remoteActionCreationActions: [],
+            lazyRegistry: KeepTalkingLazyToolRegistry()
+        )
+        await withKeepTalkingClient(client.context) { kt in
+            let task = Task {
+                try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
+                    [.init(id: "cancelled-call", name: "nonexistent_tool", argumentsJSON: "{}")],
+                    runtimeCatalog: emptyCatalog,
+                    promptMessageID: nil,
+                    context: context
+                )(kt)
+            }
+            task.cancel()
+            await #expect(throws: CancellationError.self) {
+                _ = try await task.value
+            }
+            client.disconnect()
+            await store.shutdown()
+        }
+    }
+}
+
+private actor StubConnector: AIConnector {
+    let capabilities = AIConnectorCapabilities(supportsNativeToolCalling: true)
+
+    func completeTurn(
+        messages: [AIMessage],
+        tools: [KeepTalkingActionToolDefinition],
+        model: String,
+        toolChoice: AIToolChoice?,
+        stage: AIStage,
+        configuration: AITurnConfiguration?,
+        toolExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])?
+    ) async throws -> AITurnResult {
+        AITurnResult(assistantText: "ok", toolCalls: [])
+    }
+}
+
+private actor OrchestratorCancellationProbe {
+    var attempts = 0
+    var retryCallbacks = 0
+
+    func recordAttempt() { attempts += 1 }
+    func recordRetryCallback() { retryCallbacks += 1 }
 }

@@ -9,66 +9,60 @@ import Foundation
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerActionCallHandlers(for client: KeepTalkingClient) {
-        onActionCallRequest { [weak client] request in
-            guard let client else { return }
-            client.prefetchOneTimeBlobs(for: request)
-            client.enqueueIncomingActionCallRequest(request)
+        onActionCallRequest { kt, request in
+            KeepTalkingTransferActuator.prefetchOneTimeBlobs(for: request)(kt)
+            KeepTalkingActionsActuator.enqueueIncomingActionCallRequest(request)(kt)
         }
-        onRequestAck { [weak client] acknowledgement in
-            guard let client, acknowledgement.callerNodeID == client.config.node else {
+        onRequestAck { kt, acknowledgement in
+            guard acknowledgement.callerNodeID == kt.config.node else {
                 return
             }
-            client.handleIncomingRequestAck(acknowledgement)
+            KeepTalkingActionsActuator.handleIncomingRequestAck(acknowledgement)(kt)
         }
-        onActionCallResult { [weak client] result in
-            guard let client else { return }
-            client.prefetchOneTimeBlobs(for: result)
-            _ = client.resolvePendingActionCall(result)
+        onActionCallResult { kt, result in
+            KeepTalkingTransferActuator.prefetchOneTimeBlobs(for: result)(kt)
+            _ = KeepTalkingActionsActuator.resolvePendingActionCall(result)(kt)
         }
-        onEncryptedActionCallRequest { [weak client] encryptedRequest in
-            guard let client else { return }
-            let decrypted = try await client.decryptTrustedEnvelope(
+        onEncryptedActionCallRequest { kt, encryptedRequest in
+            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(
                 KeepTalkingEncryptedActionCallRequestEnvelope(encryptedRequest)
-            )
+            )(kt)
             guard let request = decrypted.actionCallRequest else {
                 return
             }
-            client.prefetchOneTimeBlobs(for: request)
-            client.enqueueIncomingActionCallRequest(request)
+            KeepTalkingTransferActuator.prefetchOneTimeBlobs(for: request)(kt)
+            KeepTalkingActionsActuator.enqueueIncomingActionCallRequest(request)(kt)
         }
-        onEncryptedRequestAck { [weak client] encryptedAcknowledgement in
-            guard let client else { return }
-            let decrypted = try await client.decryptTrustedEnvelope(
+        onEncryptedRequestAck { kt, encryptedAcknowledgement in
+            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(
                 KeepTalkingEncryptedRequestAckEnvelope(encryptedAcknowledgement)
-            )
+            )(kt)
             guard
                 let acknowledgement = decrypted.requestAck,
-                acknowledgement.callerNodeID == client.config.node
+                acknowledgement.callerNodeID == kt.config.node
             else {
                 return
             }
-            client.handleIncomingRequestAck(acknowledgement)
+            KeepTalkingActionsActuator.handleIncomingRequestAck(acknowledgement)(kt)
         }
-        onEncryptedActionCallResult { [weak client] encryptedResult in
-            guard let client else { return }
-            let decrypted = try await client.decryptTrustedEnvelope(
+        onEncryptedActionCallResult { kt, encryptedResult in
+            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(
                 KeepTalkingEncryptedActionCallResultEnvelope(encryptedResult)
-            )
+            )(kt)
             guard let result = decrypted.actionCallResult else {
                 return
             }
-            client.prefetchOneTimeBlobs(for: result)
-            _ = client.resolvePendingActionCall(result)
+            KeepTalkingTransferActuator.prefetchOneTimeBlobs(for: result)(kt)
+            _ = KeepTalkingActionsActuator.resolvePendingActionCall(result)(kt)
         }
-        onEncryptedAgentTurnContinuationResponse { [weak client] encryptedResponse in
-            guard let client else { return }
-            let decrypted = try await client.decryptTrustedEnvelope(
+        onEncryptedAgentTurnContinuationResponse { kt, encryptedResponse in
+            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(
                 KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope(encryptedResponse)
-            )
+            )(kt)
             guard let response = decrypted.agentTurnContinuationResponse else {
                 return
             }
-            await client.handleIncomingAgentTurnContinuationResponse(response)
+            await KeepTalkingOrchestrationActuator.handleIncomingAgentTurnContinuationResponse(response)(kt)
         }
     }
 }

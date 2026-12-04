@@ -3,14 +3,7 @@ import Foundation
 
 public struct KeepTalkingContextSyncTailCursor: Codable, Sendable, Equatable {
     public let sender: KeepTalkingContextMessage.Sender
-    /// Inclusive index in the responder's per-sender canonical stream.
     public let startIndex: Int
-    /// Exclusive index captured from the responder's summary.
-    ///
-    /// Nothing proves the responder's stream has not shifted underneath this
-    /// index — the snapshot-strictness check that would have was deliberately
-    /// dropped. A stale index therefore serves the wrong slice rather than
-    /// failing; the digest comparison on the next summary is what catches it.
     public let endIndex: Int
 
     public init(
@@ -27,7 +20,6 @@ public struct KeepTalkingContextSyncTailCursor: Codable, Sendable, Equatable {
 public struct KeepTalkingContextSyncChunkCursor: Codable, Sendable, Equatable {
     public let sender: KeepTalkingContextMessage.Sender
     public let index: Int
-    /// Exclusive responder index captured with the summary used to plan repair.
     public let endIndex: Int
 
     public init(
@@ -68,14 +60,8 @@ public struct KeepTalkingContextSyncSummaryRequest: Codable, Sendable,
     public let context: UUID
     public let requester: UUID
     public let recipient: UUID
-    /// Our side-note digest. The responder compares it against its own and
-    /// sends its whole set only when they differ — so the steady state costs
-    /// 32 bytes up and nothing back, instead of re-pulling every note.
     public let sideNoteDigest: Data?
-    /// Our message-tombstone digest, compared the same way.
     public let messageDeletionDigest: Data?
-    /// What we call ourselves in this context: our scoped alias if we share
-    /// it here, else an empty one that clears what the responder kept.
     public let alias: KeepTalkingSharedAlias?
 
     public init(
@@ -111,17 +97,11 @@ public struct KeepTalkingContextSyncSummaryResult: Codable, Sendable,
     // `…PageRequest` (see `collectSyncSetPages`). A peer predating paging sends
     // the whole set with no cursor, which reads as a single complete page.
 
-    /// Present only when the requester's side-note digest disagreed with ours.
     public let sideNotes: [KeepTalkingSideNoteDTO]?
     public let sideNotesNextBefore: KeepTalkingSideNotePageKey?
-    /// Present only when the requester's tombstone digest disagreed with ours.
     public let messageDeletions: [KeepTalkingMessageTombstone]?
     public let messageDeletionsNextBefore: KeepTalkingContextSyncPageKey?
-    /// Our tombstone digest, so a requester holding tombstones we lack can
-    /// push them back in the same round.
     public let messageDeletionDigest: Data?
-    /// The responder's scoped alias here, as the request carries the
-    /// requester's — so each heartbeat sync catches both up.
     public let alias: KeepTalkingSharedAlias?
 
     public init(

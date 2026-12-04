@@ -20,7 +20,6 @@ public struct KeepTalkingMessageTombstone: Codable, Sendable, Hashable {
         self.timestamp = timestamp
     }
 
-    /// Where the deleted message stood in the context's canonical order.
     public var pageKey: KeepTalkingContextSyncPageKey {
         KeepTalkingContextSyncPageKey(timestamp: timestamp, id: messageID)
     }
@@ -54,7 +53,6 @@ public struct KeepTalkingMessageDeletion: Sendable, Equatable {
     public let contextID: UUID
     public let messageIDs: [UUID]
     public let keptMessageIDs: [UUID]
-    /// Blob ids whose last referencing attachment went with those messages.
     public let prunedBlobIDs: [String]
 }
 

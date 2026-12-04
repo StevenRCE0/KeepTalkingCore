@@ -14,17 +14,9 @@ actor KeepTalkingStagingIOStore {
         let filename: String
         let byteCount: Int
         var createdAt: Date
-        /// Whether this entry is destroyed the first time an action call consumes
-        /// it (`discardIfConsumable`). TRUE for ephemeral INPUT relays (a peer
-        /// preflight or a `kt_send_file` stage made just ahead of one call). FALSE
-        /// for PRODUCED outputs (an action's `.otb` result staged for re-feeding /
-        /// A→B chaining) — those must survive consumption so the same handle can
-        /// flow into a later action; TTL + quota reclaim them instead.
         let consumeOnUse: Bool
     }
 
-    /// How long a staged file stays resolvable. Quoted verbatim to the agent
-    /// when an OTB handle has aged out, so "expired" comes with a number.
     static let defaultTTL: TimeInterval = 600
 
     private let baseDirectory: URL
@@ -191,10 +183,6 @@ actor KeepTalkingStagingIOStore {
             return .foreign(owner: entry.callerNodeID)
         }
         if !FileManager.default.fileExists(atPath: entry.url.path) {
-            // An entry that survives while its bytes do not means something
-            // deleted them out of band. Whether the containing directory also
-            // went tells you which kind of deleter: a directory-level sweep, or
-            // something that removed the file alone.
             let directory = entry.url.deletingLastPathComponent()
             return .bytesVanished(
                 directorySurvives: FileManager.default.fileExists(atPath: directory.path),

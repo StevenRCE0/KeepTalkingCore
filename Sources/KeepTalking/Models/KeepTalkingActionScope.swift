@@ -16,7 +16,6 @@ public enum KeepTalkingActionScope: Codable, Sendable, Hashable {
     /// An explicit allow-set. `.verbs([])` denies everything.
     case verbs(Set<KeepTalkingActionVerb>)
 
-    /// The unrestricted owner default.
     public static var unrestricted: KeepTalkingActionScope { .all }
 
     /// Whether this scope grants the structural operation class `verb`. `.named`
@@ -63,15 +62,11 @@ public enum KeepTalkingActionScope: Codable, Sendable, Hashable {
         }
     }
 
-    /// True when the scope grants nothing — an empty `.verbs` set. The uniform
-    /// "denied" gate across all payloads.
     public var isDenied: Bool {
         if case .verbs(let set) = self { return set.isEmpty }
         return false
     }
 
-    /// True when the scope imposes no narrowing (`.all`). Callers store `nil`
-    /// rather than a grant row in this case (a missing row resolves to `.all`).
     public var isUnrestricted: Bool {
         if case .all = self { return true }
         return false

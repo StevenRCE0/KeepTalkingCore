@@ -55,12 +55,8 @@ enum KeepTalkingFrameTransportCrypto {
 // MARK: - Voice frame encryption
 
 extension KeepTalkingFrameTransportCrypto {
-    /// Separate salt so voice and chat keys are domain-separated even if they
-    /// share the same group secret.
     static let voiceKeyDerivationSalt = Data("LKVoiceFrameEncryptionKey".utf8)
-    /// AES-GCM nonce size (bytes).
     static let voiceNonceSize = 12
-    /// AES-GCM authentication tag size (bytes).
     static let voiceTagSize = 16
 
     /// `sessionID` is used as HKDF info, so each voice session derives a

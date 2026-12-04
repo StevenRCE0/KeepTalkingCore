@@ -35,27 +35,29 @@ struct PrimitiveActionSchemaTests {
             ),
             localStore: try await KeepTalkingInMemoryStore.make()
         )
-        let definition = client.makePrimitiveActionProxyDefinition(
-            actionID: UUID(),
-            ownerNodeID: UUID(),
-            bundle: KeepTalkingPrimitiveBundle(
-                name: "ask-for-file",
-                indexDescription: "Ask for a file",
-                action: .askForFile
-            ),
-            descriptor: nil
-        )
+        try withKeepTalkingClient(client.context) { kt in
+            let definition = KeepTalkingOrchestrationActuator.makePrimitiveActionProxyDefinition(
+                actionID: UUID(),
+                ownerNodeID: UUID(),
+                bundle: KeepTalkingPrimitiveBundle(
+                    name: "ask-for-file",
+                    indexDescription: "Ask for a file",
+                    action: .askForFile
+                ),
+                descriptor: nil
+            )(kt)
 
-        let data = try JSONEncoder().encode(definition.parameters)
-        let jsonObject = try #require(
-            JSONSerialization.jsonObject(with: data) as? [String: Any]
-        )
-        let properties = try #require(
-            jsonObject["properties"] as? [String: Any]
-        )
-        let picker = try #require(properties["picker"] as? [String: Any])
-        let values = try #require(picker["enum"] as? [String])
+            let data = try JSONEncoder().encode(definition.parameters)
+            let jsonObject = try #require(
+                JSONSerialization.jsonObject(with: data) as? [String: Any]
+            )
+            let properties = try #require(
+                jsonObject["properties"] as? [String: Any]
+            )
+            let picker = try #require(properties["picker"] as? [String: Any])
+            let values = try #require(picker["enum"] as? [String])
 
-        #expect(values == ["ask", "filePicker", "photoPicker"])
+            #expect(values == ["ask", "filePicker", "photoPicker"])
+        }
     }
 }

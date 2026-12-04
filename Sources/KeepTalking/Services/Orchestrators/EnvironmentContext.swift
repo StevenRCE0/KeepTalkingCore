@@ -9,7 +9,6 @@ import Foundation
 /// `now`/`timeZone` are injectable so callers can render deterministic output
 /// in tests; production callers use the defaults.
 enum KeepTalkingEnvironmentContext {
-    /// Running platform, resolved at compile time.
     static var platform: String {
         #if os(iOS)
         return "iOS"

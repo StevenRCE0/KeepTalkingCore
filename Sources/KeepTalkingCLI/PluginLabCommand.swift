@@ -1,6 +1,7 @@
 import Foundation
 import KeepTalkingSDK
 import MCP
+import NIOConcurrencyHelpers
 
 /// Attaches to the KT Companion as one identity: lists the Catalogue, drives a
 /// call end to end, or accepts plugin proposals. A second lab with its own
@@ -42,13 +43,28 @@ enum PluginLabCommand {
 
     private static func run(_ args: Args) async throws {
         let link = KeepTalkingCompanionLink(socketPath: args.socketPath)
-        await link.setEventHandler { event in
-            switch event {
-                case .attached: print("[pluginlab] attached socket=\(args.socketPath)")
-                case .detached: print("[pluginlab] detached")
-                case .catalogChanged: print("[pluginlab] catalog changed")
-                case .log(let message): print("[pluginlab] \(message)")
+        let previousState = NIOLockedValueBox<KeepTalkingCompanionLink.ConnectionState?>(nil)
+        let stateSub = link.state.observe { state in
+            let previous = previousState.withLockedValue { stored -> KeepTalkingCompanionLink.ConnectionState? in
+                let old = stored
+                stored = state
+                return old
             }
+            if state.isAttached, previous?.isAttached != true {
+                print("[pluginlab] attached socket=\(args.socketPath)")
+            } else if !state.isAttached, previous?.isAttached == true {
+                print("[pluginlab] detached")
+            }
+            if let previous, state.catalogRevision != previous.catalogRevision {
+                print("[pluginlab] catalog changed")
+            }
+        }
+        let logSub = link.log.observe { message in
+            print("[pluginlab] \(message)")
+        }
+        defer {
+            stateSub.cancel()
+            logSub.cancel()
         }
         if args.acceptProposals {
             await link.setActionProposalHandler(

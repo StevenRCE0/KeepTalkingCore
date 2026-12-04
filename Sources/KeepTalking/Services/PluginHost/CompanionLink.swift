@@ -13,6 +13,7 @@
 
 import Foundation
 import MCP
+import UUIDV7
 
 public struct KTPPHostActUsage: Sendable, Equatable {
     public var requests: Int
@@ -65,13 +66,6 @@ public struct KTPPActCallContext: Sendable {
 
 /// Runs the model turns a plugin asks for while it serves one call.
 public typealias KTPPActTurn = @Sendable (KTPPActTurnRequest, KTPPActCallContext) async throws -> KTPPActResult
-
-public enum KTPPHostEvent: Sendable {
-    case attached
-    case detached
-    case catalogChanged
-    case log(String)
-}
 
 public enum KTPPHostError: LocalizedError {
     case companionUnavailable
@@ -133,6 +127,7 @@ public actor KeepTalkingCompanionLink {
     nonisolated public let state = KeepTalkingStateSignal<ConnectionState>(
         .init(isAttached: false, catalogRevision: 0)
     )
+    nonisolated public let log = KeepTalkingSignal<String>()
     private var nodes: [UUID: String?] = [:]
     private var proposalHandlers: [UUID: ActionProposalHandler] = [:]
     private var addActionHandlers: [UUID: AddActionUIHandler] = [:]
@@ -147,7 +142,6 @@ public actor KeepTalkingCompanionLink {
     private var calls: [String: ActiveCall] = [:]
     private var records: [KTPPCallRecord] = []
     private var tasks: [Task<Void, Never>] = []
-    private var eventHandler: (@Sendable (KTPPHostEvent) -> Void)?
 
     public init(
         socketPath: String,
@@ -184,41 +178,13 @@ public actor KeepTalkingCompanionLink {
         self.attestor = attestor
     }
 
-    public func setEventHandler(_ handler: (@Sendable (KTPPHostEvent) -> Void)?) {
-        eventHandler = handler
-    }
-
-    private func emit(_ event: KTPPHostEvent) {
-        switch event {
-            case .log:
-                break
-            case .attached:
-                state.mutate { current in
-                    current.isAttached = true
-                    return ((), true)
-                }
-            case .detached:
-                state.mutate { current in
-                    current.isAttached = false
-                    current.catalogRevision &+= 1
-                    return ((), true)
-                }
-            case .catalogChanged:
-                state.mutate { current in
-                    current.catalogRevision &+= 1
-                    return ((), true)
-                }
-        }
-        if case .log = event {
-        } else {
-            let nodes = Array(nodes.keys)
-            Task {
-                for node in nodes {
-                    await KeepTalkingActionCatalogCache.shared.invalidate(nodeID: node)
-                }
+    private func invalidateActionCatalogCache() {
+        let nodeIDs = Array(nodes.keys)
+        Task {
+            for node in nodeIDs {
+                await KeepTalkingActionCatalogCache.shared.invalidate(nodeID: node)
             }
         }
-        eventHandler?(event)
     }
 
     // MARK: Nodes
@@ -281,7 +247,7 @@ public actor KeepTalkingCompanionLink {
 
     private func run() async {
         guard let client = try? KTPPWireClient(socketPath: socketPath) else {
-            log("cannot dial the companion at \(socketPath)")
+            emitLog("cannot dial the companion at \(socketPath)")
             tasks.forEach { $0.cancel() }
             tasks = []
             return
@@ -313,7 +279,7 @@ public actor KeepTalkingCompanionLink {
                         }
                     })
             } catch {
-                if !Task.isCancelled { log("companion attachment ended: \(error.localizedDescription)") }
+                if !Task.isCancelled { emitLog("companion attachment ended: \(error.localizedDescription)") }
             }
             await detached()
             try? await Task.sleep(for: .seconds(1))
@@ -331,7 +297,12 @@ public actor KeepTalkingCompanionLink {
         await catalogue.disconnectAll()
         if isAttached {
             isAttached = false
-            emit(.detached)
+            state.mutate { current in
+                current.isAttached = false
+                current.catalogRevision &+= 1
+                return ((), true)
+            }
+            invalidateActionCatalogCache()
         }
     }
 
@@ -398,16 +369,25 @@ public actor KeepTalkingCompanionLink {
             }
         } else if let welcome = message.welcome {
             guard welcome.protocolVersion == KTPPWire.protocolVersion else {
-                log("the companion speaks KTPP v\(welcome.protocolVersion), this build v\(KTPPWire.protocolVersion)")
+                emitLog(
+                    "the companion speaks KTPP v\(welcome.protocolVersion), this build v\(KTPPWire.protocolVersion)")
                 outbox?.finish()
                 return
             }
             isAttached = true
             sendKeepalives()
-            emit(.attached)
+            state.mutate { current in
+                current.isAttached = true
+                return ((), true)
+            }
+            invalidateActionCatalogCache()
         } else if let catalog = message.catalog {
             await catalogue.apply(catalog.plugins)
-            emit(.catalogChanged)
+            state.mutate { current in
+                current.catalogRevision &+= 1
+                return ((), true)
+            }
+            invalidateActionCatalogCache()
         } else if let note = message.elucidation {
             recordElucidation(note.requestID, note.message, note.detail)
         } else if message.id != nil {
@@ -440,8 +420,8 @@ public actor KeepTalkingCompanionLink {
         send(reply)
     }
 
-    private func log(_ message: String) {
-        emit(.log(message))
+    private func emitLog(_ message: String) {
+        log.send(message)
     }
 
     // MARK: Requests to plugins
@@ -511,7 +491,7 @@ public actor KeepTalkingCompanionLink {
         instanceID: UUID,
         instanceScope: Value?,
         node: UUID,
-        contextID: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!,
+        contextID: UUID = .nil,
         callerNodeID: UUID? = nil,
         manifest: KTResourceManifest? = nil,
         actTurn: KTPPActTurn? = nil,

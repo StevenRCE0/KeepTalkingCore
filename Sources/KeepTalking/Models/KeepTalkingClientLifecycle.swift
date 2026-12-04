@@ -32,9 +32,6 @@ public struct KeepTalkingClientLifecycle: Sendable, Equatable {
 
     public let phase: Phase
     public let generation: UInt64
-    /// `.offline` unless the phase is `connecting` or `connected`. While
-    /// connecting it reads `.connecting`; only a `connected` value tracks
-    /// later changes.
     public let transport: KeepTalkingTransportStatus
     public let cause: Cause
 
@@ -65,7 +62,6 @@ public struct KeepTalkingClientPresence: Sendable, Equatable {
         case reset
     }
 
-    /// Remote peers only — never the local node.
     public let onlineNodeIDs: Set<UUID>
     public let change: Change
 

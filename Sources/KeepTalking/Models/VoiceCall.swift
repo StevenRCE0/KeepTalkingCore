@@ -22,16 +22,12 @@ public enum KeepTalkingVoiceCallState: String, Codable, Sendable, CaseIterable {
 /// participant converges on the same record id from the id carried on the call
 /// envelopes — the call never has to sync, only the lines do.
 public struct KeepTalkingVoiceCallRecord: Sendable {
-    /// == the shared voice-session id.
     public let id: UUID
     public let contextID: UUID
     public var state: KeepTalkingVoiceCallState
-    /// Node IDs known to have participated (union observed locally).
     public var participants: [UUID]
     public var startedAt: Date
     public var endedAt: Date?
-    /// The deterministic id of the `.voiceCallSeal` chat entry once sealed —
-    /// derived from the session id so concurrent sealers converge. Nil while active.
     public var sealedEntryID: UUID?
 }
 

@@ -44,5 +44,38 @@ struct WorkspaceHarvestTests {
         let third = KeepTalkingIOManager.workspaceFileStamps(in: workspace)
         #expect(harvested(since: third).isEmpty)
     }
+
+    @Test("KeepTalkingThreadWorkspaceManager enforces quota and protects discardRunDirectory")
+    func workspaceManagerQuotaAndDiscardContainment() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kt-ws-mgr-\(UUID().uuidString)", isDirectory: true)
+        let outsideDir = tempRoot.appendingPathComponent("outside-target", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let baseDir = tempRoot.appendingPathComponent("workspaces", isDirectory: true)
+        let manager = KeepTalkingThreadWorkspaceManager(baseDirectory: baseDir, perThreadByteQuota: 16)
+        let threadID = UUID()
+
+        #expect(await manager.isUnderQuota(threadID: threadID))
+
+        let wsDir = try await manager.workspace(for: threadID)
+        try Data(repeating: 1, count: 8).write(to: wsDir.appendingPathComponent("small.bin"))
+        #expect(await manager.isUnderQuota(threadID: threadID))
+
+        try Data(repeating: 2, count: 64).write(to: wsDir.appendingPathComponent("big.bin"))
+        #expect(!(await manager.isUnderQuota(threadID: threadID)))
+
+        let runDir = try await manager.makeRunDirectory()
+        await manager.discardRunDirectory(outsideDir)
+        #expect(FileManager.default.fileExists(atPath: outsideDir.path))
+
+        let runsDir = runDir.deletingLastPathComponent()
+        await manager.discardRunDirectory(runsDir)
+        #expect(FileManager.default.fileExists(atPath: runDir.path))
+
+        await manager.discardRunDirectory(runDir)
+        #expect(!FileManager.default.fileExists(atPath: runDir.path))
+    }
 }
 #endif

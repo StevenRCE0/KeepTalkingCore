@@ -29,8 +29,6 @@ actor KeepTalkingDelegationCoordinator {
     private let queue: AgentCoordinator
     private let log: (@Sendable (String) -> Void)?
 
-    /// Runs a full MAIN orchestrator turn as delegated work. Injected post-init by
-    /// the client (avoids a construction cycle with `KeepTalkingClient`).
     private var summonOrchestrator:
         (@Sendable (_ contextID: UUID, _ prompt: String, _ agentTurnID: UUID?) async -> Void)?
 

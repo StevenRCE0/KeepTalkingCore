@@ -71,8 +71,6 @@ public enum KeepTalkingBlobReferenceIndex {
             (w0, w1, w2, w3) = words
         }
 
-        /// The canonical lowercase-hex form, for mapping back to a file path via
-        /// `KeepTalkingBlobStore.relativePath(for:)`.
         public var hexString: String {
             var scalars = [UInt8]()
             scalars.reserveCapacity(64)
@@ -240,10 +238,6 @@ public enum KeepTalkingBlobReferenceIndex {
     ) {
         guard !references.isEmpty else { return }
 
-        // Indexed rather than `for ... in candidates`: a for-in holds the
-        // original buffer alive, so the first write would trigger a full
-        // copy-on-write copy. `kept` never outruns `read`, so compacting into
-        // the same buffer cannot clobber an element still to be read.
         var kept = 0
         var read = 0
         var referenceIndex = 0

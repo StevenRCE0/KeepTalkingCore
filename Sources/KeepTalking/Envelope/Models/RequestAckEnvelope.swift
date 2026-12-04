@@ -18,7 +18,7 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onRequestAck(
-        _ handler: @escaping @Sendable (KeepTalkingRequestAck) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingRequestAck) async throws -> Void
     ) {
         register(KeepTalkingRequestAck.self, handler)
     }

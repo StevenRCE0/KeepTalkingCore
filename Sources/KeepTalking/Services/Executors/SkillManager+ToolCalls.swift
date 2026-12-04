@@ -330,8 +330,6 @@ extension SkillManager {
         if !home.isEmpty {
             replacements.append((home, "~"))
         }
-        // Register both firmlink forms for every path so the resolved form a tool
-        // prints is scrubbed regardless of which form the env var carried.
         let firmlinks = ["/var/", "/tmp/", "/etc/"]
         var expanded: [(from: String, to: String)] = []
         for (from, to) in replacements {
@@ -392,8 +390,6 @@ extension SkillManager {
             return "Error: no directory found for '\(directory)'."
         }
 
-        // Verify the directory is within an allowed path (skill dir, a parameter
-        // dir, or the staged-attachments dir).
         let allowedRoots =
             [skillDirectory].compactMap { $0 }
             + parameters.values.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }

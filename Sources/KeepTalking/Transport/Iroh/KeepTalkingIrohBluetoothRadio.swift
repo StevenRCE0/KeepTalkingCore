@@ -29,8 +29,6 @@ final class KeepTalkingIrohBluetoothRadio: @unchecked Sendable {
         }
     }
 
-    /// Endpoint id of the Bluetooth endpoint, fixed for the process so the id
-    /// a host announces in presence never goes stale.
     let endpointID: Data
     private let secret: Data
     private let state = NIOLockedValueBox(State())
@@ -39,8 +37,6 @@ final class KeepTalkingIrohBluetoothRadio: @unchecked Sendable {
         var bind: Task<Endpoint, Error>?
         var bindToken: UUID?
         weak var holder: KeepTalkingIrohTransportHost?
-        /// The last pause/resume and its error; each one waits for the one
-        /// before.
         var radioSwitch: Task<(any Error)?, Never>?
         #if canImport(CoreBluetooth)
         var identityReader: KeepTalkingIrohBluetoothIdentityReader?

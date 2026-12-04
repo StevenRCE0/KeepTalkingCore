@@ -57,7 +57,7 @@ struct ActionCallActivityTests {
             ),
             localStore: store
         )
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -65,9 +65,8 @@ struct ActionCallActivityTests {
                     action: .openWithURL
                 )
             ),
-            node: node,
-            on: store.database
-        )
+            node: node
+        )(store.database)
         let actionID = try #require(action.id)
 
         // Grant the action to this node, so authorization would ALLOW the call.
@@ -81,24 +80,25 @@ struct ActionCallActivityTests {
         try await identityRelation.save(on: store.database)
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: contextID, actionID: actionID, to: nodeID)
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: grant,
-            node: node,
-            on: store.database
-        )
+            node: node
+        )(store.database)
 
         // Arrives over the wire claiming to be us — impossible for a genuine
         // local call, which never leaves the node.
-        try await client.handleIncomingActionCallRequest(
-            KeepTalkingActionCallRequest(
-                contextID: contextID,
-                callerNodeID: nodeID,
-                targetNodeID: nodeID,
-                call: KeepTalkingActionCall(action: actionID)
-            )
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingActionsActuator.handleIncomingActionCallRequest(
+                KeepTalkingActionCallRequest(
+                    contextID: contextID,
+                    callerNodeID: nodeID,
+                    targetNodeID: nodeID,
+                    call: KeepTalkingActionCall(action: actionID)
+                )
+            )(kt)
 
-        #expect(await executions.count == 0)
+            #expect(await executions.count == 0)
+        }
     }
 
     @Test("local action activity is ordered once and ends after cancellation")
@@ -125,7 +125,7 @@ struct ActionCallActivityTests {
             ),
             localStore: store
         )
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: "open-with-url",
@@ -133,9 +133,8 @@ struct ActionCallActivityTests {
                     action: .openWithURL
                 )
             ),
-            node: node,
-            on: store.database
-        )
+            node: node
+        )(store.database)
         // A `values` stream keeps the SDK's emission order and misses nothing
         // sent after it exists, so subscribe before the first call.
         let activityStream = client.actionCallActivities.values
@@ -157,48 +156,49 @@ struct ActionCallActivityTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: contextID, actionID: actionID, to: nodeID)
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: grant,
-            node: node,
-            on: store.database
-        )
+            node: node
+        )(store.database)
 
-        let firstResult = try await client.dispatchActionCall(
-            actionOwner: nodeID,
-            call: KeepTalkingActionCall(action: actionID),
-            context: context
-        )
-        #expect(!firstResult.isError)
-
-        let task = Task {
-            try await client.dispatchActionCall(
+        try await withKeepTalkingClient(client.context) { kt in
+            let firstResult = try await KeepTalkingActionsActuator.dispatchActionCall(
                 actionOwner: nodeID,
-                call: KeepTalkingActionCall(
-                    action: actionID,
-                    arguments: ["wait": .bool(true)]
-                ),
+                call: KeepTalkingActionCall(action: actionID),
                 context: context
-            )
-        }
-        // Driven by the stream itself: the third activity is the second call
-        // beginning, which is when to cancel it, and the fourth is that call
-        // ending. Nothing is sampled before it has been delivered.
-        let collected = await withTimeout {
-            var activities: [KeepTalkingActionCallActivity] = []
-            for await activity in activityStream {
-                activities.append(activity)
-                if activities.count == 3 { task.cancel() }
-                if activities.count == 4 { break }
-            }
-            return activities
-        }
-        let activities = try #require(collected)
-        let cancelledResult = try await task.value
+            )(kt)
+            #expect(!firstResult.isError)
 
-        #expect(cancelledResult.isError)
-        #expect(activities.map(\.phase.isEnded) == [false, true, false, true])
-        #expect(Set(activities.map(\.requestID)).count == 2)
-        #expect(activities.allSatisfy { $0.actionID == actionID })
+            let task = Task {
+                try await KeepTalkingActionsActuator.dispatchActionCall(
+                    actionOwner: nodeID,
+                    call: KeepTalkingActionCall(
+                        action: actionID,
+                        arguments: ["wait": .bool(true)]
+                    ),
+                    context: context
+                )(kt)
+            }
+            // Driven by the stream itself: the third activity is the second call
+            // beginning, which is when to cancel it, and the fourth is that call
+            // ending. Nothing is sampled before it has been delivered.
+            let collected = await withTimeout {
+                var activities: [KeepTalkingActionCallActivity] = []
+                for await activity in activityStream {
+                    activities.append(activity)
+                    if activities.count == 3 { task.cancel() }
+                    if activities.count == 4 { break }
+                }
+                return activities
+            }
+            let activities = try #require(collected)
+            let cancelledResult = try await task.value
+
+            #expect(cancelledResult.isError)
+            #expect(activities.map(\.phase.isEnded) == [false, true, false, true])
+            #expect(Set(activities.map(\.requestID)).count == 2)
+            #expect(activities.allSatisfy { $0.actionID == actionID })
+        }
     }
 
     @Test("outgoing remote activity ends when delivery fails")
@@ -217,20 +217,22 @@ struct ActionCallActivityTests {
         client.actionCallActivities.observe { recorder.record($0) }
         client.disconnect()
 
-        do {
-            _ = try await client.dispatchActionCall(
-                actionOwner: remoteNodeID,
-                call: KeepTalkingActionCall(action: UUID()),
-                context: context
-            )
-            Issue.record("Expected remote delivery to fail while disconnected")
-        } catch {}
+        await withKeepTalkingClient(client.context) { kt in
+            do {
+                _ = try await KeepTalkingActionsActuator.dispatchActionCall(
+                    actionOwner: remoteNodeID,
+                    call: KeepTalkingActionCall(action: UUID()),
+                    context: context
+                )(kt)
+                Issue.record("Expected remote delivery to fail while disconnected")
+            } catch {}
 
-        await recorder.waitForCount(2)
-        let activities = recorder.snapshot()
-        #expect(activities.map(\.phase) == [.began, .ended(.failure)])
-        #expect(activities.first?.callerNodeID == selfNodeID)
-        #expect(activities.first?.targetNodeID == remoteNodeID)
+            await recorder.waitForCount(2)
+            let activities = recorder.snapshot()
+            #expect(activities.map(\.phase) == [.began, .ended(.failure)])
+            #expect(activities.first?.callerNodeID == selfNodeID)
+            #expect(activities.first?.targetNodeID == remoteNodeID)
+        }
     }
 
     @Test("reserved action calls do not emit visible activity")
@@ -244,28 +246,30 @@ struct ActionCallActivityTests {
         let recorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { recorder.record($0) }
 
-        _ = await client.executeActionCallRequest(
-            KeepTalkingActionCallRequest(
-                contextID: contextID,
-                callerNodeID: nodeID,
-                targetNodeID: nodeID,
-                call: KeepTalkingActionCall(action: KeepTalkingClient.cancelActionID)
-            ),
-            context: nil
-        )
-        #if os(macOS)
-        _ = await client.executeActionCallRequest(
-            KeepTalkingActionCallRequest(
-                contextID: contextID,
-                callerNodeID: nodeID,
-                targetNodeID: nodeID,
-                call: KeepTalkingActionCall(action: KeepTalkingClient.stageFileActionID)
-            ),
-            context: nil
-        )
-        #endif
+        await withKeepTalkingClient(client.context) { kt in
+            _ = await KeepTalkingActionsActuator.executeActionCallRequest(
+                KeepTalkingActionCallRequest(
+                    contextID: contextID,
+                    callerNodeID: nodeID,
+                    targetNodeID: nodeID,
+                    call: KeepTalkingActionCall(action: KeepTalkingActionsActuator.cancelActionID)
+                ),
+                context: nil
+            )(kt)
+            #if os(macOS)
+            _ = await KeepTalkingActionsActuator.executeActionCallRequest(
+                KeepTalkingActionCallRequest(
+                    contextID: contextID,
+                    callerNodeID: nodeID,
+                    targetNodeID: nodeID,
+                    call: KeepTalkingActionCall(action: KeepTalkingTransferActuator.stageFileActionID)
+                ),
+                context: nil
+            )(kt)
+            #endif
 
-        await recorder.settle()
-        #expect(recorder.snapshot().isEmpty)
+            await recorder.settle()
+            #expect(recorder.snapshot().isEmpty)
+        }
     }
 }

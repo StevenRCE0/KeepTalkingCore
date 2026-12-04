@@ -22,14 +22,6 @@ public struct KeepTalkingConfig: Sendable {
         self.contextSyncChunkSize = max(1, contextSyncChunkSize)
     }
 
-    /// Messages per chunk in a context-sync summary. Chunks are the unit of
-    /// divergence detection: a smaller size localizes a mismatch more precisely
-    /// at the cost of a larger summary.
-    ///
-    /// A node-local tuning knob, not a per-context one. It used to be persisted
-    /// on the context row alongside a cached summary, which meant a full-table
-    /// read and re-digest on every batch that saved a message — all to carry
-    /// this single number, which no production caller ever changed.
     public let contextSyncChunkSize: Int
 
     /// Returns a copy of the configuration scoped to a different context.

@@ -65,16 +65,15 @@ struct GrantCommitCallbackTests {
         )
         try await relation.save(on: store.database)
 
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 .init(
                     name: "commit-test",
                     indexDescription: "Commit test",
                     action: .openWithURL
                 )),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(
@@ -103,50 +102,60 @@ struct GrantCommitCallbackTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: fixture.contextID, actionID: fixture.actionID, to: fixture.recipientID)
-        try await fixture.client.grantActionPermission(transaction: grant, lane: .workbench)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                transaction: grant,
+                lane: .workbench
+            )(kt)
 
-        var revoke = KeepTalkingGrantTransaction()
-        revoke.revoke(in: fixture.contextID, actionID: fixture.actionID, from: fixture.recipientID)
-        try await fixture.client.grantActionPermission(transaction: revoke, lane: .workbench)
+            var revoke = KeepTalkingGrantTransaction()
+            revoke.revoke(in: fixture.contextID, actionID: fixture.actionID, from: fixture.recipientID)
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                transaction: revoke,
+                lane: .workbench
+            )(kt)
 
-        await fixture.recorder.waitForBatches(2)
-        let commits = fixture.recorder.flattened
-        #expect(
-            commits == [
-                .init(
-                    contextID: fixture.contextID,
-                    toNodeID: fixture.recipientID,
-                    change: .actionGranted(scope: nil),
-                    lane: .workbench
-                ),
-                .init(
-                    contextID: fixture.contextID,
-                    toNodeID: fixture.recipientID,
-                    change: .actionRevoked,
-                    lane: .workbench
-                ),
-            ]
-        )
-        #expect(fixture.recorder.snapshot().count == 2)
+            await fixture.recorder.waitForBatches(2)
+            let commits = fixture.recorder.flattened
+            #expect(
+                commits == [
+                    .init(
+                        contextID: fixture.contextID,
+                        toNodeID: fixture.recipientID,
+                        change: .actionGranted(scope: nil),
+                        lane: .workbench
+                    ),
+                    .init(
+                        contextID: fixture.contextID,
+                        toNodeID: fixture.recipientID,
+                        change: .actionRevoked,
+                        lane: .workbench
+                    ),
+                ]
+            )
+            #expect(fixture.recorder.snapshot().count == 2)
+        }
     }
 
     @Test("the lane defaults to .other when a caller does not say")
     func laneDefaultsToOther() async throws {
         let fixture = try await makeFixture()
 
-        try await fixture.client.grantActionPermission(
-            actionID: fixture.actionID,
-            toNodeID: fixture.recipientID,
-            scope: .all,
-            grantScope: .verbs([])
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                actionID: fixture.actionID,
+                toNodeID: fixture.recipientID,
+                scope: .all,
+                grantScope: .verbs([])
+            )(kt)
 
-        await fixture.recorder.waitForBatches(1)
-        let commits = fixture.recorder.flattened
-        #expect(commits.count == 1)
-        #expect(commits.first?.lane == .other)
-        #expect(commits.first?.contextID == nil)
-        #expect(commits.first?.change == .actionGranted(scope: .verbs([])))
+            await fixture.recorder.waitForBatches(1)
+            let commits = fixture.recorder.flattened
+            #expect(commits.count == 1)
+            #expect(commits.first?.lane == .other)
+            #expect(commits.first?.contextID == nil)
+            #expect(commits.first?.change == .actionGranted(scope: .verbs([])))
+        }
     }
 
     @Test("a row-level revert names the grantee it took access from")
@@ -155,44 +164,48 @@ struct GrantCommitCallbackTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: fixture.contextID, actionID: fixture.actionID, to: fixture.recipientID)
-        try await fixture.client.grantActionPermission(transaction: grant, lane: .chat)
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                transaction: grant,
+                lane: .chat
+            )(kt)
 
-        let row = try #require(
-            try await KeepTalkingNodeRelationActionRelation.query(on: fixture.store.database)
-                .first()
-        )
-        try await fixture.client.revokeActionPermissionGrant(
-            grantID: try row.requireID(),
-            lane: .chat
-        )
+            let row = try #require(
+                try await KeepTalkingNodeRelationActionRelation.query(on: fixture.store.database)
+                    .first()
+            )
+            try await KeepTalkingActionsActuator.revokeActionPermissionGrant(
+                grantID: try row.requireID(),
+                lane: .chat
+            )(kt)
 
-        await fixture.recorder.waitForBatches(2)
-        let commits = fixture.recorder.flattened
-        #expect(commits.count == 2)
-        #expect(
-            commits.last
-                == .init(
-                    contextID: fixture.contextID,
-                    toNodeID: fixture.recipientID,
-                    change: .actionRevoked,
-                    lane: .chat
-                )
-        )
+            await fixture.recorder.waitForBatches(2)
+            let commits = fixture.recorder.flattened
+            #expect(commits.count == 2)
+            #expect(
+                commits.last
+                    == .init(
+                        contextID: fixture.contextID,
+                        toNodeID: fixture.recipientID,
+                        change: .actionRevoked,
+                        lane: .chat
+                    )
+            )
+        }
     }
 
     @Test("a tag grant reports how many self-hosted actions it reaches")
     func aliasGrantReportsReach() async throws {
         let fixture = try await makeFixture()
-        let secondAction = try await KeepTalkingClient.registerAction(
+        let secondAction = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 .init(
                     name: "commit-test-2",
                     indexDescription: "Commit test 2",
                     action: .openWithURL
                 )),
-            node: fixture.owner,
-            on: fixture.store.database
-        )
+            node: fixture.owner
+        )(fixture.store.database)
         let firstTag = KeepTalkingMapping(
             target: .action(fixture.actionID),
             kind: .tag,
@@ -206,37 +219,39 @@ struct GrantCommitCallbackTests {
         try await firstTag.save(on: fixture.store.database)
         try await secondTag.save(on: fixture.store.database)
 
-        try await fixture.client.grantAliasPermission(
-            aliasID: try firstTag.requireID(),
-            toNodeID: fixture.recipientID,
-            scope: .context(fixture.context),
-            lane: .workbench
-        )
-        try await fixture.client.revokeAliasPermission(
-            aliasID: try firstTag.requireID(),
-            fromNodeID: fixture.recipientID,
-            context: fixture.context,
-            lane: .workbench
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingNodesActuator.grantAliasPermission(
+                aliasID: try firstTag.requireID(),
+                toNodeID: fixture.recipientID,
+                scope: .context(fixture.context),
+                lane: .workbench
+            )(kt)
+            try await KeepTalkingNodesActuator.revokeAliasPermission(
+                aliasID: try firstTag.requireID(),
+                fromNodeID: fixture.recipientID,
+                context: fixture.context,
+                lane: .workbench
+            )(kt)
 
-        await fixture.recorder.waitForBatches(2)
-        let commits = fixture.recorder.flattened
-        #expect(
-            commits == [
-                .init(
-                    contextID: fixture.contextID,
-                    toNodeID: fixture.recipientID,
-                    change: .aliasGranted(reachesActionCount: 2),
-                    lane: .workbench
-                ),
-                .init(
-                    contextID: fixture.contextID,
-                    toNodeID: fixture.recipientID,
-                    change: .aliasRevoked,
-                    lane: .workbench
-                ),
-            ]
-        )
+            await fixture.recorder.waitForBatches(2)
+            let commits = fixture.recorder.flattened
+            #expect(
+                commits == [
+                    .init(
+                        contextID: fixture.contextID,
+                        toNodeID: fixture.recipientID,
+                        change: .aliasGranted(reachesActionCount: 2),
+                        lane: .workbench
+                    ),
+                    .init(
+                        contextID: fixture.contextID,
+                        toNodeID: fixture.recipientID,
+                        change: .aliasRevoked,
+                        lane: .workbench
+                    ),
+                ]
+            )
+        }
     }
 
     @Test("a throwing grant reports nothing")
@@ -244,17 +259,19 @@ struct GrantCommitCallbackTests {
         let fixture = try await makeFixture()
         let stranger = UUID()
 
-        await #expect(throws: (any Error).self) {
-            try await fixture.client.grantActionPermission(
-                actionID: fixture.actionID,
-                toNodeID: stranger,
-                scope: .all,
-                lane: .chat
-            )
-        }
+        try await withKeepTalkingClient(fixture.client.context) { kt async throws in
+            await #expect(throws: (any Error).self) {
+                try await KeepTalkingActionsActuator.grantActionPermission(
+                    actionID: fixture.actionID,
+                    toNodeID: stranger,
+                    scope: .all,
+                    lane: .chat
+                )(kt)
+            }
 
-        await fixture.recorder.settle()
-        #expect(fixture.recorder.flattened.isEmpty)
+            await fixture.recorder.settle()
+            #expect(fixture.recorder.flattened.isEmpty)
+        }
     }
 
     @Test("scope-only updates stay silent")
@@ -263,19 +280,24 @@ struct GrantCommitCallbackTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: fixture.contextID, actionID: fixture.actionID, to: fixture.recipientID)
-        try await fixture.client.grantActionPermission(transaction: grant, lane: .chat)
-        let row = try #require(
-            try await KeepTalkingNodeRelationActionRelation.query(on: fixture.store.database)
-                .first()
-        )
+        try await withKeepTalkingClient(fixture.client.context) { kt in
+            try await KeepTalkingActionsActuator.grantActionPermission(
+                transaction: grant,
+                lane: .chat
+            )(kt)
+            let row = try #require(
+                try await KeepTalkingNodeRelationActionRelation.query(on: fixture.store.database)
+                    .first()
+            )
 
-        try await fixture.client.updateGrantPermission(
-            grantID: try row.requireID(),
-            grantScope: .verbs([])
-        )
+            try await KeepTalkingActionsActuator.updateGrantPermission(
+                grantID: try row.requireID(),
+                grantScope: .verbs([])
+            )(kt)
 
-        await fixture.recorder.waitForBatches(1)
-        await fixture.recorder.settle()
-        #expect(fixture.recorder.flattened.count == 1)
+            await fixture.recorder.waitForBatches(1)
+            await fixture.recorder.settle()
+            #expect(fixture.recorder.flattened.count == 1)
+        }
     }
 }

@@ -68,14 +68,10 @@ enum KeepTalkingIrohPeerFrame {
         }
     }
 
-    /// Largest blob-stream frame: a sealed chunk plus headroom.
     static let maxBlobFrameLength = 256 * 1024
 
-    /// `kind ‖ topic`.
     static let headerLength = 1 + KeepTalkingIrohSFUFrame.topicLength
     static let maxLength = 8 << 20
-    /// Largest frame a link may send before it has shown it shares a
-    /// context with us (a hello that opens, or presence through the SFU).
     static let maxUnprovenLength = 64 * 1024
 
     struct Decoded: Equatable, Sendable {

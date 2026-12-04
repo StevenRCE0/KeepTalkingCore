@@ -126,52 +126,61 @@ func messagePageKey(
     )
 }
 
-extension KeepTalkingClient {
+extension KeepTalkingSyncActuator {
     /// Built on the background `KeepTalkingContextScanQueue`, never on the
     /// caller's task.
-    func contextSyncSnapshot(
+    @KeepTalkingOperation
+    private static func contextSyncSnapshot(
+        _ kt: KeepTalkingClientContext,
         for context: UUID
     ) async throws -> KeepTalkingContextSyncSnapshot {
-        try await KeepTalkingContextScanQueue.shared.run(for: self, context: context) {
-            try await self.buildContextSyncSnapshot(for: context)
+        try await KeepTalkingContextScanQueue.shared.run(for: kt.client, context: context) {
+            try await buildContextSyncSnapshot(kt, for: context)
         }
     }
 
-    private func buildContextSyncSnapshot(
+    private static func buildContextSyncSnapshot(
+        _ kt: KeepTalkingClientContext,
         for context: UUID
     ) async throws -> KeepTalkingContextSyncSnapshot {
-        _ = try await requireContext(context)
-        let chunkSize = config.contextSyncChunkSize
-        let database = localStore.database
-        let messages = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
-            after, limit in
-            let query = KeepTalkingContextMessage.query(on: database)
-                .filter(\.$context.$id, .equal, context)
-            if let after {
-                query.filter(\.$id, .greaterThan, after)
-            }
-            return try await query.sort(\.$id, .ascending).range(..<limit).all()
-        }
-        let attachments = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
-            after, limit in
-            let query = KeepTalkingContextAttachment.query(on: database)
-                .filter(\.$context.$id, .equal, context)
-            if let after {
-                query.filter(\.$id, .greaterThan, after)
-            }
-            return try await query.sort(\.$id, .ascending).range(..<limit).all()
-        }
+        let database = kt.localStore.database
 
-        // Rows a refusing node kept travel no further than that node.
-        let deleted = try await deletedMessageIDs(in: context)
+        return try await withKeepTalkingClient(kt.context) { kt in
+            _ = try await KeepTalkingContextActuator.requireContext(context)(database)
+            let chunkSize = kt.config.contextSyncChunkSize
+            let messages = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
+                after, limit in
+                let query = KeepTalkingContextMessage.query(on: database)
+                    .filter(\.$context.$id, .equal, context)
+                if let after {
+                    query.filter(\.$id, .greaterThan, after)
+                }
 
-        return KeepTalkingContextSyncSnapshot(
-            context: context,
-            messages: messages.filter { message in
-                message.id.map { !deleted.contains($0) } ?? true
-            },
-            attachments: attachments,
-            chunkSize: chunkSize
-        )
+                return try await query.sort(\.$id, .ascending).range(..<limit).all()
+            }
+            let attachments = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
+                after, limit in
+                let query = KeepTalkingContextAttachment.query(on: database)
+                    .filter(\.$context.$id, .equal, context)
+                if let after {
+                    query.filter(\.$id, .greaterThan, after)
+                }
+
+                return try await query.sort(\.$id, .ascending).range(..<limit).all()
+            }
+
+            let deleted = try await KeepTalkingMessagingActuator.deletedMessageIDs(
+                in: context
+            )(kt)
+
+            return KeepTalkingContextSyncSnapshot(
+                context: context,
+                messages: messages.filter { message in
+                    message.id.map { !deleted.contains($0) } ?? true
+                },
+                attachments: attachments,
+                chunkSize: chunkSize
+            )
+        }
     }
 }

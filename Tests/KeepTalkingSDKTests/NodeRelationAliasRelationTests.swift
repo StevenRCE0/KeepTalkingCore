@@ -127,14 +127,13 @@ struct NodeRelationAliasRelationTests {
         )
         try await grant.save(on: store.database)
 
-        try await KeepTalkingClient.upsertTrustInvitation(
+        try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: try context.requireID(),
             inviterNodeID: try owner.requireID(),
             recipientNodeID: try recipient.requireID(),
             direction: .outgoing,
-            status: .failed,
-            on: store.database
-        )
+            status: .failed
+        )(store.database)
 
         let retained = try #require(
             try await KeepTalkingNodeRelation.find(
@@ -182,43 +181,39 @@ struct NodeRelationAliasRelationTests {
         try await firstTag.save(on: store.database)
         try await secondTag.save(on: store.database)
 
-        try await KeepTalkingClient.grantAliasPermission(
+        try await KeepTalkingNodesActuator.grantAliasPermission(
             aliasID: try firstTag.requireID(),
             toNodeID: try recipient.requireID(),
             scope: .context(context),
             eligibility: .grantStaging,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
 
         #expect(
-            try await KeepTalkingClient.grantedNodeIDs(
+            try await KeepTalkingNodesActuator.grantedNodeIDs(
                 forAlias: try secondTag.requireID(),
                 context: context,
-                node: owner,
-                on: store.database
-            ).isEmpty
+                node: owner
+            )(store.database).isEmpty
         )
 
         relation.relationship = .trusted([context])
         try await relation.save(on: store.database)
         #expect(
-            try await KeepTalkingClient.grantedNodeIDs(
+            try await KeepTalkingNodesActuator.grantedNodeIDs(
                 forAlias: try secondTag.requireID(),
                 context: context,
-                node: owner,
-                on: store.database
-            ) == [try recipient.requireID()]
+                node: owner
+            )(store.database) == [try recipient.requireID()]
         )
 
-        try await KeepTalkingClient.revokeAliasPermission(
+        try await KeepTalkingNodesActuator.revokeAliasPermission(
             aliasID: try secondTag.requireID(),
             fromNodeID: try recipient.requireID(),
             context: context,
             eligibility: .grantStaging,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
             try await KeepTalkingNodeRelationAliasRelation.query(
                 on: store.database
@@ -266,55 +261,55 @@ struct NodeRelationAliasRelationTests {
             localStore: store
         )
 
-        #expect(
-            try await client.allowedActionScope(
-                node: recipient,
-                action: action,
-                context: context
-            ) == .verbs([.named("calendar")])
-        )
-        #expect(
-            try await KeepTalkingClient.isActionGrantedToNode(
-                node: recipient,
-                action: action,
-                context: context,
-                selfNode: owner,
-                on: store.database
+        try await withKeepTalkingClient(client.context) { kt in
+            #expect(
+                try await KeepTalkingActionsActuator.allowedActionScope(
+                    node: recipient,
+                    action: action,
+                    context: context
+                )(kt.database) == .verbs([.named("calendar")])
             )
-        )
+            #expect(
+                try await KeepTalkingActionsActuator.isActionGrantedToNode(
+                    node: recipient,
+                    action: action,
+                    context: context,
+                    selfNode: owner
+                )(store.database)
+            )
 
-        let advertised = try await client.currentNodeStatus(
-            context: context,
-            recipientNodeID: try recipient.requireID()
-        )
-        #expect(
-            advertised.nodeRelations
-                .flatMap(\.actions)
-                .first { $0.actionID == action.id }?
-                .grantScope == .verbs([.named("calendar")])
-        )
+            let advertised = try await KeepTalkingNodesActuator.currentNodeStatus(
+                context: context,
+                recipientNodeID: try recipient.requireID()
+            )(kt)
+            #expect(
+                advertised.nodeRelations
+                    .flatMap(\.actions)
+                    .first { $0.actionID == action.id }?
+                    .grantScope == .verbs([.named("calendar")])
+            )
 
-        try await KeepTalkingClient.removeTag(
-            tag.value,
-            from: .action(try action.requireID()),
-            on: store.database
-        )
-        #expect(
-            try await client.allowedActionScope(
-                node: recipient,
-                action: action,
-                context: context
-            ) == nil
-        )
-        let removed = try await client.currentNodeStatus(
-            context: context,
-            recipientNodeID: try recipient.requireID()
-        )
-        #expect(
-            !removed.nodeRelations
-                .flatMap(\.actions)
-                .contains(where: { $0.actionID == action.id })
-        )
+            try await KeepTalkingNodesActuator.removeTag(
+                tag.value,
+                from: .action(try action.requireID())
+            )(store.database)
+            #expect(
+                try await KeepTalkingActionsActuator.allowedActionScope(
+                    node: recipient,
+                    action: action,
+                    context: context
+                )(kt.database) == nil
+            )
+            let removed = try await KeepTalkingNodesActuator.currentNodeStatus(
+                context: context,
+                recipientNodeID: try recipient.requireID()
+            )(kt)
+            #expect(
+                !removed.nodeRelations
+                    .flatMap(\.actions)
+                    .contains(where: { $0.actionID == action.id })
+            )
+        }
     }
 
     @Test("alias grant scope can switch between all and one context")
@@ -346,41 +341,37 @@ struct NodeRelationAliasRelationTests {
         let tagID = try tag.requireID()
         let recipientID = try recipient.requireID()
 
-        try await KeepTalkingClient.grantAliasPermission(
+        try await KeepTalkingNodesActuator.grantAliasPermission(
             aliasID: tagID,
             toNodeID: recipientID,
             scope: .all,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
-            try await KeepTalkingClient.allowedActionScope(
+            try await KeepTalkingActionsActuator.allowedActionScope(
                 node: recipient,
                 action: action,
-                context: otherContext,
-                on: store.database
-            ) == .all
+                context: otherContext
+            )(store.database) == .all
         )
 
         relation.relationship = .trusted([context])
         try await relation.save(on: store.database)
-        let restrictedScopes = try await KeepTalkingClient.grantedAliasScopes(
+        let restrictedScopes = try await KeepTalkingNodesActuator.grantedAliasScopes(
             forAlias: tagID,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         guard case .contexts(let restrictedContexts)? = restrictedScopes[recipientID] else {
             Issue.record("Expected trust to restrict the effective alias scope")
             return
         }
         #expect(restrictedContexts == [context])
         #expect(
-            try await KeepTalkingClient.allowedActionScope(
+            try await KeepTalkingActionsActuator.allowedActionScope(
                 node: recipient,
                 action: action,
-                context: otherContext,
-                on: store.database
-            ) == nil
+                context: otherContext
+            )(store.database) == nil
         )
 
         relation.relationship = .trustedInAllContext
@@ -397,28 +388,25 @@ struct NodeRelationAliasRelationTests {
             approvingContext: .contexts([otherContext])
         ).save(on: store.database)
 
-        try await KeepTalkingClient.setAliasPermissionScope(
+        try await KeepTalkingNodesActuator.setAliasPermissionScope(
             aliasID: tagID,
             toNodeID: recipientID,
             scope: .context(context),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
-            try await KeepTalkingClient.allowedActionScope(
+            try await KeepTalkingActionsActuator.allowedActionScope(
                 node: recipient,
                 action: action,
-                context: context,
-                on: store.database
-            ) == .all
+                context: context
+            )(store.database) == .all
         )
         #expect(
-            try await KeepTalkingClient.allowedActionScope(
+            try await KeepTalkingActionsActuator.allowedActionScope(
                 node: recipient,
                 action: action,
-                context: otherContext,
-                on: store.database
-            ) == nil
+                context: otherContext
+            )(store.database) == nil
         )
         #expect(
             try await KeepTalkingNodeRelationAliasRelation.query(on: store.database)
@@ -426,11 +414,10 @@ struct NodeRelationAliasRelationTests {
                 .count() == 1
         )
 
-        let scopes = try await KeepTalkingClient.grantedAliasScopes(
+        let scopes = try await KeepTalkingNodesActuator.grantedAliasScopes(
             forAlias: tagID,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         guard case .contexts(let contexts)? = scopes[recipientID] else {
             Issue.record("Expected a context-scoped alias grant")
             return
@@ -442,7 +429,7 @@ struct NodeRelationAliasRelationTests {
         owner: KeepTalkingNode,
         store: KeepTalkingInMemoryStore
     ) async throws -> KeepTalkingAction {
-        try await KeepTalkingClient.registerAction(
+        try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 KeepTalkingPrimitiveBundle(
                     name: UUID().uuidString,
@@ -450,8 +437,7 @@ struct NodeRelationAliasRelationTests {
                     action: .accessCalendar
                 )
             ),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
     }
 }

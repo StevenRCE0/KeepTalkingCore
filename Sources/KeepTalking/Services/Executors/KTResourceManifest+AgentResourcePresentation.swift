@@ -66,7 +66,6 @@ extension KTResourceManifest {
         _ summary: KeepTalkingVoiceTranscriptSessionSummary,
         aliasLookup: KeepTalkingAliasLookup
     ) -> [String: Any] {
-        // Handles, never aliases — an alias cannot be resolved back to a node.
         let names = summary.authors.map(\.friendlyNameToken)
         let date = DateFormatter()
         date.dateStyle = .medium

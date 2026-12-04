@@ -47,12 +47,10 @@ public struct KeepTalkingPushWakeHandle: Codable, Sendable, Hashable {
         )
     }
 
-    /// The push service that reaches the device, read off the prefix.
     public var provider: KeepTalkingPushProvider? {
         opaqueValue.split(separator: ":", maxSplits: 1).first.flatMap { KeepTalkingPushProvider(rawValue: String($0)) }
     }
 
-    /// The sealed handle the SFU opens; nil without a known provider prefix.
     var sealedHandle: Data? {
         let parts = opaqueValue.split(separator: ":", maxSplits: 1)
         guard parts.count == 2, provider != nil else { return nil }
@@ -77,14 +75,11 @@ public struct KeepTalkingActionWakeRoute: Codable, Sendable, Hashable {
 }
 
 public struct KeepTalkingPushWakeMessagePreview: Codable, Sendable, Hashable {
-    /// The `userInfo` key a delivered notification keeps its message id
-    /// under, so a revocation can find it.
     public static let messageIDUserInfoKey = "kt_message_id"
 
     public var sender: KeepTalkingContextMessage.Sender
     public var content: String
     public var isTruncated: Bool
-    /// Absent in previews from nodes that predate revocation.
     public var messageID: UUID?
 
     public init(

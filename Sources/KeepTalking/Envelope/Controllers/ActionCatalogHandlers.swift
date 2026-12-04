@@ -9,31 +9,29 @@ import Foundation
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerActionCatalogHandlers(for client: KeepTalkingClient) {
-        onActionCatalogRequest { [weak client] request in
-            client?.enqueueIncomingActionCatalogRequest(request)
+        onActionCatalogRequest { kt, request in
+            KeepTalkingActionsActuator.enqueueIncomingActionCatalogRequest(request)(kt)
         }
-        onActionCatalogResult { [weak client] result in
-            _ = client?.resolvePendingActionCatalogResult(result)
+        onActionCatalogResult { kt, result in
+            _ = KeepTalkingActionsActuator.resolvePendingActionCatalogResult(result)(kt)
         }
-        onEncryptedActionCatalogRequest { [weak client] encryptedRequest in
-            guard let client else { return }
-            let decrypted = try await client.decryptTrustedEnvelope(
+        onEncryptedActionCatalogRequest { kt, encryptedRequest in
+            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(
                 KeepTalkingEncryptedActionCatalogRequestEnvelope(encryptedRequest)
-            )
+            )(kt)
             guard let request = decrypted.actionCatalogRequest else {
                 return
             }
-            client.enqueueIncomingActionCatalogRequest(request)
+            KeepTalkingActionsActuator.enqueueIncomingActionCatalogRequest(request)(kt)
         }
-        onEncryptedActionCatalogResult { [weak client] encryptedResult in
-            guard let client else { return }
-            let decrypted = try await client.decryptTrustedEnvelope(
+        onEncryptedActionCatalogResult { kt, encryptedResult in
+            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(
                 KeepTalkingEncryptedActionCatalogResultEnvelope(encryptedResult)
-            )
+            )(kt)
             guard let result = decrypted.actionCatalogResult else {
                 return
             }
-            _ = client.resolvePendingActionCatalogResult(result)
+            _ = KeepTalkingActionsActuator.resolvePendingActionCatalogResult(result)(kt)
         }
     }
 }

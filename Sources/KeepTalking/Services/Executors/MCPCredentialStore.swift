@@ -8,24 +8,12 @@ import Foundation
 /// anything synced to peers. The runtime re-hydrates headers from here at
 /// connect time; the OAuth flow reads the client secret here at token exchange.
 public struct KeepTalkingMCPCredentials: Codable, Sendable, Equatable {
-    /// Static request headers (e.g. a user-entered API key). The OAuth bearer is
-    /// NOT stored here — the SDK authorizer injects it from its token storage.
     public var headers: [String: String]
-    /// User/config-supplied OAuth client ID, when not coming from app config.
     public var clientID: String?
-    /// OAuth confidential-client secret.
     public var clientSecret: String?
-    /// Last acquired OAuth access token (cached for cross-launch reuse).
     public var accessToken: String?
-    /// Expiry of `accessToken`, if the authorization server reported one.
     public var accessTokenExpiresAt: Date?
-    /// Refresh token, used to silently renew without re-prompting.
     public var refreshToken: String?
-    /// `redirect_uri` the stored client and tokens were obtained with. A client
-    /// registered against one redirect URI cannot be reused with another, so a
-    /// change of redirect strategy (see `KeepTalkingMCPBundle.requiresRedirectProxy`)
-    /// is detected by comparing against this. Optional: credentials written
-    /// before the field existed simply read as "unknown" and are reused.
     public var redirectURI: String?
 
     public init(
@@ -46,8 +34,6 @@ public struct KeepTalkingMCPCredentials: Codable, Sendable, Equatable {
         self.redirectURI = redirectURI
     }
 
-    /// True when there is nothing worth persisting — the store deletes the
-    /// keychain entry in that case rather than writing an empty blob.
     public var isEmpty: Bool {
         headers.isEmpty
             && (clientID?.isEmpty ?? true)

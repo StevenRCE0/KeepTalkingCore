@@ -50,25 +50,15 @@ public final class KeepTalkingContext: Model, Equatable, Hashable,
     )
     public var operators: [KeepTalkingNode]
 
-    /// Last-activity time. A plain (non-optional) field — NOT `@Timestamp(on:.update)`,
-    /// because that auto-overwrites to "now" on every save and would clobber the
-    /// value set by the message/attachment touch middleware (and the batch path).
-    /// Defaults to now on creation; advanced forward-only by writes to its children.
     @Field(key: "updated_at")
     public var updatedAt: Date
 
-    /// IDs of mark messages (type markTurningPoint / markChitterChatter) that
-    /// this node has already consumed. Local-only — not propagated by sync.
     @OptionalField(key: "consumed_marks")
     public var consumedMarks: [UUID]?
 
-    /// Messages deleted from this context, by any node. Grow-only and merged
-    /// by union across peers — see `KeepTalkingMessageTombstone`. Travels on
-    /// the sync exchange, never in this model's `Codable` form.
     @OptionalField(key: "deleted_messages")
     public var deletedMessages: [KeepTalkingMessageTombstone]?
 
-    /// Local-only, like `consumedMarks`: each node decides for itself.
     @OptionalField(key: "accept_deletion")
     var acceptDeletion: Bool?
 

@@ -21,12 +21,9 @@ final class KeepTalkingStagingIOManager {
     /// (if any), the attachment resources to expose to the model, the resolved
     /// OTB input handles, and the temp dirs `cleanup` is responsible for.
     struct PreparedInputs {
-        /// Single scratch dir holding both context attachments and OTB inputs,
-        /// or nil if the call has no file inputs at all.
         let directory: URL?
         let attachments: [KeepTalkingIOManager.StagedInputResource]
         let otbInputs: [(handle: UUID, url: URL)]
-        /// Temp dirs created by `prepareInputs` that `cleanup` must remove.
         fileprivate let ownedDirectories: [URL]
     }
 
@@ -147,10 +144,14 @@ final class KeepTalkingStagingIOManager {
     private func stageContextAttachments(
         in contextID: UUID
     ) async -> (directory: URL, attachments: [KeepTalkingIOManager.StagedInputResource])? {
-        guard let contextAttachments = try? await client.contextAttachments(in: contextID),
+        guard
+            let contextAttachments = try? await KeepTalkingOrchestrationActuator.contextAttachments(
+                in: contextID
+            )(client.localStore.database),
             !contextAttachments.isEmpty,
-            let records = try? await client.blobRecordsByBlobID(
-                contextAttachments.map(\.blobID))
+            let records = try? await KeepTalkingTransferActuator.blobRecordsByBlobID(
+                contextAttachments.map(\.blobID)
+            )(client.localStore.database)
         else { return nil }
 
         let scratch = scratchDirectory(prefix: "kt-attach", id: UUID())

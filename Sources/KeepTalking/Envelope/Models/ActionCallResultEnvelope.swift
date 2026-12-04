@@ -18,7 +18,7 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onActionCallResult(
-        _ handler: @escaping @Sendable (KeepTalkingActionCallResult) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingActionCallResult) async throws -> Void
     ) {
         register(KeepTalkingActionCallResult.self, handler)
     }

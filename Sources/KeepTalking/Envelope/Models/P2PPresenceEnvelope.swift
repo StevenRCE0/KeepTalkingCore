@@ -24,7 +24,7 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onP2PPresence(
-        _ handler: @escaping @Sendable (KeepTalkingP2PPresencePayload) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingP2PPresencePayload) async throws -> Void
     ) {
         register(KeepTalkingP2PPresencePayload.self, handler)
     }

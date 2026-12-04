@@ -18,17 +18,9 @@ struct KeepTalkingIrohLinkTable: Sendable {
     struct Link: Sendable {
         let kind: Kind
         var side: Side
-        /// Set while a dial attempt owns this slot.
         var dialToken: UInt64?
-        /// The current connection's stable id; nil while dialing.
         var stableID: UInt64?
-        /// Every path of the connection closed: it carries nothing until one
-        /// reopens or QUIC gives up on it.
         var pathless = false
-        /// A network link nothing came over for `silenceAfter`, pings
-        /// included: the peer is gone though QUIC hasn't noticed yet (it
-        /// keeps a relay path for 30 s). It carries nothing until a frame
-        /// arrives.
         var silent = false
         var connectedAt: Instant?
         var lastHeardAt: Instant?
@@ -53,11 +45,9 @@ struct KeepTalkingIrohLinkTable: Sendable {
     }
 
     struct Closed: Equatable, Sendable {
-        /// Dial again on this kind: we dialed it and it's still wanted.
         let redial: Kind?
     }
 
-    /// A connection shorter than this counts as a failure for redial backoff.
     static let shortLived: Duration = .seconds(10)
     static let maxBackoff: Duration = .seconds(60)
 

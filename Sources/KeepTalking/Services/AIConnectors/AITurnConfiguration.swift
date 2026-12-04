@@ -17,15 +17,10 @@ public struct AIReasoning: Sendable {
         case xhigh
     }
 
-    /// OpenAI-style reasoning effort. `nil` means "let the connector pick".
     public var effort: Effort?
 
-    /// Hard cap on tokens spent on reasoning. Honoured by OpenRouter and
-    /// Anthropic-via-router; ignored by direct OpenAI Chat Completions.
     public var maxTokens: Int?
 
-    /// When `true`, ask the provider to omit reasoning text from the response.
-    /// Defaults to `false` — KT generally wants thinking surfaced into the context.
     public var exclude: Bool
 
     public init(effort: Effort? = nil, maxTokens: Int? = nil, exclude: Bool = false) {
@@ -34,8 +29,6 @@ public struct AIReasoning: Sendable {
         self.exclude = exclude
     }
 
-    /// Maps to AIProxy's `OpenAIChatCompletionRequestBody.ReasoningEffort` for
-    /// connectors talking to the OpenAI Chat Completions shape.
     public var openAIEffort: OpenAIChatCompletionRequestBody.ReasoningEffort? {
         switch effort {
             case .none: return nil
@@ -58,7 +51,6 @@ public enum AIResponseFormat: Sendable {
     case jsonSchema(
         name: String, description: String? = nil, schema: [String: AIProxyJSONValue]? = nil, strict: Bool? = nil)
 
-    /// Maps to AIProxy's OpenAI-compatible response format.
     public var openAIResponseFormat: OpenAIChatCompletionRequestBody.ResponseFormat {
         switch self {
             case .text:
@@ -119,7 +111,6 @@ public struct AITurnTelemetry: Sendable, Equatable {
 
     public var role: Role
     public var agentTurnID: UUID?
-    /// Free-form detail (a consult's thread, a probe's name).
     public var label: String?
 
     public init(role: Role, agentTurnID: UUID? = nil, label: String? = nil) {
@@ -138,23 +129,14 @@ public struct AITurnConfiguration: Sendable {
     public var seed: Int?
     public var responseFormat: AIResponseFormat?
     public var promptCacheKey: String?
-    /// A prompt-cache breakpoint after the tool list. Connectors without
-    /// explicit cache control ignore it.
     public var toolsCacheBoundary: AICacheBoundary?
     public var endUserID: String?
 
-    /// Output modalities requested for this turn (e.g. `["text", "audio"]`).
-    /// When `nil`, the connector uses its default (text only).
     public var modalities: [String]?
 
-    /// Audio output configuration. Requires `modalities` to include `"audio"`.
     public var audioOutput: AIAudioOutputConfig?
 
-    /// When set, the connector emits decoded audio chunks in real time as
-    /// they arrive from the SSE stream, rather than accumulating them.
-    /// The final `AITurnResult.audioOutput` still contains the full audio.
     public var streamingAudioHandler: AIStreamingAudioHandler?
-    /// Attribution for logs; connectors never send it.
     public var telemetry: AITurnTelemetry?
 
     public init(

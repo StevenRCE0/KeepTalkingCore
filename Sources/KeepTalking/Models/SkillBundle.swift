@@ -12,36 +12,14 @@ public struct KeepTalkingSkillBundle: KeepTalkingActionBundle {
     public var name: String
     public var indexDescription: String
     public var directory: URL?
-    /// User-supplied values for `{{PARAM_NAME}}` placeholders declared in the skill.
-    /// Substitution is applied before any content is exposed to the AI.
     public var parameters: [String: String]
-    /// Whether this skill has been through the analyser (its sandbox scope —
-    /// env/dirs/files/network — has been determined). False for manually imported
-    /// skills until analysed.
     public var toolsAnalysed: Bool
-    /// Environment variable names the skill requires at runtime (e.g. API keys).
-    /// Names only — the user supplies actual values via `parameters`.
     public var requiredEnv: [String]
-    /// Labelled directory keys the skill needs access to (e.g. "project_root").
-    /// Keys only — the user supplies actual paths via `parameters`.
     public var requiredDirectories: [String]
-    /// Labelled file keys the skill needs the user to point at (e.g. "entry_script",
-    /// "config_file"). Distinct from `requiredDirectories` so the host can present
-    /// a file picker rather than a folder picker. Values flow through `parameters`.
     public var requiredFiles: [String]
-    /// RUNTIME network hosts the skill needs egress to when it EXECUTES
-    /// (e.g. "api.github.com"). Whether the user actually granted each host is
-    /// reflected in `grantedNetworkHosts`.
     public var requiredNetworkHosts: [String]
-    /// Subset of `requiredNetworkHosts` the user explicitly granted at plan time.
     public var grantedNetworkHosts: [String]
-    /// SETUP-time network hosts the planner reached while provisioning the
-    /// environment (install deps, fetch models). Recorded for the action's
-    /// audit trail and so a later re-analysis knows what setup consent was
-    /// given — NOT a runtime egress grant (the skill does not reach these when
-    /// it later runs).
     public var setupNetworkHosts: [String]
-    /// Subset of `setupNetworkHosts` the user granted for the setup phase.
     public var grantedSetupNetworkHosts: [String]
 
     public init(

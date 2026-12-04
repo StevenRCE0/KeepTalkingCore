@@ -12,21 +12,8 @@ public struct KeepTalkingActionCall: Codable, Sendable {
     public var action: UUID
     public var arguments: [String: Value]
     public var metadata: Metadata
-    /// One-time blobs the caller is streaming to the executor alongside this
-    /// call. Used ONLY by the `stage-file` preflight to deliver the bytes being
-    /// staged; real tool calls reference staged files by `inputHandles` instead.
     public var inputTransfers: [KeepTalkingOneTimeBlobRef]?
-    /// Handles to files the caller previously *preflighted* (staged) onto the
-    /// executor via `sendFile`. The executor resolves each to its staged path
-    /// and feeds it to the action's input file object. Optional.
     public var inputHandles: [UUID]?
-    /// Caller-allocated OUTPUT handles: what the caller expects this call to
-    /// produce. The CALLER mints each `id` (so it can track the output and re-feed
-    /// it as a later call's input — A→B chaining), picks `persistence` (durable
-    /// synced attachment vs private ephemeral OTB), and sets `multiple` (whether the
-    /// handle may resolve to 0..N files). The provider binds its produced output(s)
-    /// to these instead of minting its own slot ids. Optional; absent ⇒ provider
-    /// mints slots from its declared `.output` objects (back-compat).
     public var outputHandles: [KeepTalkingActionOutputHandle]?
 
     public init(
@@ -61,13 +48,9 @@ public struct KeepTalkingActionOutputHandle: Codable, Sendable, Equatable {
         /// Private, point-to-point, ephemeral one-time blob (no record, no broadcast).
         case otb
     }
-    /// Caller-minted id; the produced output(s) round-trip tagged with it.
     public var id: UUID
-    /// Logical role name (e.g. "result"); drives the manifest handle token.
     public var name: String
-    /// Delivery family for what this call produces.
     public var persistence: Persistence
-    /// Whether this handle may resolve to 0..N files (a collection) rather than one.
     public var multiple: Bool
 
     public init(
@@ -167,18 +150,8 @@ public struct KeepTalkingActionCallResult: Codable, Sendable {
     public var content: [Tool.Content]
     public var isError: Bool
     public var errorMessage: String?
-    /// One-time blobs the executor is streaming back to the caller (e.g. a file
-    /// read from the remote host). Each carries the sealed per-transfer key.
     public var outputTransfers: [KeepTalkingOneTimeBlobRef]?
-    /// The resources this call PRODUCED, in the unified agent-facing resource
-    /// format — summoned durable attachments and/or private OTB outputs. Surfaced
-    /// to the orchestrating agent so it can reference them (same vocabulary as the
-    /// context-attachment listing).
     public var producedResources: [KTResourceManifest.AgentResource]?
-    /// Explanatory notes a plugin executor narrated while running
-    /// (`host.act.elucidate`) — display/summarization data folded into the
-    /// caller's tool payload so the ACT distillation sees the plugin's own
-    /// account of the work, not just its final content.
     public var elucidations: [String]?
 
     public init(
@@ -222,7 +195,6 @@ public struct KeepTalkingAgentTurnContinuationResponse: Codable, Sendable, KeepT
     public var responderNodeID: UUID
     public var originNodeID: UUID
     public var state: KeepTalkingContextMessage.AgentTurnContinuationState
-    /// Asym-encrypted payload containing the response data (tool result, file refs, etc.)
     public var encryptedPayload: Data
     public var plainTextHint: String?
 
@@ -362,13 +334,7 @@ public struct KeepTalkingActionCatalogMCPTool: Codable, Sendable {
 /// declaration here, on demand, from the node that actually holds the plugin —
 /// exactly how `mcpTools` serves a remote MCP server's schemas.
 public struct KeepTalkingActionCatalogPluginKind: Codable, Sendable {
-    /// The kind declaration, with `subTools` already narrowed to what the
-    /// caller's grant permits — the same projection `mcpTools` applies to a
-    /// remote server's tool list, so inspection never widens disclosure.
     public var declaration: KTPPKindDeclaration
-    /// Whether the owner's plugin session is live right now. A caller can hold
-    /// a perfectly good schema for a plugin that is currently away; the call
-    /// would reach the owner and fail there.
     public var isAvailable: Bool
 
     public init(declaration: KTPPKindDeclaration, isAvailable: Bool) {

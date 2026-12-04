@@ -15,11 +15,15 @@ struct ContextCreationTests {
     func secondCreationIsRefused() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let contextID = UUID()
-        let created = try await KeepTalkingClient.createContext(contextID: contextID, on: store.database)
+        let created = try await KeepTalkingContextActuator.createContext(
+            contextID: contextID
+        )(store.database)
         #expect(created.id == contextID)
 
         do {
-            try await KeepTalkingClient.createContext(contextID: contextID, on: store.database)
+            try await KeepTalkingContextActuator.createContext(
+                contextID: contextID
+            )(store.database)
             Issue.record("the second creation went through")
         } catch KeepTalkingClientError.contextAlreadyExists(let refused) {
             #expect(refused == contextID)
@@ -40,7 +44,9 @@ struct ContextCreationTests {
                 for _ in 0..<Self.racers {
                     group.addTask {
                         do {
-                            try await KeepTalkingClient.createContext(contextID: contextID, on: store.database)
+                            try await KeepTalkingContextActuator.createContext(
+                                contextID: contextID
+                            )(store.database)
                             return true
                         } catch KeepTalkingClientError.contextAlreadyExists(let refused) {
                             return refused == contextID ? false : true
@@ -63,7 +69,7 @@ struct ContextCreationTests {
         let store = try await KeepTalkingInMemoryStore.make()
         let contextID = UUID()
         do {
-            _ = try await KeepTalkingClient.requireContext(contextID, on: store.database)
+            _ = try await KeepTalkingContextActuator.requireContext(contextID)(store.database)
             Issue.record("a missing context was handed back")
         } catch KeepTalkingClientError.missingContext(let missing) {
             #expect(missing == contextID)
@@ -79,13 +85,18 @@ struct ContextCreationTests {
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
             localStore: store
         )
-        do {
-            try await client.setGroupChatSecret(Data(repeating: 7, count: 32), for: contextID)
-            Issue.record("a secret was stored for a context that does not exist")
-        } catch KeepTalkingClientError.missingContext(let missing) {
-            #expect(missing == contextID)
+        try await withKeepTalkingClient(client.context) { kt in
+            do {
+                try await KeepTalkingNodesActuator.setGroupChatSecret(
+                    Data(repeating: 7, count: 32),
+                    for: contextID
+                )(kt)
+                Issue.record("a secret was stored for a context that does not exist")
+            } catch KeepTalkingClientError.missingContext(let missing) {
+                #expect(missing == contextID)
+            }
+            #expect(try await KeepTalkingNodesActuator.loadGroupChatSecret(for: contextID)(kt) == nil)
+            await store.shutdown()
         }
-        #expect(try await client.loadGroupChatSecret(for: contextID) == nil)
-        await store.shutdown()
     }
 }

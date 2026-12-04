@@ -24,36 +24,18 @@ public struct AIMessage: Codable, Sendable, Equatable {
 
     public let role: Role
 
-    /// Message body. `nil` is allowed for assistant turns that consist entirely
-    /// of tool calls.
     public let content: Content?
 
-    /// Tool calls emitted by the assistant on this turn. Empty for non-assistant
-    /// roles. Each call carries its own ID so subsequent `tool` results can
-    /// reference it.
     public let toolCalls: [AIToolCall]
 
-    /// For `role == .tool`, identifies which assistant tool call this message
-    /// is the result of. Required for tool turns; ignored otherwise.
     public let toolCallID: String?
 
-    /// Optional participant name. Some providers expose this for multi-agent
-    /// transcripts; most ignore it. Connectors are free to drop it.
     public let name: String?
 
-    /// For assistant messages in multi-turn audio conversations: references a
-    /// previous audio output by ID so the model can continue the conversation
-    /// without re-sending the full audio bytes.
     public let audioReference: String?
 
-    /// A prompt-cache breakpoint after this message: the provider may cache
-    /// everything up to and including it. Connectors without explicit cache
-    /// control ignore it.
     public var cacheBoundary: AICacheBoundary?
 
-    /// A reasoning-effort hint for this one row. Meaningful only on a trailing
-    /// system row: calls that must share a prefix keep their top-level
-    /// reasoning configuration identical and vary effort here instead.
     public var effortOverride: AIReasoning.Effort?
 
     public init(
@@ -105,9 +87,6 @@ extension AIMessage {
         case text(String)
         case parts([Part])
 
-        /// The plain-text projection of the content, suitable for providers
-        /// that only accept a string body (most). Image parts are dropped;
-        /// callers that need vision must handle `.parts` explicitly.
         public var text: String {
             switch self {
                 case .text(let s): return s
@@ -195,14 +174,10 @@ extension AIMessage {
 /// One function call emitted by the model. KT-native — each connector translates
 /// to its vendor's tool-call shape on the way out, and back into this on the way in.
 public struct AIToolCall: Codable, Sendable, Equatable, Hashable {
-    /// Provider-issued call ID. Echoed back verbatim in the matching tool result.
     public let id: String
 
-    /// Function name the model wants invoked.
     public let name: String
 
-    /// Raw JSON-encoded argument blob, exactly as the provider returned it.
-    /// Tool dispatchers parse this on demand.
     public let argumentsJSON: String
 
     public init(id: String, name: String, argumentsJSON: String) {

@@ -12,17 +12,17 @@ struct MessageRangeTests {
         let fixture = try await Fixture.make(messages: 300)
         defer { fixture.finish() }
 
-        let keys = try await KeepTalkingClient.messageKeys(
-            in: fixture.contextID, limit: 1_000, on: fixture.database
-        )
+        let keys = try await KeepTalkingMessagingActuator.messageKeys(
+            in: fixture.contextID, limit: 1_000
+        )(fixture.database)
         #expect(keys.map(\.id) == fixture.sortedIDs)
         #expect(keys == keys.sorted())
 
         // Keys by id are the same keys, and within Fluent's rounding of the
         // stored timestamp.
-        let byID = try await KeepTalkingClient.messageKeys(
-            for: fixture.sortedIDs, in: fixture.contextID, on: fixture.database
-        )
+        let byID = try await KeepTalkingMessagingActuator.messageKeys(
+            for: fixture.sortedIDs, in: fixture.contextID
+        )(fixture.database)
         #expect(byID.count == fixture.sortedIDs.count)
         for message in fixture.sorted {
             let key = try #require(byID[message.id!])
@@ -39,10 +39,10 @@ struct MessageRangeTests {
         var forward: [UUID] = []
         var range = KeepTalkingMessageRange.all
         while true {
-            let page = try await KeepTalkingClient.messagePage(
+            let page = try await KeepTalkingMessagingActuator.messagePage(
                 in: fixture.contextID, range: range, direction: .forward,
-                limit: pageSize, attachments: .none, on: fixture.database
-            )
+                limit: pageSize, attachments: .none
+            )(fixture.database)
             forward += page.messages.compactMap(\.id)
             guard page.hasMore, let last = page.lastKey else { break }
             range = range.after(last)
@@ -52,10 +52,10 @@ struct MessageRangeTests {
         var backward: [UUID] = []
         range = .all
         while true {
-            let page = try await KeepTalkingClient.messagePage(
+            let page = try await KeepTalkingMessagingActuator.messagePage(
                 in: fixture.contextID, range: range, direction: .backward,
-                limit: pageSize, attachments: .none, on: fixture.database
-            )
+                limit: pageSize, attachments: .none
+            )(fixture.database)
             backward = page.messages.compactMap(\.id) + backward
             guard page.hasMore, let first = page.firstKey else { break }
             range = range.before(first)
@@ -72,10 +72,10 @@ struct MessageRangeTests {
             var seen: [[KeepTalkingContextMessage]] = []
             var range = KeepTalkingMessageRange.all
             while true {
-                let page = try await KeepTalkingClient.messagePage(
+                let page = try await KeepTalkingMessagingActuator.messagePage(
                     in: fixture.contextID, range: range, direction: direction,
-                    limit: pageSize, attachments: .none, counting: .excludingToolHints, on: fixture.database
-                )
+                    limit: pageSize, attachments: .none, counting: .excludingToolHints
+                )(fixture.database)
                 seen.append(page.messages)
                 let counted = page.messages.count(where: { !$0.type.isToolHint })
                 if page.hasMore {
@@ -95,9 +95,9 @@ struct MessageRangeTests {
     func boundsAreExactAcrossTies() async throws {
         let fixture = try await Fixture.make(messages: 60)
         defer { fixture.finish() }
-        let keys = try await KeepTalkingClient.messageKeys(
-            in: fixture.contextID, limit: 1_000, on: fixture.database
-        )
+        let keys = try await KeepTalkingMessagingActuator.messageKeys(
+            in: fixture.contextID, limit: 1_000
+        )(fixture.database)
         // The fixture gives rows 5–9 (0-based) one timestamp, so only ids
         // order them; the range takes the three in the middle.
         let tie = keys.filter { $0.timestamp == keys[6].timestamp }
@@ -106,12 +106,12 @@ struct MessageRangeTests {
         let start = try #require(inner.first)
         let end = try #require(inner.last)
         let range = KeepTalkingMessageRange.thread(start: start, end: end)
-        let inside = try await KeepTalkingClient.messageKeys(
-            in: fixture.contextID, range: range, limit: 1_000, on: fixture.database
-        )
+        let inside = try await KeepTalkingMessagingActuator.messageKeys(
+            in: fixture.contextID, range: range, limit: 1_000
+        )(fixture.database)
         #expect(inside == inner)
         #expect(
-            try await KeepTalkingClient.messageCount(in: fixture.contextID, range: range, on: fixture.database)
+            try await KeepTalkingMessagingActuator.messageCount(in: fixture.contextID, range: range)(fixture.database)
                 == inner.count)
     }
 
@@ -120,25 +120,30 @@ struct MessageRangeTests {
         let fixture = try await Fixture.make(messages: 120)
         defer { fixture.finish() }
         let database = fixture.database
-        let keys = try await KeepTalkingClient.messageKeys(in: fixture.contextID, limit: 1_000, on: database)
+        let keys = try await KeepTalkingMessagingActuator.messageKeys(in: fixture.contextID, limit: 1_000)(database)
 
-        #expect(try await KeepTalkingClient.messageCount(in: fixture.contextID, on: database) == 120)
+        #expect(try await KeepTalkingMessagingActuator.messageCount(in: fixture.contextID)(database) == 120)
         let range = KeepTalkingMessageRange.thread(start: keys[10], end: keys[50])
-        #expect(try await KeepTalkingClient.messageCount(in: fixture.contextID, range: range, on: database) == 41)
         #expect(
-            try await KeepTalkingClient.messageCount(in: fixture.contextID, range: .before(keys[10]), on: database)
+            try await KeepTalkingMessagingActuator.messageCount(in: fixture.contextID, range: range)(database) == 41)
+        #expect(
+            try await KeepTalkingMessagingActuator.messageCount(in: fixture.contextID, range: .before(keys[10]))(
+                database)
                 == 10)
         #expect(
-            try await KeepTalkingClient.messageCount(in: fixture.contextID, range: .after(keys[10]), on: database)
+            try await KeepTalkingMessagingActuator.messageCount(in: fixture.contextID, range: .after(keys[10]))(
+                database)
                 == 109)
 
         for offset in [0, 1, 10, 59, 119] {
-            let key = try await KeepTalkingClient.messageKey(atOffset: offset, in: fixture.contextID, on: database)
+            let key = try await KeepTalkingMessagingActuator.messageKey(atOffset: offset, in: fixture.contextID)(
+                database)
             #expect(key == keys[offset])
         }
-        #expect(try await KeepTalkingClient.messageKey(atOffset: 120, in: fixture.contextID, on: database) == nil)
-        let within = try await KeepTalkingClient.messageKey(
-            atOffset: 3, in: fixture.contextID, range: range, on: database)
+        #expect(
+            try await KeepTalkingMessagingActuator.messageKey(atOffset: 120, in: fixture.contextID)(database) == nil)
+        let within = try await KeepTalkingMessagingActuator.messageKey(
+            atOffset: 3, in: fixture.contextID, range: range)(database)
         #expect(within == keys[13])
     }
 
@@ -159,10 +164,10 @@ struct MessageRangeTests {
             blobID: blobID, availability: .ready, mimeType: "image/png", byteCount: 1, receivedBytes: 1
         ).save(on: database)
 
-        let page = try await KeepTalkingClient.messages(
+        let page = try await KeepTalkingMessagingActuator.messages(
             withIDs: [target.id!, UUID()], in: fixture.contextID,
-            attachments: .rowsAndBlobRecords, on: database
-        )
+            attachments: .rowsAndBlobRecords
+        )(database)
         #expect(page.messages.compactMap(\.id) == [target.id!])
         #expect(page.messages.first?.attachments.map(\.blobID) == [blobID])
         #expect(page.blobRecords[blobID] != nil)
@@ -176,7 +181,7 @@ struct MessageRangeTests {
         let sorted = fixture.sorted
         let threads = try await fixture.partition(cuts: [0, 20, 45, 80])
 
-        let layout = try await KeepTalkingClient.threadLayout(in: fixture.contextID, on: fixture.database)
+        let layout = try await KeepTalkingMessagingActuator.threadLayout(in: fixture.contextID)(fixture.database)
         #expect(layout.total == 100)
         #expect(layout.spans.count == threads.count)
         for thread in threads {
@@ -185,10 +190,10 @@ struct MessageRangeTests {
             #expect(span.offset == range.lowerBound)
             #expect(span.count == range.count)
 
-            let keyed = try #require(try await KeepTalkingClient.threadRange(thread.id!, on: fixture.database))
-            let ids = try await KeepTalkingClient.messageKeys(
-                in: fixture.contextID, range: keyed, limit: 1_000, on: fixture.database
-            ).map(\.id)
+            let keyed = try #require(try await KeepTalkingMessagingActuator.threadRange(thread.id!)(fixture.database))
+            let ids = try await KeepTalkingMessagingActuator.messageKeys(
+                in: fixture.contextID, range: keyed, limit: 1_000
+            )(fixture.database).map(\.id)
             #expect(ids == Array(fixture.sortedIDs[range]))
         }
         #expect(layout.spans.map(\.offset) == [0, 20, 45, 80])
@@ -207,11 +212,11 @@ struct MessageRangeTests {
 
         for (offset, message) in sorted.enumerated() {
             let key = try #require(
-                try await KeepTalkingClient.messageKeys(
-                    for: [message.id!], in: fixture.contextID, on: fixture.database)[message.id!]
+                try await KeepTalkingMessagingActuator.messageKeys(
+                    for: [message.id!], in: fixture.contextID)(fixture.database)[message.id!]
             )
-            let keyed = try await KeepTalkingClient.owningThread(
-                forKey: key, in: fixture.contextID, on: fixture.database)
+            let keyed = try await KeepTalkingMessagingActuator.owningThread(
+                forKey: key, in: fixture.contextID)(fixture.database)
             let reference = Self.referenceOwner(at: offset, threads: threads, messages: sorted)
             #expect(keyed?.threadID == reference?.id, "offset \(offset)")
         }

@@ -14,7 +14,6 @@ public struct KeepTalkingActionCreationBundle: KeepTalkingActionBundle {
     public var id: UUID
     public var name: String
     public var indexDescription: String
-    /// Context IDs the capability is restricted to. Empty means no restriction.
     public var contextIDs: [UUID]
 
     public init(

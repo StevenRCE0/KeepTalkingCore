@@ -75,10 +75,9 @@ final class KeepTalkingCLIController {
 
     func adoptContext(_ contextID: UUID) async throws {
         do {
-            try await KeepTalkingClient.createContext(
-                contextID: contextID,
-                on: localStore.database
-            )
+            try await KeepTalkingContextActuator.createContext(
+                contextID: contextID
+            )(localStore.database)
         } catch KeepTalkingClientError.contextAlreadyExists {
             return
         }
@@ -104,29 +103,31 @@ final class KeepTalkingCLIController {
 
         // Register local action executors explicitly, off the connection path.
         // Forgiving: a failing executor must not abort the session.
-        try? await client.registerLocalActionsInExecutors()
+        try await withKeepTalkingClient(client.context) { kt in
+            try? await KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()(kt)
 
-        if let oneShot = cliConfig.singleMessage {
-            try await client.send(oneShot, in: activeContext)
-            print("[you] \(oneShot)")
-            return
-        }
-        if let prompt = cliConfig.aiPrompt {
-            try await runOneShotAI(prompt)
-            return
-        }
+            if let oneShot = cliConfig.singleMessage {
+                try await KeepTalkingMessagingActuator.send(oneShot, in: activeContext)(kt)
+                print("[you] \(oneShot)")
+                return
+            }
+            if let prompt = cliConfig.aiPrompt {
+                try await runOneShotAI(prompt)
+                return
+            }
 
-        printConnectedBanner()
-        // Profiles (tools, attachments, window, efforts) come from models.dev;
-        // refreshed at most daily, and /ai works without them.
-        Task { [catalog = agentSelection.catalog] in _ = try? await catalog.refresh() }
-        if agentSelection.configuration(for: activeContext.id ?? currentConfig.contextID) == nil {
-            print(
-                "[ai] not configured: \(agentSelection.connectorError ?? "pass --profile <name>, or --provider/--model with a key (or /model <id> per context).")"
-            )
-        }
+            printConnectedBanner()
+            // Profiles (tools, attachments, window, efforts) come from models.dev;
+            // refreshed at most daily, and /ai works without them.
+            Task { [catalog = agentSelection.catalog] in _ = try? await catalog.refresh() }
+            if agentSelection.configuration(for: activeContext.id ?? currentConfig.contextID) == nil {
+                print(
+                    "[ai] not configured: \(agentSelection.connectorError ?? "pass --profile <name>, or --provider/--model with a key (or /model <id> per context).")"
+                )
+            }
 
-        try await runInteractiveLoop()
+            try await runInteractiveLoop()
+        }
     }
 
     func bindCallbacks(to targetClient: KeepTalkingClient) {
@@ -186,8 +187,14 @@ final class KeepTalkingCLIController {
             )
         }
         print("[you] \(prompt)")
-        let reply = try await client.runDequeuedAIPrompt(prompt, in: contextID, agent: agent)
-        print("[ai] \(reply)")
+        try await withKeepTalkingClient(client.context) { kt in
+            let reply = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                prompt,
+                in: contextID,
+                agent: agent
+            )(kt)
+            print("[ai] \(reply)")
+        }
     }
 
     func printConnectedBanner() {

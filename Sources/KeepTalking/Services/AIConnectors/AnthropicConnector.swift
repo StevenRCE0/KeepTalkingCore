@@ -56,16 +56,10 @@ public actor AnthropicConnector: AIConnector {
         supportsThinking: true
     )
 
-    /// Default request timeout in seconds. Maps to `URLRequest.timeoutInterval`
-    /// — an IDLE timer, reset by every received byte.
     private static let defaultTimeoutSeconds: UInt = 60
 
-    /// Absolute per-request ceiling for one completion turn; see
-    /// `awaitTurnRequest` for why the idle timer alone is not enough.
     private static let wallClockTimeoutSeconds: UInt = 480
 
-    /// Anthropic requires `max_tokens`; this is the floor we send if the caller
-    /// doesn't specify one in `AITurnConfiguration.maxOutputTokens`.
     private static let defaultMaxTokens: Int = 8192
 
     public init(
@@ -158,8 +152,6 @@ public actor AnthropicConnector: AIConnector {
                 )
             )
         }
-        // Anthropic rejects `tool_choice` without `tools` (a tool-less model's
-        // run still carries the orchestrator's `.auto`).
         let anthropicToolChoice =
             anthropicTools.isEmpty ? nil : toolChoice.map(Self.translateToolChoice(_:))
 
@@ -176,10 +168,6 @@ public actor AnthropicConnector: AIConnector {
             topP: configuration?.topP
         )
 
-        // The request runs as a task-group child so parent cancellation
-        // propagates to AIProxy's URLSession data task, and a wall-clock
-        // watchdog bounds it — `secondsToWait` is only an idle timer, which a
-        // slow-dripping response outlives forever (see `awaitTurnRequest`).
         let response = try await awaitTurnRequest(
             wallClockSeconds: Self.wallClockTimeoutSeconds
         ) { [service] in
@@ -470,8 +458,6 @@ public actor AnthropicConnector: AIConnector {
             }
         }
 
-        // Anthropic counts uncached input apart from cache reads and writes;
-        // `AITurnUsage.inputTokens` is the whole prompt.
         let usage = response.usage
         let cacheRead = usage.cacheReadInputTokens ?? 0
         let cacheWrite = usage.cacheCreationInputTokens ?? 0

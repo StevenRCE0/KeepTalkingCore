@@ -59,4 +59,40 @@ struct ActionToolNamingTests {
             ) == tagged
         )
     }
+
+    @Test("KeepTalkingActionRuntimeCatalog handles concurrent append and reads safely")
+    func runtimeCatalogConcurrentAppendAndRead() async {
+        let catalog = KeepTalkingActionRuntimeCatalog(
+            catalog: KeepTalkingActionToolCatalog(definitions: []),
+            routesByFunctionName: [:],
+            actionStubs: [],
+            remoteSemanticRetrievalActions: [],
+            remoteActionCreationActions: [],
+            lazyRegistry: KeepTalkingLazyToolRegistry()
+        )
+        let owner = UUID()
+
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<24 {
+                group.addTask {
+                    let actionID = UUID()
+                    let name = "tool_\(i)"
+                    let def = KeepTalkingActionToolDefinition(
+                        functionName: name,
+                        actionID: actionID,
+                        ownerNodeID: owner,
+                        source: .mcp,
+                        description: "Tool \(i)",
+                        parameters: [:]
+                    )
+                    catalog.append(definitions: [def], routes: [name: .actionProxy(def)])
+                    _ = catalog.catalog.definitions.count
+                    _ = catalog.routesByFunctionName[name]
+                }
+            }
+        }
+
+        #expect(catalog.catalog.definitions.count == 24)
+        #expect(catalog.routesByFunctionName.count == 24)
+    }
 }

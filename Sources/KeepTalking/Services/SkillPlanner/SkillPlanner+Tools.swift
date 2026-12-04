@@ -181,13 +181,13 @@ extension KeepTalkingSkillPlanner {
                 required: ["name", "path", "purpose"]))
         #endif
         if actAgent != nil {
-            tools.append(KeepTalkingClient.makeRunActionTool())
+            tools.append(KeepTalkingOrchestrationActuator.makeRunActionTool())
         }
         if webSearchProvider != nil {
-            tools.append(KeepTalkingClient.makeWebSearchTool())
+            tools.append(KeepTalkingOrchestrationActuator.makeWebSearchTool())
         }
         if webFetchProvider != nil {
-            tools.append(KeepTalkingClient.makeWebFetchTool())
+            tools.append(KeepTalkingOrchestrationActuator.makeWebFetchTool())
         }
         return tools
     }

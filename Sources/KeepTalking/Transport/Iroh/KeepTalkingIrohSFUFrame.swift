@@ -26,7 +26,6 @@ enum KeepTalkingIrohSFUFrame {
     static let maxAnnounceLength = 1024
     static let topicLength = 32
     static let endpointIDLength = 32
-    /// The topic of an error that isn't about one room.
     static let noTopic = Data(count: topicLength)
 
     enum Tag {
@@ -43,12 +42,10 @@ enum KeepTalkingIrohSFUFrame {
         static let error: UInt8 = 0x3F
     }
 
-    /// SNAPSHOT flag: more chunks of this room's snapshot follow.
     static let snapshotMore: UInt8 = 0x01
 
     struct Member: Equatable, Sendable {
         let endpointID: Data
-        /// Empty until the member has announced.
         let blob: Data
     }
 
@@ -270,7 +267,6 @@ struct ByteReader {
 }
 
 extension UUID {
-    /// The 16 bytes of `uuid` in RFC 4122 (network) order.
     var rfc4122Bytes: Data {
         withUnsafeBytes(of: uuid) { Data($0) }
     }

@@ -3,14 +3,17 @@ import FluentKit
 import Foundation
 import MCP
 
-extension KeepTalkingClient {
-    func executeSearchThreadsToolCall(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func executeSearchThreadsToolCall(
+        _ kt: KeepTalkingClientContext,
         rawArguments: String,
         remoteSemanticRetrievalActions remoteEntries: [KeepTalkingSemanticRetrievalCatalogEntry],
         context: KeepTalkingContext,
         handOver: ThreadSearchHandOver,
         publisher: AIOrchestrator.ToolHintPublisher? = nil
     ) async throws -> String {
+        let db = kt.localStore.database
         let args = (try? decodeToolArguments(rawArguments)) ?? [:]
         guard
             let query = args["query"]?.stringValue?
@@ -23,9 +26,14 @@ extension KeepTalkingClient {
             ])
         }
         let topK = args["top_k"]?.intValue ?? 5
-        let aliasLookup = try await aliasLookup()
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(db)
         let hits = try await threadSearchHits(
-            query: query, topK: topK, context: context, remoteEntries: remoteEntries, aliasLookup: aliasLookup
+            kt,
+            query: query,
+            topK: topK,
+            context: context,
+            remoteEntries: remoteEntries,
+            aliasLookup: aliasLookup
         )
 
         var read: [String: RetrievedThread] = [:]
@@ -33,29 +41,41 @@ extension KeepTalkingClient {
             guard let threadID = UUID(uuidString: hit.threadID) else { continue }
             do {
                 read[hit.threadID] = try await retrievedThread(
-                    threadID, score: hit.score, aliasLookup: aliasLookup, ceilingTokens: handOver.consultTokens
-                )
+                    threadID,
+                    score: hit.score,
+                    aliasLookup: aliasLookup,
+                    ceilingTokens: handOver.consultTokens
+                )(kt)
             } catch {
-                onLog?(
+                kt.onLog?(
                     "[search-threads] reading thread \(hit.threadID.prefix(8)) failed error=\(error.localizedDescription)"
                 )
             }
         }
         let (consulted, listed) = handOver.split(hits.compactMap { read[$0.threadID] })
-        let resolution = await handOver.consult(consulted, query: query, on: self)
+        let resolution = await handOver.consult(kt, consulted, query: query)
         let result = handOver.toolResult(
-            query: query, hits: hits, read: read, consulted: consulted, listed: listed, resolution: resolution
+            query: query,
+            hits: hits,
+            read: read,
+            consulted: consulted,
+            listed: listed,
+            resolution: resolution
         )
         await publishRevealedThreads(
-            resolution?.findings.map(\.thread.threadID) ?? [], query: query, publisher: publisher
-        )
-        onLog?("[search-threads] query=\"\(query.prefix(80))\" hits=\(hits.count) \(result.log)")
+            resolution?.findings.map(\.thread.threadID) ?? [],
+            query: query,
+            publisher: publisher
+        )(kt)
+        kt.onLog?("[search-threads] query=\"\(query.prefix(80))\" hits=\(hits.count) \(result.log)")
+
         return jsonString(result.payload)
     }
 
     /// Ranked hits here and on every peer that shares its thread memory,
     /// best first, one per thread.
-    private func threadSearchHits(
+    private static func threadSearchHits(
+        _ kt: KeepTalkingClientContext,
         query: String,
         topK: Int,
         context: KeepTalkingContext,
@@ -63,28 +83,27 @@ extension KeepTalkingClient {
         aliasLookup: KeepTalkingAliasLookup
     ) async throws -> [ThreadSearchHit] {
         let contextID = try context.requireID()
+        let db = kt.localStore.database
         let localResults: [KeepTalkingSemanticSearchResult]
         do {
-            let scopes = try await Self.retrievableSemanticMemoryScopes(
-                for: contextID,
-                on: localStore.database
-            )
-            localResults = try await Self.retrieveSemanticMemory(
+            let scopes = try await KeepTalkingOrchestrationActuator.retrievableSemanticMemoryScopes(
+                for: contextID
+            )(db)
+            localResults = try await KeepTalkingOrchestrationActuator.retrieveSemanticMemory(
                 query: query,
                 topK: topK,
                 scopes: scopes,
-                semanticSearch: semanticSearchCallback,
-                on: localStore.database
-            )
+                semanticSearch: kt.semanticSearchCallback
+            )(db)
         } catch {
             localResults = []
-            onLog?("[search-threads] local search failed error=\(error.localizedDescription)")
+            kt.onLog?("[search-threads] local search failed error=\(error.localizedDescription)")
         }
 
         let nodeLabel =
-            aliasLookup.alias(for: .node(config.node))
-            ?? String(config.node.uuidString.prefix(8).lowercased())
-        let nodeID = config.node.uuidString.lowercased()
+            aliasLookup.alias(for: .node(kt.config.node))
+            ?? String(kt.config.node.uuidString.prefix(8).lowercased())
+        let nodeID = kt.config.node.uuidString.lowercased()
         let localHits = localResults.map { result in
             ThreadSearchHit(
                 threadID: result.threadID.uuidString.lowercased(),
@@ -100,7 +119,13 @@ extension KeepTalkingClient {
         let remoteHits = await withTaskGroup(of: [ThreadSearchHit].self) { group in
             for entry in remoteEntries {
                 group.addTask {
-                    await self.fetchRemoteSemanticSearchItems(entry: entry, query: query, topK: topK, context: context)
+                    await fetchRemoteSemanticSearchItems(
+                        kt,
+                        entry: entry,
+                        query: query,
+                        topK: topK,
+                        context: context
+                    )
                 }
             }
             var collected: [ThreadSearchHit] = []
@@ -116,7 +141,8 @@ extension KeepTalkingClient {
 
     // MARK: - Private helpers
 
-    private func fetchRemoteSemanticSearchItems(
+    private static func fetchRemoteSemanticSearchItems(
+        _ kt: KeepTalkingClientContext,
         entry: KeepTalkingSemanticRetrievalCatalogEntry,
         query: String,
         topK: Int,
@@ -131,20 +157,20 @@ extension KeepTalkingClient {
         )
         let result: KeepTalkingActionCallResult
         do {
-            result = try await dispatchActionCall(
+            result = try await KeepTalkingActionsActuator.dispatchActionCall(
                 actionOwner: entry.ownerNodeID,
                 call: call,
                 context: context
-            )
+            )(kt.context)
         } catch {
-            onLog?(
+            kt.onLog?(
                 "[search-threads] remote fan-out failed node=\(entry.ownerNodeID.uuidString.lowercased()) action=\(entry.actionID.uuidString.lowercased()) error=\(error.localizedDescription)"
             )
             return []
         }
 
         guard !result.isError else {
-            onLog?(
+            kt.onLog?(
                 "[search-threads] remote fan-out error node=\(entry.ownerNodeID.uuidString.lowercased()) action=\(entry.actionID.uuidString.lowercased()) message=\(result.errorMessage ?? "unknown")"
             )
             return []
@@ -153,7 +179,7 @@ extension KeepTalkingClient {
         return parseRemoteSemanticSearchItems(result, ownerNodeID: entry.ownerNodeID)
     }
 
-    private func parseRemoteSemanticSearchItems(
+    private static func parseRemoteSemanticSearchItems(
         _ result: KeepTalkingActionCallResult,
         ownerNodeID: UUID
     ) -> [ThreadSearchHit] {

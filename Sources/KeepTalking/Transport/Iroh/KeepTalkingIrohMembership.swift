@@ -21,16 +21,10 @@ struct KeepTalkingIrohMembership: Sendable {
         let topic: KeepTalkingIrohTopic
         let nodeID: UUID
         let key: KeepTalkingIrohPresenceSeal.Key
-        /// Network endpoint id → node id.
         var members: [Data: UUID] = [:]
-        /// Network endpoint id → that member's Bluetooth endpoint id.
         var bluetoothOf: [Data: Data] = [:]
-        /// Members whose Bluetooth binding came from their own word over the
-        /// network.
         var vouched: Set<Data> = []
-        /// Members the SFU doesn't list → since when no link has reached them.
         var unlisted: [Data: Instant] = [:]
-        /// The SFU's snapshot for this topic has arrived.
         var joined = false
 
         /// The network ids `endpointID` stands for here: itself if it's a

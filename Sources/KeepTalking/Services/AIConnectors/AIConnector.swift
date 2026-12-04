@@ -27,17 +27,11 @@ public struct AIAudioOutput: Sendable {
 public struct AITurnUsage: Sendable, Equatable, Codable {
     public var inputTokens: Int
     public var outputTokens: Int
-    /// Prompt tokens served from the provider's prompt cache.
     public var cacheReadTokens: Int
-    /// Prompt tokens written into the cache by this call.
     public var cacheCreationTokens: Int
     public var reasoningTokens: Int?
-    /// What the call cost, when the provider says (OpenRouter's `usage.cost`).
     public var costUSD: Double?
-    /// The provider's id for the call (OpenRouter `gen-…`), for metering
-    /// lookups after the fact.
     public var responseID: String?
-    /// The upstream that served it, when the provider says (OpenRouter).
     public var provider: String?
 
     public init(
@@ -60,7 +54,6 @@ public struct AITurnUsage: Sendable, Equatable, Codable {
         self.provider = provider
     }
 
-    /// One log line, `in=… cached=… write=… out=… cost=…`.
     public var logDescription: String {
         var parts = [
             "in=\(inputTokens)", "cached=\(cacheReadTokens)", "write=\(cacheCreationTokens)",
@@ -77,22 +70,10 @@ public struct AITurnUsage: Sendable, Equatable, Codable {
 /// content, any tool-call requests, and optional audio output.
 public struct AITurnResult: Sendable {
     public let assistantText: String?
-    /// The model's reasoning / chain-of-thought, when the provider returns it
-    /// (OpenRouter, DeepSeek, Anthropic extended thinking). Connectors that
-    /// can't surface reasoning leave this `nil`. The orchestrator decides
-    /// whether to publish it into the conversation context.
     public let thinking: String?
     public let toolCalls: [AIToolCall]
-    /// Audio output from audio-capable models. Present when the turn was
-    /// configured with `modalities: ["audio"]` and the model produced audio.
     public let audioOutput: AIAudioOutput?
-    /// `true` when the connector already ran `toolCalls` through the
-    /// `toolExecutor` it was handed, inside this turn, and `assistantText` is
-    /// the answer the model produced *after* seeing those results. The caller
-    /// must record the calls and their results but never execute them again.
-    /// Only connectors whose capabilities report `executesToolsNatively` set it.
     public let toolsExecutedNatively: Bool
-    /// Token and cache accounting for the call, when the provider reports it.
     public let usage: AITurnUsage?
 
     public init(
@@ -135,23 +116,10 @@ public enum AISystemRowPlacement: Sendable, Equatable {
 
 /// Describes the feature set of an AI backend.
 public struct AIConnectorCapabilities: Sendable {
-    /// Whether the model natively supports tool calling (e.g. OpenAI's `tools` parameter).
-    /// When `false`, the agent loop may use explicit XML prompting as a fallback.
     public let supportsNativeToolCalling: Bool
 
-    /// Whether this connector can return reasoning content (`AITurnResult.thinking`).
-    /// When `false`, callers should not expect thinking output even if a reasoning
-    /// model is requested.
     public let supportsThinking: Bool
 
-    /// Whether this connector runs the tool loop itself: when handed a
-    /// `toolExecutor`, it executes the model's calls inside `completeTurn`,
-    /// feeds the results back to the model, and returns the final answer with
-    /// `AITurnResult.toolsExecutedNatively` set. Apple's on-device session is
-    /// the canonical case — its tool calls happen inside one `respond(to:)`.
-    /// Callers that can execute tools should pass an executor to such a
-    /// connector; callers that can't may pass `nil`, and the connector then
-    /// returns the requested calls unexecuted like any other provider.
     public let executesToolsNatively: Bool
 
     public init(
@@ -189,7 +157,6 @@ public enum AIStage: Sendable {
 /// thinking-token budgets, etc.). Connectors map the relevant fields to their
 /// provider's wire format and ignore the rest.
 public protocol AIConnector: Actor, Sendable {
-    /// The feature set of this connector.
     nonisolated var capabilities: AIConnectorCapabilities { get }
 
     /// Perform one turn of the agent loop: given a message history and an optional

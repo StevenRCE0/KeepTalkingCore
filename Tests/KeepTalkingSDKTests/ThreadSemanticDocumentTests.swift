@@ -39,10 +39,9 @@ struct ThreadSemanticDocumentTests {
         thread.summary = "Migration Plan"
         try await thread.save(on: store.database)
 
-        let text = try await KeepTalkingClient.threadDocumentText(
-            for: thread,
-            on: store.database
-        )
+        let text = try await KeepTalkingOrchestrationActuator.threadDocumentText(
+            for: thread
+        )(store.database)
 
         #expect(text.contains("Topic: Migration Plan"))
         #expect(text.contains("Let's map the migration steps."))
@@ -101,10 +100,9 @@ struct ThreadSemanticDocumentTests {
         )
         try await attachment.save(on: store.database)
 
-        let text = try await KeepTalkingClient.threadDocumentText(
-            for: thread,
-            on: store.database
-        )
+        let text = try await KeepTalkingOrchestrationActuator.threadDocumentText(
+            for: thread
+        )(store.database)
 
         #expect(!text.contains("Thanks!"))
         #expect(text.contains("The PDF extract contains the billing totals."))
@@ -142,7 +140,7 @@ extension ThreadSemanticDocumentTests {
         let thread = KeepTalkingThread(context: context, startMessage: first, endMessage: end, state: .stored)
         try await thread.save(on: store.database)
 
-        let text = try await KeepTalkingClient.threadDocumentText(for: thread, on: store.database)
+        let text = try await KeepTalkingOrchestrationActuator.threadDocumentText(for: thread)(store.database)
 
         #expect(text.contains("inside one"))
         #expect(text.contains("inside two"))
@@ -157,7 +155,7 @@ extension ThreadSemanticDocumentTests {
         try await context.save(on: store.database)
         // More rows than a document page, each about 40 estimated tokens, so
         // the 400-token budget is met deep into the second page from the end.
-        let count = KeepTalkingClient.documentPageSize + 40
+        let count = KeepTalkingSemantics.documentPageSize + 40
         var messages: [KeepTalkingContextMessage] = []
         for index in 0..<count {
             let message = KeepTalkingContextMessage(
@@ -172,7 +170,7 @@ extension ThreadSemanticDocumentTests {
             context: context, startMessage: messages[0], endMessage: nil, state: .contextMain)
         try await thread.save(on: store.database)
 
-        let text = try await KeepTalkingClient.threadDocumentText(for: thread, on: store.database)
+        let text = try await KeepTalkingOrchestrationActuator.threadDocumentText(for: thread)(store.database)
 
         #expect(text.contains("row \(count - 1) "))
         #expect(!text.contains("row 0 "))

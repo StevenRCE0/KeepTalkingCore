@@ -85,23 +85,9 @@ public actor KeepTalkingSkillPlanner {
     }
 
     let skillManager: SkillManager
-    /// Model identifier to send to the connector. Provider-specific (e.g.
-    /// `openai/gpt-5-codex` for OpenRouter, `gpt-5-codex` for direct OpenAI).
-    /// Pass the same value the rest of the agent loop uses so the planner
-    /// doesn't 404 on providers that don't recognise the default.
     let model: String
-    /// Optional ACT agent. When set, `kt_run_action` is added to the planner's
-    /// tool list and delegated to this agent, letting the planner call existing
-    /// actions to gather context before finalising a skill plan.
     let actAgent: AIOrchestrator.ACTAgent?
-    /// Optional web search provider, sourced from the same self-node search
-    /// configuration the main agent uses (`KeepTalkingClient.webSearchProvider`).
-    /// When set, the SAME `web_search` tool the main orchestrator exposes
-    /// (`KeepTalkingClient.makeWebSearchTool()`) is added to the planner's
-    /// tool list so it can look up current information (API docs, package
-    /// names, service capabilities) while planning.
     let webSearchProvider: KeepTalkingClient.WebSearchProvider?
-    /// Same source and switches as `webSearchProvider`; adds `web_fetch`.
     let webFetchProvider: KeepTalkingClient.WebFetchProvider?
 
     /// Mutable state for the currently-open planning session. Persisted across
@@ -109,15 +95,12 @@ public actor KeepTalkingSkillPlanner {
     /// and accumulated declarations instead of starting from scratch. A fresh
     /// `plan(...)` call replaces it.
     final class PlanningRun {
-        // Static per-session config
         let bundle: KeepTalkingSkillBundle
         let skillActionID: UUID
         let tools: [KeepTalkingActionToolDefinition]
 
-        // Conversation transcript (system + user + assistant + tool messages)
         var messages: [AIMessage]
 
-        // Accumulated sandbox scope / grants
         var requiredEnv: [String] = []
         var requiredDirectories: [String] = []
         var requiredFiles: [String] = []
@@ -143,8 +126,6 @@ public actor KeepTalkingSkillPlanner {
         }
     }
 
-    /// The open planning session, if any. Replaced by `plan`, resumed by
-    /// `continuePlanning`.
     var run: PlanningRun?
 
     public init(

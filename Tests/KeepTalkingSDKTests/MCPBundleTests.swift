@@ -107,4 +107,19 @@ struct MCPBundleTests {
         #expect(registration.lastAuthenticatedAt == nil)
         #expect(updated.lastAuthenticatedAt == authenticatedAt)
     }
+
+    #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
+    @Test("extractMessages handles large batches of blank lines iteratively without stack overflow")
+    func extractMessagesIterative() {
+        var buffer = Data(repeating: UInt8(ascii: "\n"), count: 10_000)
+        buffer.append(Data("{\"jsonrpc\":\"2.0\",\"id\":1}\n".utf8))
+        buffer.append(Data("{\"jsonrpc\":\"2.0\",\"id\":2}".utf8))
+
+        let extracted = DefaultMCPStdioTransportLauncher.extractMessages(from: &buffer)
+        #expect(extracted.count == 2)
+        #expect(String(data: extracted[0], encoding: .utf8) == "{\"jsonrpc\":\"2.0\",\"id\":1}")
+        #expect(String(data: extracted[1], encoding: .utf8) == "{\"jsonrpc\":\"2.0\",\"id\":2}")
+        #expect(buffer.isEmpty)
+    }
+    #endif
 }

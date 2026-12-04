@@ -12,7 +12,6 @@ public struct KeepTalkingSemanticRetrievalBundle: KeepTalkingActionBundle {
     public var id: UUID
     public var name: String
     public var indexDescription: String
-    /// Context IDs the search is restricted to. Empty means no restriction.
     public var contextIDs: [UUID]
 
     public init(

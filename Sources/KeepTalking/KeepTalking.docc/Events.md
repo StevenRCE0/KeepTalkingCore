@@ -153,16 +153,15 @@ you let that client go. `cancel()` is idempotent and a no-op once the signal is 
 
 ### Producing — inside the SDK
 
-Emitting is internal to the package; a host never sends. Inside a ``KeepTalkingClient``
-extension, go through the box explicitly — dynamic member lookup applies to member
-access (`client.x`), not to bare identifiers, so `sideNoteChanges.send(…)` does not
-resolve:
+Emitting is internal to the package; a host never sends. An operation reaches the box
+through its scope, `kt.signals`:
 
 ```swift
-extension KeepTalkingClient {
-    func updateSideNote(in contextID: UUID, …) async throws {
-        try await localStore.write(…)            // do the work first
-        signals.sideNoteChanges.send(contextID)  // then tell the world
+extension KeepTalkingNodesActuator {
+    @KeepTalkingOperation(.public)
+    private static func updateSideNote(_ kt: KeepTalkingClientContext, in contextID: UUID, …) async throws {
+        try await kt.localStore.write(…)            // do the work first
+        kt.signals.sideNoteChanges.send(contextID)  // then tell the world
     }
 }
 ```
@@ -216,7 +215,7 @@ func sideNotePing() async throws {
     let pings = SignalRecorder<UUID>()
     client.sideNoteChanges.observe { pings.record($0) }
 
-    try await client.updateSideNote(in: contextID, …)
+    try await KeepTalkingNodesActuator.updateSideNote(in: contextID, …)(client.context)
 
     await pings.waitForCount(1)
     #expect(pings.snapshot == [contextID])
@@ -256,7 +255,7 @@ The sequences a host can rely on:
   `idle` (`tornDown`). Detaching is synchronous, so both values are published before
   `disconnect()` returns, and `current.phase` is `idle` the moment it does. Calling
   `disconnect()` on an idle client publishes nothing.
-- ``KeepTalkingClient/setGroupChatSecret(_:for:)`` with a new secret on a connected client
+- `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)` with a new secret on a connected client
   → `connecting` (`connectRequested`) → `connected`, with no `idle` in between: the secret
   addresses the room, so the client detaches and attaches again under a new generation.
 - While `connected`, a change in the room's status republishes `connected` with
@@ -290,7 +289,7 @@ waiting in its queues, and its status. It replaces polling
 
 ``KeepTalkingClientSignals/executorRegistration`` is a state signal of
 ``KeepTalkingExecutorRegistration`` reporting
-``KeepTalkingClient/registerLocalActionsInExecutors()``: `registering(source:name:completed:total:)`
+`KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()`: `registering(source:name:completed:total:)`
 before each granted local action, `finalizing` while the tool catalog is rebuilt,
 then `idle`.
 
@@ -355,9 +354,8 @@ source of truth.
 
 - ``KeepTalkingClientSignals/voiceTranscriptLines`` — every persisted transcript line, own
   mic or a peer's, as the `Sendable` envelope payload.
-- ``KeepTalkingClientSignals/voiceCallPresenceChanges`` — the affected context after
-  every presence mutation; re-read the participants from
-  ``KeepTalkingClient/voiceCallPresence``.
+- ``KeepTalkingClientSignals/voiceCallPresenceByContext`` — active call participants per
+  context, backing ``KeepTalkingClient/voiceCallPresence``.
 
 ## Diagnostics
 
@@ -425,7 +423,7 @@ handed the same sink at init, so nothing has to be forwarded by hand.
 ### Voice
 
 - ``KeepTalkingClientSignals/voiceTranscriptLines``
-- ``KeepTalkingClientSignals/voiceCallPresenceChanges``
+- ``KeepTalkingClientSignals/voiceCallPresenceByContext``
 
 ### Diagnostics
 

@@ -25,20 +25,15 @@ import MCP
 /// what, under which scope.
 public struct KeepTalkingCallStatement: Sendable {
     public var invocationID: String
-    /// The node hosting the executor (and, for billing, the merchant of record).
     public var hostNodeID: UUID
     public var callerNodeID: UUID
     public var contextID: UUID
-    /// The executor serving the call — for the plugin host, the catalog id.
     public var executorID: UUID
     public var kindName: String
     public var tool: String?
-    /// The action instance being called.
     public var actionID: UUID
-    /// The instance's scope bag as stored.
     public var scope: Value?
     public var arguments: Value
-    /// Resources provisioned for the call, as offered on the wire.
     public var resources: [KTPPResourceEntry]
     public var issuedAt: Date
 
@@ -74,7 +69,6 @@ public struct KeepTalkingCallStatement: Sendable {
 /// What the executor reported for one call.
 public struct KeepTalkingCallResultStatement: Sendable {
     public var invocationID: String
-    /// The result content exactly as the executor returned it.
     public var content: Value
     public var isError: Bool
     public var usage: [KTPPMeterUsage]
@@ -205,8 +199,6 @@ public enum KeepTalkingCanonicalJSON {
                 }
                 out += "]"
             case .object(let fields):
-                // Sort by Unicode scalar sequence — identical to Python's
-                // code-point string ordering under sort_keys=True.
                 let sortedKeys = fields.keys.sorted { lhs, rhs in
                     lhs.unicodeScalars.lexicographicallyPrecedes(rhs.unicodeScalars) { $0.value < $1.value }
                 }

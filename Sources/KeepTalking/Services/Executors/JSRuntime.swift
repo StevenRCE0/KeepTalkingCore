@@ -20,11 +20,7 @@ public protocol KeepTalkingJSRuntime: Sendable {
 }
 
 public struct KeepTalkingJSEvaluationOptions: Sendable {
-    /// Wall-clock budget for a single evaluation. The runtime is expected to
-    /// abort the JS context if this is exceeded.
     public var timeoutMilliseconds: Int
-    /// Cap on the combined byte length of console output + serialized result.
-    /// Implementations should truncate (not error) when the cap is reached.
     public var maxOutputBytes: Int
 
     public init(
@@ -37,18 +33,10 @@ public struct KeepTalkingJSEvaluationOptions: Sendable {
 }
 
 public struct KeepTalkingJSEvaluationResult: Sendable {
-    /// String form of the value of the last expression. Objects/arrays are
-    /// JSON-stringified; primitives are coerced via `String(value)`.
-    /// Empty string when the source evaluates to `undefined` or `null`.
     public let value: String
-    /// Concatenated `console.log/info/warn/error` output, newline-joined,
-    /// in the order produced. Truncated to `maxOutputBytes`.
     public let consoleOutput: String
-    /// True iff the JS threw an uncaught exception or the runtime aborted
-    /// (timeout, out-of-memory, etc.). `errorMessage` carries detail.
     public let isError: Bool
     public let errorMessage: String?
-    /// True iff `consoleOutput` or `value` was truncated to fit the byte cap.
     public let truncated: Bool
 
     public init(

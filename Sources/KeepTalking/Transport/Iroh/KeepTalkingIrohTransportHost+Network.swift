@@ -15,8 +15,6 @@ import Network
 /// itself is cut short: the SFU retries now, and links that failed on the
 /// old network redial.
 extension KeepTalkingIrohTransportHost {
-    /// Path updates come in bursts while interfaces settle; one change acts
-    /// on the last of them.
     static let networkChangeSettle: Duration = .milliseconds(500)
 
     /// Tells the host the network may have changed. The host watches the

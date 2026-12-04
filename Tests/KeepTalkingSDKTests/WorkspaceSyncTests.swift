@@ -71,15 +71,19 @@ struct WorkspaceSyncTests {
             let inbox = AsyncInbox(changes)
 
             let change = Data(#"{"elements":[{"id":"a","version":2}],"deletedElementIDs":[]}"#.utf8)
-            alice.client.publishWorkspaceDelta(schema: Self.schema, change: change)
-            let delta = try #require(sent(alice.room, KeepTalkingWorkspaceDeltaPayload.self).last)
-            #expect(delta.change == change && delta.schema == Self.schema)
+            try await withKeepTalkingClient(alice.client.context) { kt in
+                KeepTalkingWorkspaceActuator.publishWorkspaceDelta(schema: Self.schema, change: change)(kt)
+                let delta = try #require(sent(alice.room, KeepTalkingWorkspaceDeltaPayload.self).last)
+                #expect(delta.change == change && delta.schema == Self.schema)
 
-            try await bob.client.handleIncomingEnvelope(delta)
-            let received = await inbox.next()
-            #expect(received?.change == change && received?.origin == alice.nodeID)
-            #expect(alice.client.handleIncomingWorkspaceDelta(delta) == false)
-            #expect(try await KeepTalkingWorkspaceStageRow.query(on: bob.store.database).count() == 0)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(delta)(kt)
+                }
+                let received = await inbox.next()
+                #expect(received?.change == change && received?.origin == alice.nodeID)
+                #expect(KeepTalkingWorkspaceActuator.handleIncomingWorkspaceDelta(delta)(kt) == false)
+                #expect(try await KeepTalkingWorkspaceStageRow.query(on: bob.store.database).count() == 0)
+            }
         }
     }
 
@@ -92,48 +96,77 @@ struct WorkspaceSyncTests {
             defer { subscription.cancel() }
             let inbox = AsyncInbox(offers)
 
-            let first = try await alice.client.recordWorkspaceStage(schema: Self.schema, export: export("scene v1"))
-            #expect(first.holder == alice.nodeID)
-            #expect(try await alice.client.workspaceStageData(schema: Self.schema)?.data == Data("scene v1".utf8))
-            let announced = try #require(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).last)
-            #expect(announced.stage == first)
+            try await withKeepTalkingClient(alice.client.context) { kt in
+                let first = try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("scene v1"))(kt)
+                #expect(first.holder == alice.nodeID)
+                #expect(
+                    try await KeepTalkingWorkspaceActuator.workspaceStageData(schema: Self.schema)(kt)?.data
+                        == Data("scene v1".utf8))
+                let announced = try #require(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).last)
+                #expect(announced.stage == first)
 
-            try await bob.client.handleIncomingEnvelope(announced)
-            #expect(try await bob.client.pendingWorkspaceStages(schema: Self.schema).isEmpty)
-            #expect(!sent(bob.room, KeepTalkingBlobTransferEnvelope.self).isEmpty)
-            #expect(try await bob.client.handleIncomingWorkspaceStage(announced) == false)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(announced)(kt)
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
+                }
+                #expect(!sent(bob.room, KeepTalkingBlobTransferEnvelope.self).isEmpty)
+                try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                    #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(announced)(kt) == false)
+                }
 
-            _ = try await bob.client.storeBlob(Data("scene v1".utf8), mimeType: "application/json")
-            await bob.client.offerWorkspaceStagesIfArrived(blobID: first.blobID)
-            let offered = await inbox.next()
-            #expect(offered?.stage == first && offered?.data == Data("scene v1".utf8))
-            #expect(try await bob.client.pendingWorkspaceStages(schema: Self.schema).map(\.stage) == [first])
+                _ = try await KeepTalkingTransferActuator.storeBlob(
+                    Data("scene v1".utf8), mimeType: "application/json", blobStore: bob.client.blobStore)(
+                        bob.store.database)
+                await withKeepTalkingClient(bob.client.context) { kt in
+                    await KeepTalkingWorkspaceActuator.offerStagesIfArrived(blobID: first.blobID)(kt)
+                }
+                let offered = await inbox.next()
+                #expect(offered?.stage == first && offered?.data == Data("scene v1".utf8))
+                try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).map(
+                            \.stage)
+                            == [first])
+                }
 
-            try await bob.client.markWorkspaceStageMerged(first)
-            #expect(try await bob.client.pendingWorkspaceStages(schema: Self.schema).isEmpty)
-            let bobs = try await bob.client.recordWorkspaceStage(schema: Self.schema, export: export("scene v1"))
-            #expect(bobs.blobID == first.blobID)
-            try await alice.client.handleIncomingEnvelope(
-                try #require(sent(bob.room, KeepTalkingWorkspaceStagePayload.self).last))
-            #expect(try await alice.client.pendingWorkspaceStages(schema: Self.schema).isEmpty)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingWorkspaceActuator.markWorkspaceStageMerged(first)(kt)
+                }
+                try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
+                }
+                let bobs = try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                        schema: Self.schema, export: export("scene v1"))(kt)
+                }
+                #expect(bobs.blobID == first.blobID)
+                try await KeepTalkingTransferActuator.handleIncomingEnvelope(
+                    try #require(sent(bob.room, KeepTalkingWorkspaceStagePayload.self).last))(kt)
+                #expect(try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
 
-            let second = try await alice.client.recordWorkspaceStage(schema: Self.schema, export: export("scene v2"))
-            #expect(second.blobID != first.blobID)
-            let aliceBlobs = {
-                Set(try await KeepTalkingBlobRecord.query(on: alice.store.database).all(\.$id).compactMap { $0 })
+                let second = try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("scene v2"))(kt)
+                #expect(second.blobID != first.blobID)
+                let aliceBlobs = {
+                    Set(try await KeepTalkingBlobRecord.query(on: alice.store.database).all(\.$id).compactMap { $0 })
+                }
+                #expect(try await aliceBlobs() == [first.blobID, second.blobID])
+                try await KeepTalkingTransferActuator.handleIncomingEnvelope(
+                    KeepTalkingWorkspaceStagePayload(
+                        from: bob.nodeID, contextID: contextID,
+                        stage: .init(
+                            schema: Self.schema, holder: bob.nodeID, blobID: second.blobID, mimeType: "application/json"
+                        )))(kt)
+                #expect(
+                    try await KeepTalkingTransferActuator.pruneAllStrayBlobs(
+                        blobStore: alice.client.blobStore)(alice.store.database) == [first.blobID])
+
+                await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
+                #expect(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).count == 3)
             }
-            #expect(try await aliceBlobs() == [first.blobID, second.blobID])
-            try await alice.client.handleIncomingEnvelope(
-                KeepTalkingWorkspaceStagePayload(
-                    from: bob.nodeID, contextID: contextID,
-                    stage: .init(
-                        schema: Self.schema, holder: bob.nodeID, blobID: second.blobID, mimeType: "application/json")))
-            #expect(
-                try await KeepTalkingClient.pruneAllStrayBlobs(
-                    on: alice.store.database, blobStore: alice.client.blobStore) == [first.blobID])
-
-            await alice.client.broadcastWorkspaceStages()
-            #expect(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).count == 3)
         }
     }
 
@@ -146,15 +179,23 @@ struct WorkspaceSyncTests {
             defer { subscription.cancel() }
             let inbox = AsyncInbox(offers)
 
-            _ = try await bob.client.storeBlob(Data("shared".utf8), mimeType: "application/json")
-            let stage = try await alice.client.recordWorkspaceStage(schema: Self.schema, export: export("shared"))
-            try await bob.client.handleIncomingEnvelope(
-                try #require(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).last))
-            #expect(await inbox.next()?.stage == stage)
+            _ = try await KeepTalkingTransferActuator.storeBlob(
+                Data("shared".utf8), mimeType: "application/json", blobStore: bob.client.blobStore)(bob.store.database)
+            try await withKeepTalkingClient(alice.client.context) { kt in
+                let stage = try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("shared"))(kt)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(
+                        try #require(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).last))(kt)
+                    #expect(await inbox.next()?.stage == stage)
 
-            let own = try await bob.client.recordWorkspaceStage(schema: Self.schema, export: export("shared"))
-            #expect(own.blobID == stage.blobID)
-            #expect(try await bob.client.pendingWorkspaceStages(schema: Self.schema).isEmpty)
+                    let own = try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                        schema: Self.schema, export: export("shared"))(kt)
+                    #expect(own.blobID == stage.blobID)
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
+                }
+            }
         }
     }
 
@@ -168,19 +209,23 @@ struct WorkspaceSyncTests {
             let inbox = AsyncInbox(updates)
             let state = KeepTalkingWorkspaceViewport(centerX: 10, centerY: 20, zoom: 1.5, timestamp: 1)
 
-            alice.client.publishWorkspaceViewport(schema: Self.schema, state)
-            #expect(sent(alice.room, KeepTalkingWorkspaceViewportPayload.self).isEmpty)
-            alice.client.setWorkspaceFollowMode(.broadcasting)
-            alice.client.publishWorkspaceViewport(schema: Self.schema, state)
-            let payload = try #require(sent(alice.room, KeepTalkingWorkspaceViewportPayload.self).last)
+            try await withKeepTalkingClient(alice.client.context) { kt in
+                KeepTalkingWorkspaceActuator.publishWorkspaceViewport(schema: Self.schema, state)(kt)
+                #expect(sent(alice.room, KeepTalkingWorkspaceViewportPayload.self).isEmpty)
+                KeepTalkingWorkspaceActuator.setWorkspaceFollowMode(.broadcasting)(kt)
+                KeepTalkingWorkspaceActuator.publishWorkspaceViewport(schema: Self.schema, state)(kt)
+                let payload = try #require(sent(alice.room, KeepTalkingWorkspaceViewportPayload.self).last)
 
-            try await bob.client.handleIncomingEnvelope(payload)
-            bob.client.setWorkspaceFollowMode(.following(UUID()))
-            try await bob.client.handleIncomingEnvelope(payload)
-            bob.client.setWorkspaceFollowMode(.following(alice.nodeID))
-            try await bob.client.handleIncomingEnvelope(payload)
-            let update = await inbox.next()
-            #expect(update?.from == alice.nodeID && update?.state == state)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(payload)(kt)
+                    KeepTalkingWorkspaceActuator.setWorkspaceFollowMode(.following(UUID()))(kt)
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(payload)(kt)
+                    KeepTalkingWorkspaceActuator.setWorkspaceFollowMode(.following(alice.nodeID))(kt)
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(payload)(kt)
+                }
+                let update = await inbox.next()
+                #expect(update?.from == alice.nodeID && update?.state == state)
+            }
         }
     }
 
@@ -189,7 +234,9 @@ struct WorkspaceSyncTests {
         try await withNodes(2) { nodes in
             let (alice, bob) = (nodes[0], nodes[1])
             let bytes = Data("png bytes".utf8)
-            let blobID = try await alice.client.storeBlob(bytes, mimeType: "image/png", pathExtension: "png")
+            let blobID = try await KeepTalkingTransferActuator.storeBlob(
+                bytes, mimeType: "image/png", pathExtension: "png", blobStore: alice.client.blobStore)(
+                    alice.store.database)
             let context = try #require(try await KeepTalkingContext.find(contextID, on: alice.store.database))
             let message = KeepTalkingContextMessage(context: context, sender: .node(node: alice.nodeID), content: "pic")
             try await message.save(on: alice.store.database)
@@ -199,49 +246,67 @@ struct WorkspaceSyncTests {
             try await attachment.save(on: alice.store.database)
             let attachmentID = try attachment.requireID()
 
-            let held = try await alice.client.claimWorkspaceResource(schema: Self.schema, attachmentID: attachmentID)
-            #expect(held.blobID == blobID && held.filename == "pic.png")
-            #expect(
-                try await alice.client.claimWorkspaceResource(schema: Self.schema, attachmentID: attachmentID) == held)
-            let payload = try #require(sent(alice.room, KeepTalkingWorkspaceResourcesPayload.self).last)
-            #expect(payload.resources == [held])
+            try await withKeepTalkingClient(alice.client.context) { kt in
+                let held = try await KeepTalkingWorkspaceActuator.claimWorkspaceResource(
+                    schema: Self.schema, attachmentID: attachmentID)(kt)
+                #expect(held.blobID == blobID && held.filename == "pic.png")
+                #expect(
+                    try await KeepTalkingWorkspaceActuator.claimWorkspaceResource(
+                        schema: Self.schema, attachmentID: attachmentID)(kt) == held)
+                let payload = try #require(sent(alice.room, KeepTalkingWorkspaceResourcesPayload.self).last)
+                #expect(payload.resources == [held])
 
-            try await bob.client.handleIncomingEnvelope(payload)
-            #expect(try await bob.client.workspaceResources(schema: Self.schema) == [held])
-            await #expect(throws: KeepTalkingWorkspaceError.self) {
-                try await bob.client.workspaceResource(attachmentID)
-            }
-            #expect(!sent(bob.room, KeepTalkingBlobTransferEnvelope.self).isEmpty)
-            _ = try await bob.client.storeBlob(bytes, mimeType: "image/png", pathExtension: "png")
-            let resolved = try await bob.client.workspaceResource(attachmentID)
-            #expect(resolved.name == "pic.png")
-            #expect(resolved.dataURL == "data:image/png;base64,\(bytes.base64EncodedString())")
-            #expect(
-                try await KeepTalkingClient.pruneAllStrayBlobs(on: bob.store.database, blobStore: bob.client.blobStore)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(payload)(kt)
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.workspaceResources(schema: Self.schema)(kt) == [held])
+                    await #expect(throws: KeepTalkingWorkspaceError.self) {
+                        try await KeepTalkingWorkspaceActuator.workspaceResource(attachmentID)(kt)
+                    }
+                }
+                #expect(!sent(bob.room, KeepTalkingBlobTransferEnvelope.self).isEmpty)
+                _ = try await KeepTalkingTransferActuator.storeBlob(
+                    bytes, mimeType: "image/png", pathExtension: "png", blobStore: bob.client.blobStore)(
+                        bob.store.database)
+                let resolved = try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingWorkspaceActuator.workspaceResource(attachmentID)(kt)
+                }
+                #expect(resolved.name == "pic.png")
+                #expect(resolved.dataURL == "data:image/png;base64,\(bytes.base64EncodedString())")
+                #expect(
+                    try await KeepTalkingTransferActuator.pruneAllStrayBlobs(blobStore: bob.client.blobStore)(
+                        bob.store.database
+                    )
                     .isEmpty)
 
-            try await message.delete(on: alice.store.database)
-            #expect(try await alice.client.contextAttachment(attachmentID, in: contextID) == nil)
-            #expect(
-                try await KeepTalkingClient.pruneStrayBlobs(
-                    among: [blobID], on: alice.store.database, blobStore: alice.client.blobStore
-                ).isEmpty)
-            #expect(try await alice.client.workspaceResource(attachmentID).name == "pic.png")
+                try await message.delete(on: alice.store.database)
+                #expect(
+                    try await KeepTalkingOrchestrationActuator.contextAttachment(attachmentID, in: contextID)(
+                        alice.store.database) == nil)
+                #expect(
+                    try await KeepTalkingTransferActuator.pruneStrayBlobs(
+                        among: [blobID], blobStore: alice.client.blobStore
+                    )(alice.store.database).isEmpty)
+                #expect(try await KeepTalkingWorkspaceActuator.workspaceResource(attachmentID)(kt).name == "pic.png")
 
-            try await alice.client.releaseWorkspaceResources(schema: Self.schema, keeping: [])
-            let release = try #require(sent(alice.room, KeepTalkingWorkspaceResourcesPayload.self).last)
-            #expect(release.resources.first?.isRemoved == true)
-            #expect(
-                try await KeepTalkingClient.pruneStrayBlobs(
-                    among: [blobID], on: alice.store.database, blobStore: alice.client.blobStore) == [blobID])
-            try await bob.client.handleIncomingEnvelope(release)
-            #expect(try await bob.client.workspaceResources(schema: Self.schema).isEmpty)
-            #expect(
-                try await KeepTalkingClient.pruneAllStrayBlobs(on: bob.store.database, blobStore: bob.client.blobStore)
-                    == [blobID])
+                try await KeepTalkingWorkspaceActuator.releaseWorkspaceResources(schema: Self.schema, keeping: [])(kt)
+                let release = try #require(sent(alice.room, KeepTalkingWorkspaceResourcesPayload.self).last)
+                #expect(release.resources.first?.isRemoved == true)
+                #expect(
+                    try await KeepTalkingTransferActuator.pruneStrayBlobs(
+                        among: [blobID], blobStore: alice.client.blobStore)(alice.store.database) == [blobID])
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(release)(kt)
+                    #expect(try await KeepTalkingWorkspaceActuator.workspaceResources(schema: Self.schema)(kt).isEmpty)
+                }
+                #expect(
+                    try await KeepTalkingTransferActuator.pruneAllStrayBlobs(blobStore: bob.client.blobStore)(
+                        bob.store.database)
+                        == [blobID])
 
-            await alice.client.broadcastWorkspaceStages()
-            #expect(sent(alice.room, KeepTalkingWorkspaceResourcesPayload.self).count == 3)
+                await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
+                #expect(sent(alice.room, KeepTalkingWorkspaceResourcesPayload.self).count == 3)
+            }
         }
     }
 
@@ -254,33 +319,43 @@ struct WorkspaceSyncTests {
             defer { subscription.cancel() }
             let inbox = AsyncInbox(changes)
 
-            let added = try await alice.client.addContextWorkspace(
-                schema: Self.schema, title: "Canvas", kind: .canvas, provider: "canvas")
-            #expect(try await alice.client.contextWorkspaces().map(\.schema) == [Self.schema])
-            let catalog = try #require(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).last)
-            #expect(catalog.workspaces == [added])
+            try await withKeepTalkingClient(alice.client.context) { kt in
+                let added = try await KeepTalkingWorkspaceActuator.addContextWorkspace(
+                    schema: Self.schema, title: "Canvas", kind: .canvas, provider: "canvas")(kt)
+                #expect(try await KeepTalkingWorkspaceActuator.contextWorkspaces()(kt).map(\.schema) == [Self.schema])
+                let catalog = try #require(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).last)
+                #expect(catalog.workspaces == [added])
 
-            try await bob.client.handleIncomingEnvelope(catalog)
-            #expect(await inbox.next() == contextID)
-            #expect(try await bob.client.contextWorkspaces().map(\.title) == ["Canvas"])
-            #expect(try await bob.client.handleIncomingWorkspaceCatalog(catalog) == false)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(catalog)(kt)
+                    #expect(await inbox.next() == contextID)
+                    #expect(try await KeepTalkingWorkspaceActuator.contextWorkspaces()(kt).map(\.title) == ["Canvas"])
+                    #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceCatalog(catalog)(kt) == false)
+                }
 
-            try await alice.client.renameContextWorkspace(schema: Self.schema, title: "  Architecture  ")
-            let renamed = try #require(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).last)
-            #expect(renamed.workspaces.first?.title == "Architecture")
-            try await bob.client.handleIncomingEnvelope(renamed)
-            #expect(try await bob.client.contextWorkspaces().map(\.title) == ["Architecture"])
+                try await KeepTalkingWorkspaceActuator.renameContextWorkspace(
+                    schema: Self.schema, title: "  Architecture  ")(kt)
+                let renamed = try #require(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).last)
+                #expect(renamed.workspaces.first?.title == "Architecture")
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(renamed)(kt)
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.contextWorkspaces()(kt).map(\.title) == ["Architecture"])
+                }
 
-            try await alice.client.removeContextWorkspace(schema: Self.schema)
-            let removal = try #require(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).last)
-            #expect(removal.workspaces.first?.isRemoved == true)
-            try await bob.client.handleIncomingEnvelope(removal)
-            #expect(try await bob.client.contextWorkspaces().isEmpty)
-            #expect(try await bob.client.handleIncomingWorkspaceCatalog(catalog) == false)
-            #expect(try await bob.client.contextWorkspaces().isEmpty)
+                try await KeepTalkingWorkspaceActuator.removeContextWorkspace(schema: Self.schema)(kt)
+                let removal = try #require(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).last)
+                #expect(removal.workspaces.first?.isRemoved == true)
+                try await withKeepTalkingClient(bob.client.context) { kt in
+                    try await KeepTalkingTransferActuator.handleIncomingEnvelope(removal)(kt)
+                    #expect(try await KeepTalkingWorkspaceActuator.contextWorkspaces()(kt).isEmpty)
+                    #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceCatalog(catalog)(kt) == false)
+                    #expect(try await KeepTalkingWorkspaceActuator.contextWorkspaces()(kt).isEmpty)
+                }
 
-            await alice.client.broadcastWorkspaceStages()
-            #expect(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).count == 4)
+                await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
+                #expect(sent(alice.room, KeepTalkingWorkspaceCatalogPayload.self).count == 4)
+            }
         }
     }
 }

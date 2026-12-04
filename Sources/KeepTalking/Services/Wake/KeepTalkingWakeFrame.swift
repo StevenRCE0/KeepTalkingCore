@@ -23,8 +23,6 @@ enum KeepTalkingWakeFrame {
         case minted([Minted])
         case result(status: UInt16, reason: String)
 
-        /// 501: the service has no such provider configured; the reason
-        /// names it.
         static let notConfigured: UInt16 = 501
 
         func mintedHandles(for address: KeepTalkingPushAddress) throws -> [(id: UUID, handle: Data)] {
@@ -131,7 +129,6 @@ enum KeepTalkingWakeFrame {
 }
 
 extension KeepTalkingPushProvider {
-    /// The SFU's byte for the provider; `rawValue` is its name.
     var wireByte: UInt8 {
         switch self {
             case .apns: 0x01

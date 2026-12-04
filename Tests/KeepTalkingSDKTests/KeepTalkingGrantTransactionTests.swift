@@ -60,16 +60,15 @@ struct KeepTalkingGrantTransactionTests {
         try await owner.save(on: store.database)
         try await recipient.save(on: store.database)
         try await context.save(on: store.database)
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 .init(
                     name: "inverse-test",
                     indexDescription: "Inverse test",
                     action: .openWithURL
                 )),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         let contextID = try #require(context.id)
         let actionID = try #require(action.id)
         let recipientID = try #require(recipient.id)
@@ -78,21 +77,19 @@ struct KeepTalkingGrantTransactionTests {
         transaction.grant(in: contextID, actionID: actionID, to: recipientID)
         let reverse = transaction.reverted()
 
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: transaction,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
             try await KeepTalkingNodeRelationActionRelation.query(
                 on: store.database
             ).count() == 1)
 
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: reverse,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
             try await KeepTalkingNodeRelationActionRelation.query(
                 on: store.database
@@ -113,38 +110,35 @@ struct KeepTalkingGrantTransactionTests {
         try await owner.save(on: store.database)
         try await recipient.save(on: store.database)
         try await context.save(on: store.database)
-        let action = try await KeepTalkingClient.registerAction(
+        let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
                 .init(
                     name: "transaction-test",
                     indexDescription: "Transaction test",
                     action: .openWithURL
                 )),
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         let contextID = try #require(context.id)
         let actionID = try #require(action.id)
         let recipientID = try #require(recipient.id)
 
         var transaction = KeepTalkingGrantTransaction()
         transaction.grant(in: contextID, actionID: actionID, to: recipientID)
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: transaction,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
             try await KeepTalkingNodeRelationActionRelation.query(
                 on: store.database
             ).count() == 1)
 
         transaction.revoke(in: contextID, actionID: actionID, from: recipientID)
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: transaction,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(
             try await KeepTalkingNodeRelationActionRelation.query(
                 on: store.database
@@ -168,11 +162,10 @@ struct KeepTalkingGrantTransactionTests {
         try await relation.save(on: store.database)
         transaction = KeepTalkingGrantTransaction()
         transaction.grant(actionID: actionID, to: recipientID)
-        try await KeepTalkingClient.grantActionPermission(
+        try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: transaction,
-            node: owner,
-            on: store.database
-        )
+            node: owner
+        )(store.database)
         #expect(transaction.entries.first?.key.contextID == nil)
         #expect(
             try await KeepTalkingNodeRelationActionRelation.query(

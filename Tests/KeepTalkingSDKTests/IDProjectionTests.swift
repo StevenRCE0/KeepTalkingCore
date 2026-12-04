@@ -22,8 +22,8 @@ struct IDProjectionTests {
         let ids = (0..<5).map { _ in UUID() }
         for id in ids { try await KeepTalkingNode(id: id).save(on: store.database) }
 
-        let projected = try await KeepTalkingClient.allIDs(
-            of: KeepTalkingNode.self, on: store.database)
+        let projected = try await KeepTalkingMessagingActuator.allIDs(
+            of: KeepTalkingNode.self)(store.database)
 
         #expect(Set(projected) == Set(ids))
         #expect(projected.count == ids.count)
@@ -33,8 +33,8 @@ struct IDProjectionTests {
     @Test("an empty table projects nothing rather than failing")
     func emptyTableProjectsEmpty() async throws {
         let store = try await makeStore()
-        let projected = try await KeepTalkingClient.allIDs(
-            of: KeepTalkingNode.self, on: store.database)
+        let projected = try await KeepTalkingMessagingActuator.allIDs(
+            of: KeepTalkingNode.self)(store.database)
         #expect(projected.isEmpty)
         await store.shutdown()
     }
@@ -44,8 +44,8 @@ struct IDProjectionTests {
         let store = try await makeStore()
         for _ in 0..<4 { try await KeepTalkingNode(id: UUID()).save(on: store.database) }
 
-        let projected = try await KeepTalkingClient.allIDs(
-            of: KeepTalkingNode.self, on: store.database)
+        let projected = try await KeepTalkingMessagingActuator.allIDs(
+            of: KeepTalkingNode.self)(store.database)
         let loaded = try await KeepTalkingNode.query(on: store.database)
             .all()
             .compactMap(\.id)
@@ -61,8 +61,8 @@ struct IDProjectionTests {
         let contextID = UUID()
         try await KeepTalkingContext(id: contextID).save(on: store.database)
 
-        let projected = try await KeepTalkingClient.allIDs(
-            of: KeepTalkingContext.self, on: store.database)
+        let projected = try await KeepTalkingMessagingActuator.allIDs(
+            of: KeepTalkingContext.self)(store.database)
 
         #expect(projected == [contextID])
         await store.shutdown()
@@ -83,7 +83,7 @@ struct IDProjectionTests {
                 contextID: try context.requireID(), node: selfID),
             localStore: store
         )
-        let known = try await client.knownNodeIDs()
+        let known = try await KeepTalkingNodesActuator.knownNodeIDs()(client.localStore.database)
 
         #expect(Set(known) == Set([selfID, peerID]))
         // And those ids are exactly what a named node resolves against.

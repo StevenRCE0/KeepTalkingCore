@@ -28,9 +28,6 @@ public struct KeepTalkingThreadBoundary: Sendable, Hashable, Identifiable {
 
     public var id: UUID { threadID }
 
-    /// The thread's rows, or nil when it does not resolve — the same cases
-    /// `resolvedMessageRange(in:)` returns nil for: no start, a stored
-    /// thread with no end, or an end before the start.
     public var range: KeepTalkingMessageRange? {
         guard let start else { return nil }
         switch state {

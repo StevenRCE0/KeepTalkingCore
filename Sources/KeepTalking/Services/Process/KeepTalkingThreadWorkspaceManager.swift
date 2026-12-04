@@ -20,19 +20,12 @@ import Foundation
 /// - macOS-only: there is no `Process`/Seatbelt on iOS; iOS delegates execution.
 public actor KeepTalkingThreadWorkspaceManager {
 
-    /// Persistent root holding one subdirectory per thread.
     private let baseDirectory: URL
 
-    /// Soft per-thread byte ceiling, checked best-effort before a run.
     private let perThreadByteQuota: Int
 
-    /// Per-thread in-flight run count. `seal` DEFERS while this is > 0 so a
-    /// workspace is never deleted out from under a running script that holds it
-    /// as `cwd` (the seal-vs-in-flight race).
     private var activeRuns: [UUID: Int] = [:]
 
-    /// Threads whose seal was requested while a run was still in flight; the
-    /// delete fires when the last run drains.
     private var sealPending: Set<UUID> = []
 
     public init(baseDirectory: URL, perThreadByteQuota: Int = 512 * 1024 * 1024) {

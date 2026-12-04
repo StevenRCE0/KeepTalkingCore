@@ -51,38 +51,20 @@ actor AgentCoordinator {
         let promptPreview: String
         let createdAt: Date
         let work: @Sendable () async throws -> Void
-        /// Closure used to re-execute this run after a failure. May skip steps
-        /// that were already side-effected (e.g. the user prompt was already
-        /// persisted to the context). If nil, retry falls back to `work`.
         let retryWork: (@Sendable () async throws -> Void)?
         let onCompleted: (@Sendable (Error?) -> Void)?
     }
 
-    /// Per-context backlog (items not yet running).
     private var queued: [UUID: [RunItem]] = [:]
-    /// Per-context active run.
     private var active: [UUID: (item: RunItem, task: Task<Void, Never>)] = [:]
-    /// Suspended turns awaiting continuation response, keyed by agentTurnID.
     private var suspended: [UUID: RunItem] = [:]
-    /// Continuations waiting for resume, keyed by their individual persisted
-    /// continuation-message id. One agent run can suspend more than once.
     private var suspensionContinuations:
         [UUID: CheckedContinuation<KeepTalkingAgentTurnContinuationResponse, any Error>] = [:]
-    /// Outer run id for each installed inner continuation.
     private var continuationTurnIDs: [UUID: UUID] = [:]
-    /// Responses that arrived before the matching inner continuation suspended.
     private var earlyResponses: [UUID: KeepTalkingAgentTurnContinuationResponse] = [:]
-    /// Failed runs that the UI is still showing (with retry/dismiss buttons).
     private var failed: [UUID: (item: RunItem, message: String)] = [:]
-    /// Run IDs that were cancelled by the user — their slot has already been
-    /// freed and a new run may have started; the cancelled task's `finish`
-    /// callback must NOT touch the slot when this set contains its ID.
     private var cancelledRunIDs: Set<UUID> = []
 
-    /// Republished on every state transition with the current flat snapshot
-    /// list; `current` is the pull-side companion of `currentSnapshots`.
-    /// The client injects its signal box's `agentRuns` so the coordinator only
-    /// writes it; a standalone coordinator (tests) gets its own.
     nonisolated let runs: KeepTalkingStateSignal<[KeepTalkingAgentRunSnapshot]>
 
     init(runs: KeepTalkingStateSignal<[KeepTalkingAgentRunSnapshot]> = .init([])) {
@@ -510,11 +492,6 @@ actor AgentCoordinator {
             }
         }
         for (turnID, item) in suspended {
-            // An item stays in `suspended` from the moment it parks until it
-            // actually finishes. It is only truly suspended WHILE its continuation
-            // is still pending; once `deliverContinuationResponse` resumes it (drops
-            // the pending continuation) it is running again — reflect that, otherwise
-            // a resumed run reads as "suspended" until it completes.
             let isStillSuspended = hasPendingContinuation(forTurn: turnID)
             result.append(
                 KeepTalkingAgentRunSnapshot(

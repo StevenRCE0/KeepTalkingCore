@@ -1,19 +1,15 @@
 import Foundation
 import MCP
 
-extension KeepTalkingClient {
-    /// `kt_plugin_resources`: lists the resources a local plugin action's kind
-    /// declares, or reads one. Reading is the single resource exchange outside
-    /// a call (`plugin.resource.read`, answered with MCP's `resources/read`
-    /// contents); everything a call returns maps to KTRM at call time instead.
-    /// Text comes back inline; other content is staged as an OTB, so it lives
-    /// in KTRM like any produced file.
-    func executePluginResourcesToolCall(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func executePluginResourcesToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
     ) async -> [AIMessage] {
-        let functionName = Self.pluginResourcesToolFunctionName
+        let functionName = pluginResourcesToolFunctionName
         func reply(_ fields: [String: Any]) -> [AIMessage] {
             var payload = fields
             payload["function_name"] = functionName
@@ -37,12 +33,13 @@ extension KeepTalkingClient {
         guard stub.isCurrentNode, !stub.resources.isEmpty else {
             return fail(
                 "no_declared_resources",
-                "\(stub.name) declares no resources readable from this node.")
+                "\(stub.name) declares no resources readable from this node."
+            )
         }
 
         #if os(macOS)
         guard
-            let action = try? await KeepTalkingAction.find(actionID, on: localStore.database),
+            let action = try? await KeepTalkingAction.find(actionID, on: kt.localStore.database),
             case .plugin(let bundle) = action.payload
         else {
             return fail("unknown_plugin_action", "\(stub.name) is no longer a plugin action.")
@@ -59,6 +56,7 @@ extension KeepTalkingClient {
                     if let description = resource.description { entry["description"] = description }
                     if let mimeType = resource.mimeType { entry["mime_type"] = mimeType }
                     if let size = resource.size { entry["size"] = size }
+
                     return entry
                 },
             ])
@@ -66,13 +64,18 @@ extension KeepTalkingClient {
         guard declared.contains(where: { $0.uri == uri }) else {
             return fail(
                 "undeclared_resource", "\(stub.name) does not declare '\(uri)'.",
-                ["declared": declared.map(\.uri)])
+                ["declared": declared.map(\.uri)]
+            )
         }
 
         let contents: [Resource.Content]
         do {
-            contents = try await companionLink.readResource(
-                catalogID: catalogID, kindName: bundle.kindName, uri: uri, from: config.node)
+            contents = try await kt.companionLink.readResource(
+                catalogID: catalogID,
+                kindName: bundle.kindName,
+                uri: uri,
+                from: kt.config.node
+            )
         } catch {
             return fail("resource_unavailable", error.localizedDescription)
         }
@@ -86,16 +89,29 @@ extension KeepTalkingClient {
                 part["text"] = clipped(text, maxCharacters: maxCharacters)
                 if text.count > maxCharacters { part["truncated_from_characters"] = text.count }
             } else if let blob = content.blob, let data = Data(base64Encoded: blob) {
-                let name = KeepTalkingCompanionLink.resourceFileName(uri: content.uri, fallback: "resource")
+                let name = KeepTalkingCompanionLink.resourceFileName(
+                    uri: content.uri,
+                    fallback: "resource"
+                )
                 let directory = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("kt-plugin-resource-\(UUID().uuidString)", isDirectory: true)
+                    .appendingPathComponent(
+                        "kt-plugin-resource-\(UUID().uuidString)",
+                        isDirectory: true
+                    )
                 defer { try? FileManager.default.removeItem(at: directory) }
                 let file = directory.appendingPathComponent(name)
                 guard
-                    (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil,
+                    (try? FileManager.default.createDirectory(
+                        at: directory,
+                        withIntermediateDirectories: true
+                    )) != nil,
                     (try? data.write(to: file)) != nil,
-                    let staged = await stagedFileStore.stageLocalFile(
-                        at: file, filename: name, callerNodeID: config.node, consumeOnUse: false)
+                    let staged = await kt.stagedFileStore.stageLocalFile(
+                        at: file,
+                        filename: name,
+                        callerNodeID: kt.config.node,
+                        consumeOnUse: false
+                    )
                 else {
                     return fail("staging_unavailable", "Could not stage \(name) as an OTB.")
                 }
@@ -105,6 +121,7 @@ extension KeepTalkingClient {
             }
             parts.append(part)
         }
+
         return reply(["ok": true, "uri": uri, "contents": parts])
         #else
         return fail("unsupported_platform", "Plugin resources are readable on macOS only.")

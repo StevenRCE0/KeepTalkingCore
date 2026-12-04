@@ -59,20 +59,26 @@ extension KeepTalkingWorkspaceResourcesPayload: KeepTalkingEnvelope {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerWorkspaceHandlers(for client: KeepTalkingClient) {
-        registerReportingApplied(KeepTalkingWorkspaceDeltaPayload.self) { [weak client] payload in
-            client?.handleIncomingWorkspaceDelta(payload) ?? false
+        registerReportingApplied(KeepTalkingWorkspaceDeltaPayload.self) { kt, payload in
+            return KeepTalkingWorkspaceActuator.handleIncomingWorkspaceDelta(payload)(kt)
         }
-        registerReportingApplied(KeepTalkingWorkspaceStagePayload.self) { [weak client] payload in
-            try await client?.handleIncomingWorkspaceStage(payload) ?? false
+        registerReportingApplied(KeepTalkingWorkspaceStagePayload.self) { kt, payload in
+            return try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(
+                payload
+            )(kt)
         }
-        register(KeepTalkingWorkspaceViewportPayload.self) { [weak client] payload in
-            client?.handleIncomingWorkspaceViewport(payload)
+        register(KeepTalkingWorkspaceViewportPayload.self) { kt, payload in
+            KeepTalkingWorkspaceActuator.handleIncomingWorkspaceViewport(payload)(kt)
         }
-        registerReportingApplied(KeepTalkingWorkspaceCatalogPayload.self) { [weak client] payload in
-            try await client?.handleIncomingWorkspaceCatalog(payload) ?? false
+        registerReportingApplied(KeepTalkingWorkspaceCatalogPayload.self) { kt, payload in
+            return try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceCatalog(
+                payload
+            )(kt)
         }
-        registerReportingApplied(KeepTalkingWorkspaceResourcesPayload.self) { [weak client] payload in
-            try await client?.handleIncomingWorkspaceResources(payload) ?? false
+        registerReportingApplied(KeepTalkingWorkspaceResourcesPayload.self) { kt, payload in
+            return try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceResources(
+                payload
+            )(kt)
         }
     }
 }

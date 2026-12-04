@@ -2,14 +2,19 @@ import AIProxy
 import FluentKit
 import Foundation
 
-extension KeepTalkingClient {
-    func renderContextAttachmentListingPayload(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func renderContextAttachmentListingPayload(
+        _ kt: KeepTalkingClientContext,
         context: KeepTalkingContext
     ) async throws -> String {
+        let db = kt.localStore.database
         let contextID = try context.requireID()
-        let attachments = try await contextAttachments(in: contextID)
-        let blobRecords = try await blobRecordsByBlobID(attachments.map(\.blobID))
-        let aliasLookup = try await aliasLookup()
+        let attachments = try await contextAttachments(in: contextID)(db)
+        let blobRecords = try await KeepTalkingTransferActuator.blobRecordsByBlobID(
+            attachments.map(\.blobID)
+        )(db)
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(db)
         let rows = attachments.map { attachment in
             KTResourceManifest.contextAttachmentJSONObject(
                 attachment,
@@ -20,11 +25,12 @@ extension KeepTalkingClient {
             )
         }
 
-        // Voice-call transcripts are surfaced as virtual attachments resolved
-        // live from the transcript table (no rows, no blobs) — each one's
-        // attachment_id is the call's session id.
-        let transcriptRows = try await voiceTranscriptSessionSummaries(in: contextID)
-            .map { KTResourceManifest.voiceTranscriptVirtualAttachmentJSON($0, aliasLookup: aliasLookup) }
+        let transcriptRows = try await KeepTalkingVoiceActuator.voiceTranscriptSessionSummaries(
+            in: contextID
+        )(db)
+        .map {
+            KTResourceManifest.voiceTranscriptVirtualAttachmentJSON($0, aliasLookup: aliasLookup)
+        }
 
         return jsonString([
             "ok": true,
@@ -34,15 +40,15 @@ extension KeepTalkingClient {
         ])
     }
 
-    func executeResourceReadToolCall(
+    @KeepTalkingOperation
+    private static func executeResourceReadToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
     ) async throws -> [AIMessage] {
-        let functionName = Self.resourceReadToolFunctionName
+        let functionName = resourceReadToolFunctionName
         let arguments = try decodeToolArguments(rawArguments)
-        // `handle` is the current name; `attachment_id` is still accepted so a
-        // replayed transcript from before the rename keeps resolving.
         let attachmentIDText = (arguments["handle"] ?? arguments["attachment_id"])?
             .stringValue?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,32 +93,35 @@ extension KeepTalkingClient {
                 )
             ]
         }
-        return try await KeepTalkingIOManager(client: self).readContextResource(
+
+        return try await KeepTalkingIOManager(client: kt.client).readContextResource(
             handleText: attachmentIDText,
             mode: mode,
             maxCharacters: maxCharacters,
             toolCallID: toolCallID,
             functionName: functionName,
-            context: context)
+            context: context
+        )
     }
 
-    func executeContextAttachmentUpdateMetadataToolCall(
+    @KeepTalkingOperation
+    private static func executeContextAttachmentUpdateMetadataToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
     ) async throws -> String {
-        let functionName = Self.contextAttachmentUpdateMetadataToolFunctionName
+        let db = kt.localStore.database
+        let functionName = contextAttachmentUpdateMetadataToolFunctionName
         let arguments = try decodeToolArguments(rawArguments)
 
-        // Resolved the same way the read tool resolves: the listing hands out
-        // word-code handles, which the candidate-less resolver cannot invert.
         guard
             let attachmentIDText = (arguments["handle"] ?? arguments["attachment_id"])?
                 .stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             !attachmentIDText.isEmpty,
             let contextID = context.id,
-            let attachmentID = await KeepTalkingIOManager(client: self)
+            let attachmentID = await KeepTalkingIOManager(client: kt.client)
                 .resolveResourceHandle(attachmentIDText, contextID: contextID).settledID
         else {
             return jsonString([
@@ -122,9 +131,7 @@ extension KeepTalkingClient {
             ])
         }
 
-        guard
-            let attachment = try await contextAttachment(
-                attachmentID, in: contextID)
+        guard let attachment = try await contextAttachment(attachmentID, in: contextID)(db)
         else {
             return jsonString([
                 "ok": false,
@@ -151,7 +158,7 @@ extension KeepTalkingClient {
         }
 
         attachment.metadata = metadata
-        try await attachment.save(on: localStore.database)
+        try await attachment.save(on: db)
 
         return jsonString([
             "ok": true,
@@ -161,48 +168,27 @@ extension KeepTalkingClient {
         ])
     }
 
-    func contextAttachments(
+    @KeepTalkingOperation(.public)
+    private static func contextAttachments(
+        _ database: any Database,
         in contextID: UUID
     ) async throws -> [KeepTalkingContextAttachment] {
-        try await KeepTalkingContextAttachment.query(on: localStore.database)
+        return try await KeepTalkingContextAttachment.query(on: database)
             .filter(\.$context.$id, .equal, contextID)
             .sort(\.$createdAt, .ascending)
             .sort(\.$sortIndex, .ascending)
             .all()
     }
 
-    func contextAttachment(
+    @KeepTalkingOperation(.public)
+    private static func contextAttachment(
+        _ database: any Database,
         _ attachmentID: UUID,
         in contextID: UUID
     ) async throws -> KeepTalkingContextAttachment? {
-        try await KeepTalkingContextAttachment.query(on: localStore.database)
+        return try await KeepTalkingContextAttachment.query(on: database)
             .filter(\.$context.$id, .equal, contextID)
             .filter(\.$id, .equal, attachmentID)
             .first()
     }
-
-    func blobRecordsByBlobID(
-        _ blobIDs: [String]
-    ) async throws -> [String: KeepTalkingBlobRecord] {
-        let uniqueBlobIDs = Array(Set(blobIDs))
-        guard !uniqueBlobIDs.isEmpty else {
-            return [:]
-        }
-
-        let records = try await KeepTalkingBlobRecord.query(
-            on: localStore.database
-        )
-        .filter(\.$id ~~ uniqueBlobIDs)
-        .all()
-
-        return Dictionary(
-            uniqueKeysWithValues: records.compactMap { record in
-                guard let blobID = record.id else {
-                    return nil
-                }
-                return (blobID, record)
-            }
-        )
-    }
-
 }

@@ -133,35 +133,18 @@ final class ACPStderrBuffer: Sendable {
 /// final text as the tool result; live `session/update` streaming into the
 /// conversation is a future enhancement. macOS-only.
 public actor ACPManager {
-    /// ACP protocol version this client implements.
     static let protocolVersion = 1
-    /// Hard cap for the startup handshake (`initialize` + `session/new`). These
-    /// must complete promptly; a hang here means a wrong/garbled agent command,
-    /// so we fail fast rather than wait forever. The prompt turn itself is NOT
-    /// capped — see `promptGraceSeconds`.
     private let handshakeTimeoutSeconds: TimeInterval
-    /// The prompt turn runs with no deadline: a coding agent legitimately works
-    /// for many minutes. `patientWait` waits silently for `promptGraceSeconds`,
-    /// then polls the agent's liveness every `promptPollSeconds` and keeps waiting
-    /// as long as the subprocess is alive — mirroring how MCP tool calls use
-    /// `callToolPatiently`. It ends only when the agent answers, the agent process
-    /// dies, or the run is cancelled.
     private let promptGraceSeconds: TimeInterval
     private let promptPollSeconds: TimeInterval
 
-    /// ACP-reserved JSON-RPC error code meaning `auth_required`: the agent will
-    /// not open a session until `authenticate` succeeds.
     static let authRequiredCode = -32000
 
     private let nodeConfig: KeepTalkingConfig
     private let stdioTransportLauncher: (any MCPStdioTransportLaunching)?
     private var bundlesByActionID: [UUID: KeepTalkingACPBundle] = [:]
     private var onLog: (@Sendable (String) -> Void)?
-    /// Keychain seam for the agent's secret environment and the auth method last
-    /// used. Optional so tests and the CLI can run without a keychain.
     private let credentialStore: KeepTalkingACPCredentialStore?
-    /// App-installed prompt invoked when an agent answers `auth_required`.
-    /// The ACP counterpart of MCPManager's `onHTTPAuthURL`.
     private var onAuthRequired: (@Sendable (UUID, [KeepTalkingACPAuthMethod]) async -> KeepTalkingACPAuthResult)?
 
     public init(
@@ -275,9 +258,6 @@ public actor ACPManager {
         let stderr = ACPStderrBuffer()
         log?("[acp] launching agent action=\(actionLabel) cmd=\(bundle.command.first ?? "?")")
 
-        // Advertise the agent's working root as a KT_FS_<H8> resource handle.
-        // Advisory only (ACP runs unsandboxed), but it gives the agent the same
-        // env-var convention as sandboxed skills, via the shared manifest renderer.
         let manifest = KTResourceManifest.build(
             grantedCandidates: [
                 KTResourceManifest.Candidate(
@@ -286,10 +266,6 @@ public actor ACPManager {
                     isDirectory: true)
             ],
             umbrellaAttachmentsDir: nil)
-        // Secrets live in the keychain, never in the synced/DB payload — the
-        // bundle's own `environment` holds only non-secret values after
-        // `relocateACPEnvironment`. Stored values win over the bundle; the
-        // manifest's KT_FS_* handles win over both.
         var environment = bundle.environment
         for (key, value) in await storedEnvironment(actionID: action.id) {
             environment[key] = value
@@ -330,14 +306,10 @@ public actor ACPManager {
             launched.processHandler.terminate()
         }
 
-        // Liveness signal for the patient prompt wait: the agent subprocess is
-        // still running (no recorded exit status). Sendable handle captured by value.
         let processHandler = launched.processHandler
 
         do {
             try await session.start()
-            // Handshake: fail fast — these must answer promptly, and a hang here
-            // means the launched command isn't a conformant ACP agent.
             let handshake = try await withTimeout(handshakeTimeoutSeconds, label: "initialize") {
                 try await session.initialize(
                     clientName: "KeepTalking:\(self.nodeConfig.node.uuidString)",
@@ -370,9 +342,6 @@ public actor ACPManager {
                 actionLabel: actionLabel,
                 log: log
             )
-            // Preamble = the owner's manual limitation for remote callers (local/
-            // owner calls are unconstrained) followed by the resource manifest the
-            // agent's environment exposes, both injected ahead of the prompt.
             let systemPreamble: String? = {
                 var parts: [String] = []
                 if callerIsRemote,
@@ -413,23 +382,12 @@ public actor ACPManager {
             let body = text.isEmpty ? "(agent returned no text)" : text
             return (content: [.text(text: body, annotations: nil, _meta: nil)], isError: false)
         } catch {
-            // Sample the exit status BEFORE teardown: teardown SIGTERMs the
-            // agent, so a status read afterwards races the kill we just issued
-            // and says nothing about why the turn failed. Reading it first keeps
-            // the enrichment honest.
             let exitStatus = processHandler.terminationStatus()
             await teardown()
-            // If the agent process died (wrong command, crash, immediate exit,
-            // EOF), surface its exit status + stderr tail instead of the raw
-            // "transport closed"/cancellation error, so the failure is actionable.
             let isClosed: Bool = {
                 if case ACPManagerError.transportClosed = error { return true }
                 return false
             }()
-            // A protocol-level answer (auth_required, a version mismatch, a
-            // refused auth prompt) IS the cause; an agent that exits right after
-            // sending it must not have that diagnosis overwritten by a bare
-            // "agent exited".
             let isProtocolError: Bool = {
                 guard let acp = error as? ACPManagerError else { return false }
                 switch acp {
@@ -509,8 +467,6 @@ public actor ACPManager {
                 )
             }
         } catch {
-            // Same ordering rule as callAction: sample the exit status before
-            // teardown kills the agent, so the diagnosis stays honest.
             let exitStatus = launched.processHandler.terminationStatus()
             await teardown()
             let isClosed: Bool = {
@@ -529,8 +485,6 @@ public actor ACPManager {
             throw ACPManagerError.protocolVersionUnsupported(
                 agent: handshake.protocolVersion, client: Self.protocolVersion)
         }
-        // Best-effort: an agent that refuses a session (auth, a bad cwd) still
-        // passed the handshake, which is what preflight promises.
         let configOptions: [KeepTalkingACPConfigOption]
         do {
             configOptions = try await withTimeout(
@@ -625,8 +579,6 @@ public actor ACPManager {
     ) async {
         guard !desired.isEmpty else { return }
         var current = advertised
-        // Agent order first, then anything the agent did not advertise (so it is
-        // still attempted once — and logged when refused).
         let advertisedIDs = advertised.map(\.id)
         let ordered =
             advertisedIDs.filter { desired[$0] != nil }
@@ -755,28 +707,18 @@ private struct ACPOpenedSession: Sendable {
 /// uses its own `session/*`, `fs/*` methods. Messages are newline-framed by the
 /// underlying `MCPPipeTransport`.
 private actor ACPSession {
-    /// Where mid-turn agent feedback goes. Nil means nobody is listening, and
-    /// the rendering work is skipped entirely.
     private let onUpdate: (@Sendable (KeepTalkingACPUpdate) async -> Void)?
-    /// Reasoning accumulates here between flushes — see `flushThought`.
     private var thoughtBuffer = ""
-    /// Human-readable tool labels by call id, so a failure reads the same name
-    /// the call did. Kept apart from `toolKindByID`, which the scope gate reads.
     private var toolLabelByID: [String: String] = [:]
     private let transport: any Transport
     private let scope: KeepTalkingActionScope
-    /// Symlink-resolved absolute root paths fs operations are contained to.
     private let roots: [String]
     private let onLog: (@Sendable (String) -> Void)?
 
     private var nextRequestID = 1
-    // Continuations carry the raw response `Data` (Sendable) — never `[String: Any]`
-    // (non-Sendable) — and `request` decodes the result after resuming.
     private var pending: [Int: CheckedContinuation<Data, Error>] = [:]
     private var readTask: Task<Void, Never>?
     private var sessionID: String?
-    /// Tool-call kinds learned from `tool_call` notifications, keyed by id —
-    /// used to scope-gate the matching `session/request_permission`.
     private var toolKindByID: [String: String] = [:]
     private var agentText = ""
 
@@ -845,9 +787,6 @@ private actor ACPSession {
                 ],
             ]
         )
-        // `protocolVersion` is required by the spec; a non-conformant agent that
-        // omits it is read as agreeing to what we asked for rather than being
-        // failed outright.
         let negotiated =
             (result["protocolVersion"] as? NSNumber)?.intValue
             ?? (result["protocolVersion"] as? Int)
@@ -916,11 +855,6 @@ private actor ACPSession {
         } catch {
             throw ACPManagerError.sessionFailed("encode \(method): \(error.localizedDescription)")
         }
-        // The continuation MUST observe cancellation: withTimeout cancels this
-        // task when it fires, and a bare withCheckedThrowingContinuation never
-        // unwinds on cancel — which would leave the task-group awaiting a
-        // suspended child forever and defeat the timeout. withTaskCancellationHandler
-        // (plus the already-cancelled fast path) makes request() self-cleaning.
         let responseData: Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Data, Error>) in

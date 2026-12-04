@@ -34,19 +34,11 @@ public protocol KeepTalkingLinkPreviewFetching: Sendable {
 /// refused unless all of its host's addresses are publicly routable. Requests
 /// carry no cookies and nothing is cached.
 public final class KeepTalkingLinkPreviewFetcher: KeepTalkingLinkPreviewFetching {
-    /// Pages read at most this much; reading also stops at the end of `<head>`.
     static let pageByteLimit = KeepTalkingLinkMetadata.headByteLimit
-    /// Images larger than this are skipped rather than downloaded.
     static let imageDownloadByteLimit = 5 * 1024 * 1024
-    /// Longest sides tried for the shipped image, best first: 960 px is a
-    /// ~320 pt card at 3x. The image travels inline in the message, so when a
-    /// size lands over `shippedImageByteLimit` (a detailed PNG stays PNG) the
-    /// next one down is tried before the card goes text-only.
     static let imagePixelSizes = [960, 720, 480]
     static let shippedImageByteLimit = 256 * 1024
 
-    /// Sites that only put Open Graph tags in front of known crawlers look for
-    /// these tokens, so the agent names itself and them.
     static let userAgent =
         "Mozilla/5.0 (compatible; KeepTalking/1.0; +https://docs.keeptalking.dev) "
         + "facebookexternalhit/1.1 Twitterbot/1.0"
@@ -54,9 +46,6 @@ public final class KeepTalkingLinkPreviewFetcher: KeepTalkingLinkPreviewFetching
     private let session: URLSession
 
     #if canImport(FoundationNetworking)
-    /// corelibs has no `URLSession.bytes(for:)`, so Linux reads through a
-    /// delegate session instead — one for the process, since corelibs can't
-    /// survive invalidating a session that has completed a request.
     private static let linuxStreamer = LinuxStreamingSession(
         configuration: makeConfiguration(),
         allowsRedirect: { $0.url.map(LinkPreviewAddressPolicy.allows) ?? false }
@@ -109,7 +98,6 @@ public final class KeepTalkingLinkPreviewFetcher: KeepTalkingLinkPreviewFetching
     /// The declared image, downscaled until it fits inline in a message.
     private func image(_ declared: KeepTalkingLinkMetadata.Image?) async -> KeepTalkingLinkPreview.Image? {
         guard let declared,
-            // One byte over the limit tells a large image from one that fits.
             let download = await read(
                 declared.url,
                 accepting: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
@@ -125,8 +113,6 @@ public final class KeepTalkingLinkPreviewFetcher: KeepTalkingLinkPreviewFetching
                 })
                 .first(where: { $0.data.count <= Self.shippedImageByteLimit })
         else { return nil }
-        // The declared size describes the original; it keeps the right aspect
-        // ratio when the host can't measure the shipped bytes.
         let size = KeepTalkingImageDownscaler.pixelSize(of: scaled.data)
         return KeepTalkingLinkPreview.Image(
             data: scaled.data,
@@ -291,8 +277,6 @@ enum LinkPreviewAddressPolicy {
                 if address[0] & 0xFE == 0xFC { return false }  // fc00::/7 unique local
                 if address[0] == 0xFE && address[1] & 0xC0 == 0x80 { return false }  // fe80::/10
                 if address[0] == 0xFF { return false }  // multicast
-                // IPv4-mapped (::ffff:a.b.c.d) and NAT64 (64:ff9b::a.b.c.d) carry an
-                // IPv4 address that decides for them.
                 let isMapped = address.prefix(10).allSatisfy { $0 == 0 } && address[10] == 0xFF && address[11] == 0xFF
                 let isNAT64 = address.prefix(12).elementsEqual([0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0])
                 if isMapped || isNAT64 { return isPubliclyRoutable(Array(address.suffix(4))) }

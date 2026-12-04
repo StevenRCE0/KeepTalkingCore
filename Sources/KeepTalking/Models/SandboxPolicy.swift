@@ -11,10 +11,8 @@ import Foundation
 /// backend the policy simply isn't applied (the subprocess runs unsandboxed).
 public struct KTSandboxPolicy: Sendable {
 
-    /// The merged descriptor whose verbs and object resource drove this policy.
     public let descriptor: KeepTalkingActionDescriptor
 
-    /// Opaque, backend-specific payload (e.g. a compiled seatbelt Scheme profile).
     let platformPayload: Data
 
     public init(

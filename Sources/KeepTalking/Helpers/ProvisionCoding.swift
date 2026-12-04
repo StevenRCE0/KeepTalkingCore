@@ -9,8 +9,6 @@ import Foundation
 /// obscured (packed) form. Mirrors `JSONEncoder` so call sites read the familiar
 /// way: `KeepTalkingProvisionEncoder().encode(bundle)`.
 public struct KeepTalkingProvisionEncoder {
-    /// When `true`, `encode(_:)` emits the obscured packed form rather than plain
-    /// JSON. Per-call control is available via `encode(_:obscured:)`.
     public var obscured: Bool
 
     public init(obscured: Bool = false) {

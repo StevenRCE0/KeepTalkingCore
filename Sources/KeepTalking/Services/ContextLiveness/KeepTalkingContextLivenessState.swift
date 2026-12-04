@@ -15,18 +15,11 @@ import Foundation
 /// reactions off `isNewConnection` instead.
 final class KeepTalkingContextLivenessState: @unchecked Sendable {
     struct PresenceObservation {
-        /// True only on an offline→online transition — the real connect edge.
         let isNewConnection: Bool
-        /// True when we should echo our presence back (once per edge, rate-limited
-        /// by `echoCooldown`).
         let shouldEcho: Bool
     }
 
     private let localNode: UUID
-    /// A peer counts as online if seen within this window. Must comfortably exceed
-    /// the transport's presence heartbeat (~13s) so a single missed/late beat
-    /// doesn't flap the peer offline→online (which would resurrect the churn this
-    /// model exists to kill). ~3 heartbeats.
     private let onlineTimeout: TimeInterval
     private let queue = DispatchQueue(label: "KeepTalking.context-liveness")
 

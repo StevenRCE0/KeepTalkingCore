@@ -4,18 +4,6 @@ enum KeepTalkingContextSyncPage {
     static let maximumItemCount = 64
     static let maximumEncodedBytes = 64 * 1024
 
-    /// Hard ceiling on a single item, distinct from the batching budget above.
-    ///
-    /// `maximumEncodedBytes` is a target: an item larger than it is still
-    /// delivered alone, because paging cannot split one item. That exemption is
-    /// right up to the point where the item cannot ride *any* envelope — past
-    /// there the responder's own result send fails, the requester gets a
-    /// failure, and the stream never advances past that item again. Such an
-    /// item is skipped so the rest of the stream keeps flowing.
-    ///
-    /// Matches `KeepTalkingMessageLimits.maximumContentBytes`, which refuses to
-    /// create one in the first place; this bound only catches rows that predate
-    /// that guard.
     static let maximumItemBytes = KeepTalkingMessageLimits.maximumContentBytes
 
     static func page<Item: Encodable>(
@@ -77,7 +65,6 @@ enum KeepTalkingContextSyncPage {
 protocol KeepTalkingContextSyncStream: Sendable {
     associatedtype Item
 
-    /// Per-sender counts + chunk digests for this stream's items.
     var summary: KeepTalkingContextSyncMetadata { get }
 
     /// A bounded newest-first page inside the supplied frozen tail ranges.
@@ -149,10 +136,7 @@ struct KeepTalkingSyncReconcile<
     ChunkRequest: KeepTalkingSyncPageRequest,
     Result: KeepTalkingSyncPageResult
 > {
-    /// Our current metadata (re-read between phases so the chunk pass sees what
-    /// the tail pass just persisted).
     let localSummary: () async throws -> KeepTalkingContextSyncMetadata
-    /// The peer's metadata (fetched once).
     let remoteSummary: () async throws -> KeepTalkingContextSyncMetadata
     let makeTail:
         (_ local: KeepTalkingContextSyncMetadata, _ remote: KeepTalkingContextSyncMetadata)
@@ -163,8 +147,6 @@ struct KeepTalkingSyncReconcile<
             -> ChunkRequest?
     let dispatchChunk: (ChunkRequest) async throws -> Result
     let persist: (Result) async throws -> Void
-    /// Where an abandoned repair reports itself. Unrepairable divergence is
-    /// logged, not thrown — see `runSyncReconcile`.
     var log: ((String) -> Void)? = nil
 }
 

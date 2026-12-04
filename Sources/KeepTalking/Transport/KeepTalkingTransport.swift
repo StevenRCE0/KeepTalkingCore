@@ -82,7 +82,6 @@ public struct KeepTalkingTransportStatus: Sendable, Equatable {
 
     public static let offline = KeepTalkingTransportStatus(state: .offline, path: nil)
 
-    /// Sends go out now rather than waiting in a queue or failing.
     public var canSend: Bool {
         state == .ready || state == .degraded
     }
@@ -94,11 +93,8 @@ public struct KeepTalkingRuntimeStats: Sendable, Equatable {
     public var envelopesReceived: Int
     public var datagramsSent: Int
     public var datagramsReceived: Int
-    /// Members of the room we know of, ourselves excluded.
     public var members: Int
-    /// Members a link reaches now.
     public var reachableMembers: Int
-    /// Bytes waiting in this room's queues.
     public var queuedBytes: Int
     public var status: KeepTalkingTransportStatus
 
@@ -171,10 +167,7 @@ protocol KeepTalkingTransportMultiplexer: AnyObject, Sendable {
 /// A context as the transport sees it.
 struct KeepTalkingTransportRoom: Sendable {
     let contextID: UUID
-    /// Our node in the context.
     let nodeID: UUID
-    /// The context's group secret: it addresses the room and seals every
-    /// payload, so only members produce anything that opens.
     let secret: Data
 }
 
@@ -233,7 +226,6 @@ protocol KeepTalkingBlobStreamWriter: AnyObject, Sendable {
 
 /// The receiving side of one blob transfer.
 protocol KeepTalkingBlobStreamReader: AnyObject, Sendable {
-    /// The transfer's header, as the sender wrote it.
     var header: Data { get }
     /// The next chunk, or nil once the sender finished.
     func next() async throws -> Data?

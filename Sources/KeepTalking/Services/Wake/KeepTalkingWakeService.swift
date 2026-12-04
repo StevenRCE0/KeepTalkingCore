@@ -12,7 +12,6 @@ public final class KeepTalkingWakeService: Sendable {
     static let maxPurposesPerMint = 8
 
     public let relayURL: String
-    /// The SFU's endpoint id (hex). Nil looks it up at `<relay>/kt/sfu`.
     public let sfuEndpointID: String?
 
     private let channel = KeepTalkingWakeChannel()

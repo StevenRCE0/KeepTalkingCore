@@ -23,20 +23,21 @@ public struct KeepTalkingEnvelopeHandlers: Sendable {
 }
 
 public struct KeepTalkingEnvelopeAsyncHandlers: Sendable {
-    private var handlers: [KeepTalkingEnvelopeKind: @Sendable (any KeepTalkingEnvelope) async throws -> Bool] =
-        [:]
+    private var handlers:
+        [KeepTalkingEnvelopeKind: @Sendable (KeepTalkingClientContext, any KeepTalkingEnvelope) async throws -> Bool] =
+            [:]
 
     public init() {}
 
     public mutating func register<Envelope: KeepTalkingEnvelope>(
         _ envelopeType: Envelope.Type,
-        _ handler: @escaping @Sendable (Envelope) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, Envelope) async throws -> Void
     ) {
-        handlers[Envelope.kind] = { envelope in
+        handlers[Envelope.kind] = { kt, envelope in
             guard let typedEnvelope = envelope as? Envelope else {
                 return true
             }
-            try await handler(typedEnvelope)
+            try await handler(kt, typedEnvelope)
             return true
         }
     }
@@ -52,21 +53,21 @@ public struct KeepTalkingEnvelopeAsyncHandlers: Sendable {
     /// publish is suppressed.
     public mutating func registerReportingApplied<Envelope: KeepTalkingEnvelope>(
         _ envelopeType: Envelope.Type,
-        _ handler: @escaping @Sendable (Envelope) async throws -> Bool
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, Envelope) async throws -> Bool
     ) {
-        handlers[Envelope.kind] = { envelope in
+        handlers[Envelope.kind] = { kt, envelope in
             guard let typedEnvelope = envelope as? Envelope else {
                 return true
             }
-            return try await handler(typedEnvelope)
+            return try await handler(kt, typedEnvelope)
         }
     }
 
     /// Returns whether the envelope should be published onward. Kinds with no
     /// registered handler always publish.
     @discardableResult
-    public func handle(_ envelope: any KeepTalkingEnvelope) async throws -> Bool {
+    public func handle(_ envelope: any KeepTalkingEnvelope, _ kt: KeepTalkingClientContext) async throws -> Bool {
         guard let handler = handlers[envelope.kind] else { return true }
-        return try await handler(envelope)
+        return try await handler(kt, envelope)
     }
 }

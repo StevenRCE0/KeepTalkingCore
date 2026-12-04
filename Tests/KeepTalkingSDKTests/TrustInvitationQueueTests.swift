@@ -35,21 +35,19 @@ struct TrustInvitationQueueTests {
         let recipientID = UUID()
         try await KeepTalkingContext(id: contextID).save(on: store.database)
 
-        let first = try await KeepTalkingClient.upsertTrustInvitation(
+        let first = try await KeepTalkingTrustActuator.upsertTrustInvitation(
+            contextID: contextID,
+            inviterNodeID: inviterID,
+            recipientNodeID: recipientID,
+            direction: .outgoing
+        )(store.database)
+        let second = try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: contextID,
             inviterNodeID: inviterID,
             recipientNodeID: recipientID,
             direction: .outgoing,
-            on: store.database
-        )
-        let second = try await KeepTalkingClient.upsertTrustInvitation(
-            contextID: contextID,
-            inviterNodeID: inviterID,
-            recipientNodeID: recipientID,
-            direction: .outgoing,
-            status: .accepted,
-            on: store.database
-        )
+            status: .accepted
+        )(store.database)
 
         #expect(first.id == second.id)
         #expect(second.status == .accepted)
@@ -76,12 +74,11 @@ struct TrustInvitationQueueTests {
         )
         try await relation.save(on: store.database)
 
-        let alreadyTrusted = try await KeepTalkingClient.trustAlreadyCovers(
+        let alreadyTrusted = try await KeepTalkingTrustActuator.trustAlreadyCovers(
             from: try recipient.requireID(),
             to: try inviter.requireID(),
-            contextID: try context.requireID(),
-            on: store.database
-        )
+            contextID: try context.requireID()
+        )(store.database)
 
         #expect(alreadyTrusted)
     }
@@ -98,20 +95,18 @@ struct TrustInvitationQueueTests {
         try await KeepTalkingContext(id: firstContextID).save(on: store.database)
         try await KeepTalkingContext(id: secondContextID).save(on: store.database)
 
-        try await KeepTalkingClient.upsertTrustInvitation(
+        try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: firstContextID,
             inviterNodeID: inviterID,
             recipientNodeID: recipientID,
-            direction: .outgoing,
-            on: store.database
-        )
-        try await KeepTalkingClient.upsertTrustInvitation(
+            direction: .outgoing
+        )(store.database)
+        try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: secondContextID,
             inviterNodeID: inviterID,
             recipientNodeID: recipientID,
-            direction: .outgoing,
-            on: store.database
-        )
+            direction: .outgoing
+        )(store.database)
 
         let relations = try await KeepTalkingNodeRelation.query(on: store.database)
             .filter(\.$from.$id, .equal, inviterID)
@@ -146,17 +141,17 @@ struct TrustInvitationQueueTests {
         )
         try await relation.save(on: store.database)
 
-        try await KeepTalkingClient.upsertTrustInvitation(
+        try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: try #require(context.id),
             inviterNodeID: try #require(inviter.id),
             recipientNodeID: try #require(recipient.id),
-            direction: .outgoing,
-            on: store.database
-        )
+            direction: .outgoing
+        )(store.database)
 
+        let relationID = try #require(relation.id)
         let reloaded = try #require(
             try await KeepTalkingNodeRelation.find(
-                try #require(relation.id),
+                relationID,
                 on: store.database
             )
         )
@@ -185,18 +180,18 @@ struct TrustInvitationQueueTests {
         )
         try await relation.save(on: store.database)
 
-        try await KeepTalkingClient.upsertTrustInvitation(
+        try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: try #require(first.id),
             inviterNodeID: try #require(inviter.id),
             recipientNodeID: try #require(recipient.id),
             direction: .outgoing,
-            status: .failed,
-            on: store.database
-        )
+            status: .failed
+        )(store.database)
 
+        let relationID = try #require(relation.id)
         let reloaded = try #require(
             try await KeepTalkingNodeRelation.find(
-                try #require(relation.id),
+                relationID,
                 on: store.database
             )
         )
@@ -282,12 +277,11 @@ struct TrustInvitationQueueTests {
         // left alone, so the grant is staged but not yet usable.
         #expect(try await fixture.pendingInvitationCount() == 1)
         #expect(try await fixture.relationship() == .trusted([elsewhere]))
-        let usable = try await KeepTalkingClient.allowedActionScope(
+        let usable = try await KeepTalkingActionsActuator.allowedActionScope(
             node: fixture.recipient,
             action: fixture.action,
-            context: fixture.context,
-            on: fixture.store.database
-        )
+            context: fixture.context
+        )(fixture.store.database)
         #expect(usable == nil)
 
         try await fixture.revokeActionGrant()
@@ -299,21 +293,19 @@ struct TrustInvitationQueueTests {
     @Test("terminal invitations are history and survive reconciliation")
     func terminalInvitationsSurviveReconciliation() async throws {
         let fixture = try await GrantFixture.make()
-        try await KeepTalkingClient.upsertTrustInvitation(
+        try await KeepTalkingTrustActuator.upsertTrustInvitation(
             contextID: try #require(fixture.context.id),
             inviterNodeID: try #require(fixture.owner.id),
             recipientNodeID: try #require(fixture.recipient.id),
             direction: .outgoing,
-            status: .declined,
-            on: fixture.store.database
-        )
+            status: .declined
+        )(fixture.store.database)
 
-        try await KeepTalkingClient.reconcilePendingTrustInvitations(
+        try await KeepTalkingTrustActuator.reconcilePendingTrustInvitations(
             from: try #require(fixture.owner.id),
             to: try #require(fixture.recipient.id),
-            in: fixture.context,
-            on: fixture.store.database
-        )
+            in: fixture.context
+        )(fixture.store.database)
 
         let rows = try await KeepTalkingTrustInvitation.query(
             on: fixture.store.database
@@ -334,9 +326,9 @@ struct TrustInvitationQueueTests {
 
         // The panels revoke by grant-row id rather than by (action, node), so
         // that path has to hold the invariant too.
-        try await fixture.makeClient().revokeActionPermissionGrant(
-            grantID: grantID
-        )
+        try await withKeepTalkingClient(try fixture.makeClient().context) { kt in
+            try await KeepTalkingActionsActuator.revokeActionPermissionGrant(grantID: grantID)(kt)
+        }
 
         #expect(try await fixture.pendingInvitationCount() == 0)
         #expect(try await fixture.relationship() == nil)
@@ -348,11 +340,10 @@ struct TrustInvitationQueueTests {
         try await fixture.stageActionGrant()
         #expect(try await fixture.pendingInvitationCount() == 1)
 
-        try await KeepTalkingClient.deleteNodeLocally(
+        try await KeepTalkingNodesActuator.deleteNodeLocally(
             try #require(fixture.recipient.id),
-            localNodeID: try #require(fixture.owner.id),
-            on: fixture.store.database
-        )
+            localNodeID: try #require(fixture.owner.id)
+        )(fixture.store.database)
 
         let rows = try await KeepTalkingTrustInvitation.query(
             on: fixture.store.database
@@ -391,7 +382,7 @@ struct TrustInvitationQueueTests {
             owner: KeepTalkingNode,
             store: KeepTalkingInMemoryStore
         ) async throws -> KeepTalkingAction {
-            try await KeepTalkingClient.registerAction(
+            try await KeepTalkingActionsActuator.registerAction(
                 payload: .primitive(
                     KeepTalkingPrimitiveBundle(
                         name: UUID().uuidString,
@@ -399,9 +390,8 @@ struct TrustInvitationQueueTests {
                         action: .accessCalendar
                     )
                 ),
-                node: owner,
-                on: store.database
-            )
+                node: owner
+            )(store.database)
         }
 
         func makeAction() async throws -> KeepTalkingAction {
@@ -419,24 +409,22 @@ struct TrustInvitationQueueTests {
         }
 
         func stageActionGrant(action: KeepTalkingAction? = nil) async throws {
-            try await KeepTalkingClient.stageActionPermissionWithTrustInvitation(
+            try await KeepTalkingActionsActuator.stageActionPermissionWithTrustInvitation(
                 contextID: try context.requireID(),
                 actionID: try (action ?? self.action).requireID(),
                 toNodeID: try recipient.requireID(),
-                node: owner,
-                on: store.database
-            )
+                node: owner
+            )(store.database)
         }
 
         func revokeActionGrant(action: KeepTalkingAction? = nil) async throws {
-            try await KeepTalkingClient.revokeActionPermission(
+            try await KeepTalkingActionsActuator.revokeActionPermission(
                 actionID: try (action ?? self.action).requireID(),
                 fromNodeID: try recipient.requireID(),
                 context: context,
                 eligibility: .grantStaging,
-                node: owner,
-                on: store.database
-            )
+                node: owner
+            )(store.database)
         }
 
         func tagAction(value: String = "Utilities") async throws -> UUID {
@@ -450,24 +438,22 @@ struct TrustInvitationQueueTests {
         }
 
         func stageAliasGrant(aliasID: UUID) async throws {
-            try await KeepTalkingClient.stageAliasPermissionWithTrustInvitation(
+            try await KeepTalkingNodesActuator.stageAliasPermissionWithTrustInvitation(
                 contextID: try context.requireID(),
                 aliasID: aliasID,
                 toNodeID: try recipient.requireID(),
-                node: owner,
-                on: store.database
-            )
+                node: owner
+            )(store.database)
         }
 
         func revokeAliasGrant(aliasID: UUID) async throws {
-            try await KeepTalkingClient.revokeAliasPermission(
+            try await KeepTalkingNodesActuator.revokeAliasPermission(
                 aliasID: aliasID,
                 fromNodeID: try recipient.requireID(),
                 context: context,
                 eligibility: .grantStaging,
-                node: owner,
-                on: store.database
-            )
+                node: owner
+            )(store.database)
         }
 
         func pendingInvitationCount() async throws -> Int {

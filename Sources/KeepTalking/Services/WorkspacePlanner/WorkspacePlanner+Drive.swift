@@ -176,9 +176,6 @@ extension KeepTalkingWorkspacePlanner {
                                     .trimmingCharacters(in: .whitespacesAndNewlines)
                             }
                             .filter { !$0.isEmpty }
-                        // Canonicalise against the user's vocabulary so a
-                        // case/spacing variant of an existing tag never lands
-                        // as a near-duplicate label.
                         let vocabulary = run.existingTags
                         var matched: [String] = []
                         var novel: [String] = []
@@ -226,7 +223,6 @@ extension KeepTalkingWorkspacePlanner {
                         }
 
                         if isSelf {
-                            // Self-mode: proposed → CREATE, action_id → slot EXISTING.
                             var recorded: [String] = []
                             for item in rawActions {
                                 if let idStr = string(item["action_id"]),
@@ -261,7 +257,6 @@ extension KeepTalkingWorkspacePlanner {
                                 ? "Error: no valid actions in the array."
                                 : "Self peer recorded: \(recorded.joined(separator: ", "))"
                         } else {
-                            // Ghost-peer mode: proposed → fromPeer, action_id → grant.
                             let slot = peerSlot(alias: alias)
                             var expectedNames: [String] = []
                             var grantNames: [String] = []
@@ -452,7 +447,7 @@ extension KeepTalkingWorkspacePlanner {
                                 + "or call kt_refuse if you cannot."
                         }
 
-                    case KeepTalkingClient.webSearchFunctionName:
+                    case KeepTalkingOrchestrationActuator.webSearchFunctionName:
                         let query = (string(args["query"]) ?? "")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !query.isEmpty else {
@@ -470,7 +465,7 @@ extension KeepTalkingWorkspacePlanner {
                             result = "Error: web search failed — \(error.localizedDescription)"
                         }
 
-                    case KeepTalkingClient.webFetchFunctionName:
+                    case KeepTalkingOrchestrationActuator.webFetchFunctionName:
                         let raw = (string(args["url"]) ?? "")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         guard let url = URL(string: raw),

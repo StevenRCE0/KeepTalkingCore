@@ -2,20 +2,6 @@ import Foundation
 import NIOConcurrencyHelpers
 import Observation
 
-/// An event signal with a synchronously readable current value.
-///
-/// Subscribing replays `current` before any later emission. The value is the
-/// one place a lock survives: an actor cannot offer a synchronous read, so an
-/// `NIOLockedValueBox` guards it — and `send` writes the value and yields
-/// the emission inside the same critical section, so replay, emissions and
-/// `current` can never disagree about order.
-///
-/// The signal is also `Observable`: reading ``current`` inside a SwiftUI body
-/// or a `withObservationTracking` closure registers a dependency, and every
-/// `send` that changes the value invalidates it. Observation sees only the
-/// *latest* value — it is the right seam for "render the current state", while
-/// ``observe(_:)`` and ``values`` remain the seam for "every transition, in
-/// order".
 public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservable, Observable, Sendable {
     public typealias Subscription = KeepTalkingSignalSubscription
 
@@ -27,18 +13,12 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
         state = NIOLockedValueBox(initial)
     }
 
-    /// The last value sent (or the initial one). Observation-tracked.
     public var current: Value {
         registrar.access(self, keyPath: \.current)
         return state.withLockedValue { $0 }
     }
 
-    /// Tells Observation that `current` changed. Called *after* the lock is
-    /// released, never inside it: an observer's `onChange` runs inline on the
-    /// producer's thread, and host code there must be free to read `current`
-    /// (or call back into the client) without deadlocking on the box. A
-    /// notification that lands a beat after the write loses nothing — every
-    /// Observation consumer re-reads `current` rather than receiving a value.
+    // Call only after releasing the lock: onChange runs inline on the producer and may read current.
     private func notifyObservers() {
         registrar.willSet(self, keyPath: \.current)
         registrar.didSet(self, keyPath: \.current)
@@ -61,7 +41,6 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
         }
     }
 
-    /// Replaces `current` and emits it. SDK producers only.
     func send(_ value: Value) {
         state.withLockedValue { current in
             current = value
@@ -70,8 +49,6 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
         notifyObservers()
     }
 
-    /// Atomically transforms `current` under the lock, emitting and notifying
-    /// observers only when `emit` is true.
     @discardableResult
     func mutate<Result>(
         _ body: (inout Value) -> (result: Result, emit: Bool)
@@ -91,7 +68,6 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
 }
 
 extension KeepTalkingStateSignal where Value: Equatable {
-    /// Emits only when `value` differs from `current`. Returns whether it did.
     @discardableResult
     func send(ifChanged value: Value) -> Bool {
         let changed: Bool = state.withLockedValue { current in

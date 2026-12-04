@@ -42,7 +42,6 @@ public struct KeepTalkingImageEncodingTarget: Sendable, Hashable {
     public var maxBytes: Int?
     public var minPixelSize: Int
     public var minJPEGQuality: Double
-    /// Types that may pass through as they are; empty accepts any image type.
     public var acceptedMIMETypes: Set<String>
 
     public init(
@@ -82,10 +81,6 @@ public enum KeepTalkingImageDownscaler {
         registered.withLockedValue { $0 = downscaler }
     }
 
-    /// Normalisation for images entering a run's messages: wide enough for
-    /// every provider policy, small enough that history and checkpoints don't
-    /// carry camera-sized payloads. Connectors fit each request to their own
-    /// `AIImageInputPolicy` on top of this.
     static let modelInputTarget = KeepTalkingImageEncodingTarget(
         maxPixelSize: 2048,
         maxBytes: 12 * 1024 * 1024,

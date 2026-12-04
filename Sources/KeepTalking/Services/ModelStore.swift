@@ -20,11 +20,6 @@ public enum KeepTalkingStoreJournal: Sendable, Equatable {
     /// Leave the file's journal mode as it is.
     case unchanged
 
-    /// WAL everywhere but iOS. There, a WAL connection keeps a shared lock on
-    /// the `-shm` file while idle — a lock in the App Group container that
-    /// `KeepTalkingDatabaseActivity` cannot see and the host cannot hold a
-    /// suspension assertion for — and whether the system kills for it is
-    /// unverified.
     public static var platformDefault: Self {
         #if os(iOS)
         .unchanged
@@ -43,8 +38,6 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
     private let manager: FluentManager
     private let databaseID: DatabaseID
     private let logger: Logger
-    /// Guards against shutting the manager down twice — once explicitly and
-    /// again from `deinit`.
     private let hasShutDown = NIOLockedValueBox(false)
 
     /// Construction is synchronous and does NO I/O — it registers databases,
@@ -64,7 +57,6 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         databaseFileName: String? = nil,
         databaseID: DatabaseID = .sqlite,
         journal: KeepTalkingStoreJournal = .platformDefault,
-        gate: KeepTalkingDatabaseGateConfiguration = .automatic,
         logger: Logger = .init(label: "KeepTalking.ModelStore")
     ) throws {
         let resolvedURL = databaseURL ?? Self.defaultDatabaseURL(for: databaseFileName)
@@ -74,7 +66,6 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         self.journal = journal
         self.logger = logger
         self.manager = FluentManager(
-            gate: gate,
             logger: .init(label: "KeepTalking.FluentManager")
         )
         Self.configure(
@@ -91,7 +82,6 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         databaseFileName: String? = nil,
         databaseID: DatabaseID = .sqlite,
         journal: KeepTalkingStoreJournal = .platformDefault,
-        gate: KeepTalkingDatabaseGateConfiguration = .automatic,
         logger: Logger = .init(label: "KeepTalking.ModelStore")
     ) async throws -> KeepTalkingModelStore {
         let store = try KeepTalkingModelStore(
@@ -99,7 +89,6 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             databaseFileName: databaseFileName,
             databaseID: databaseID,
             journal: journal,
-            gate: gate,
             logger: logger
         )
         do {
@@ -148,8 +137,6 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         on sql: any SQLDatabase,
         setting mode: String? = nil
     ) async throws -> String {
-        // The pragma answers with one row either way; the value is an
-        // identifier, never a bind parameter.
         let statement: SQLQueryString =
             mode.map { "PRAGMA journal_mode = \(unsafeRaw: $0)" } ?? "PRAGMA journal_mode"
         guard let row = try await sql.raw(statement).first() else {
@@ -298,9 +285,8 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
 
     /// Synchronous, like `KeepTalkingModelStore.init` — see its note. Call
     /// `migrate()` before querying, or use `make()`.
-    public init(gate: KeepTalkingDatabaseGateConfiguration = .automatic) {
+    public init() {
         manager = FluentManager(
-            gate: gate,
             logger: .init(label: "KeepTalking.InMemoryStore")
         )
         KeepTalkingModelStore.configure(
@@ -310,10 +296,8 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
         )
     }
 
-    public static func make(
-        gate: KeepTalkingDatabaseGateConfiguration = .automatic
-    ) async throws -> KeepTalkingInMemoryStore {
-        let store = KeepTalkingInMemoryStore(gate: gate)
+    public static func make() async throws -> KeepTalkingInMemoryStore {
+        let store = KeepTalkingInMemoryStore()
         do {
             try await store.migrate()
         } catch {

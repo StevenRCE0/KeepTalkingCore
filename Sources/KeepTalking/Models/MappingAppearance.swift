@@ -26,8 +26,6 @@ public struct KeepTalkingMappingAppearance: Codable, Hashable, Sendable {
         self.avatar = avatar
     }
 
-    /// True when nothing is set — such an appearance is stored as no
-    /// appearance at all.
     public var isEmpty: Bool {
         color.isEmpty && icon.isEmpty && avatar == nil
     }
@@ -72,15 +70,12 @@ public struct KeepTalkingMappingAppearance: Codable, Hashable, Sendable {
         )
     }
 
-    /// What can travel inline, without blob syncing: everything but the
-    /// avatar. Nil when that leaves nothing.
     var withoutAvatar: Self? {
         var copy = normalized()
         copy.avatar = nil
         return copy.isEmpty ? nil : copy
     }
 
-    /// Blobs this appearance keeps alive.
     var blobIDs: Set<String> {
         avatar.map { [$0.blobID] } ?? []
     }
@@ -90,8 +85,6 @@ extension KeepTalkingMappingAppearance {
     /// One value, optionally restricted to some platforms.
     public struct Variant<Value: Codable & Hashable & Sendable>: Codable, Hashable, Sendable {
         public let value: Value
-        /// Nil applies everywhere. Kept sorted and unique, so equal variants
-        /// encode identically.
         public let platforms: Set<KeepTalkingPlatform>?
 
         /// An empty set would apply nowhere; it means "everywhere" instead.

@@ -1,18 +1,18 @@
 import AIProxy
 import Foundation
 
-extension KeepTalkingClient {
-    func toolNameForChatText(
+extension KeepTalkingOrchestrationActuator {
+    static func toolNameForChatText(
         _ toolCall: AIToolCall,
         routesByFunctionName: [String: KeepTalkingAgentToolRoute],
         skillNameByActionID: [UUID: String],
         nodeAliasResolver: ((UUID) -> String?)? = nil
     ) -> String {
         let functionName = toolCall.name
-        if functionName == Self.contextAttachmentListingToolFunctionName {
+        if functionName == contextAttachmentListingToolFunctionName {
             return "list context files"
         }
-        if functionName == Self.resourceReadToolFunctionName {
+        if functionName == resourceReadToolFunctionName {
             let arguments = try? decodeToolArguments(toolCall.argumentsJSON)
             switch arguments?["mode"]?.stringValue {
                 case "native":
@@ -23,22 +23,22 @@ extension KeepTalkingClient {
                     return "inspect context file metadata"
             }
         }
-        if functionName == Self.contextAttachmentUpdateMetadataToolFunctionName {
+        if functionName == contextAttachmentUpdateMetadataToolFunctionName {
             return "update context file metadata"
         }
-        if functionName == Self.searchThreadsToolFunctionName {
+        if functionName == searchThreadsToolFunctionName {
             return "search thread memory"
         }
-        if functionName == Self.workspaceSnapshotToolFunctionName {
+        if functionName == workspaceSnapshotToolFunctionName {
             return "read the workspace"
         }
-        if functionName == Self.workspaceMutateToolFunctionName {
+        if functionName == workspaceMutateToolFunctionName {
             return "edit the workspace"
         }
-        if functionName == Self.createActionToolFunctionName {
+        if functionName == createActionToolFunctionName {
             return "request action creation"
         }
-        if functionName == Self.evaluateJSToolFunctionName {
+        if functionName == evaluateJSToolFunctionName {
             return "evaluate JavaScript"
         }
         guard let route = routesByFunctionName[functionName] else {
@@ -110,7 +110,7 @@ extension KeepTalkingClient {
         }
     }
 
-    func friendlyToolCallPhrase(
+    static func friendlyToolCallPhrase(
         toolName: String,
         ownerNodeID: UUID?,
         actionID: UUID?,
@@ -147,7 +147,7 @@ extension KeepTalkingClient {
         return collapsed
     }
 
-    func routeKind(_ route: KeepTalkingAgentToolRoute?) -> String {
+    static func routeKind(_ route: KeepTalkingAgentToolRoute?) -> String {
         guard let route else {
             return "unknown"
         }
@@ -161,7 +161,7 @@ extension KeepTalkingClient {
         }
     }
 
-    func actionDisplayName(
+    static func actionDisplayName(
         for definition: KeepTalkingActionToolDefinition,
         route: KeepTalkingAgentToolRoute?,
         skillNameByActionID: [UUID: String]
@@ -213,7 +213,7 @@ extension KeepTalkingClient {
         }
     }
 
-    func nodeDisplayName(
+    static func nodeDisplayName(
         _ nodeID: UUID,
         nodeAliasResolver: ((UUID) -> String?)? = nil
     ) -> String {
@@ -223,7 +223,7 @@ extension KeepTalkingClient {
         ).primary()
     }
 
-    func skillNamesByActionID(
+    static func skillNamesByActionID(
         routesByFunctionName: [String: KeepTalkingAgentToolRoute]
     ) -> [UUID: String] {
         var names: [UUID: String] = [:]

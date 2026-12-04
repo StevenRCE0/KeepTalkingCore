@@ -17,9 +17,6 @@ public enum ScopeResolver {
             case .skill(let bundle):
                 let dirPath = bundle.directory?.path ?? ""
 
-                // Only parameters explicitly declared in `requiredFiles` or
-                // `requiredDirectories` receive filesystem grants; arbitrary
-                // `/`-prefixed strings (API paths, regexes, etc.) stay env vars.
                 let requiredFiles = Set(bundle.requiredFiles)
                 let requiredDirectories = Set(bundle.requiredDirectories)
 
@@ -33,10 +30,6 @@ public enum ScopeResolver {
                     return !isGrantedFile && !isGrantedDirectory
                 }
 
-                // A path the user supplied for a kt_require_file label becomes an
-                // executable file resource, so the skill can actually run a tool the
-                // user pointed at (e.g. a `uv` binary outside the default exec
-                // allowlist). Directory-granted paths stay read-only scopes.
                 let fileGranted =
                     bundle.parameters
                     .filter { requiredFiles.contains($0.key) && $0.value.hasPrefix("/") }
@@ -171,7 +164,6 @@ public enum ScopeResolver {
         additionalGrants: [KeepTalkingActionGrant] = [],
         callerScope: KeepTalkingActionScope = .all
     ) -> KeepTalkingActionDescriptor {
-        // Start with the action's explicit descriptor, fall back to implicit
         let base =
             action.descriptor
             ?? implicitDescriptor(for: action)

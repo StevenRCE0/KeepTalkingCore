@@ -14,14 +14,12 @@ import Foundation
 /// identifiers the transport reports, which any manager in the app can
 /// retrieve.
 final class KeepTalkingIrohBluetoothIdentityReader: NSObject, @unchecked Sendable {
-    /// `IROH_SERVICE_UUID` and `IROH_IDENTITY_CHAR_UUID` in the vendored crate.
     static var serviceUUID: CBUUID { CBUUID(string: "69726F01-8E45-4C2C-B3A5-331F3098B5C2") }
     static var identityUUID: CBUUID { CBUUID(string: "69726F06-8E45-4C2C-B3A5-331F3098B5C2") }
     static let identityLength = 32
 
     private let queue = DispatchQueue(label: "keeptalking.iroh.bluetooth-identity")
     private var manager: CBCentralManager?
-    // Confined to `queue`.
     private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var reads: [UUID: Read] = [:]
 

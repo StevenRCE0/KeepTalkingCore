@@ -24,36 +24,46 @@ struct AliasSharingWireTests {
         let alice = try await makeNode()
         let bob = try await makeNode()
         try await know([alice, bob])
-        try await KeepTalkingClient.setAlias(
-            "Ada", for: .node(alice.nodeID), scopeContextID: contextID, on: alice.database)
+        try await KeepTalkingNodesActuator.setAlias(
+            "Ada", for: .node(alice.nodeID), scopeContextID: contextID)(alice.database)
 
-        let push = try await alice.client.ownAliasPush()
-        #expect(push.alias.name == "Ada")
-        #expect(push.alias.contextID == contextID)
-        try await bob.client.handleIncomingContextSyncEnvelope(.aliasPush(push))
-        #expect(try await suggestion(on: bob, from: alice, in: contextID)?.alias.name == "Ada")
-        #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
+        try await withKeepTalkingClient(alice.client.context) { kt in
+            let push = try await KeepTalkingNodesActuator.ownAliasPush()(kt)
+            #expect(push.alias.name == "Ada")
+            #expect(push.alias.contextID == contextID)
+            try await withKeepTalkingClient(bob.client.context) { kt in
+                try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
+                #expect(try await suggestion(on: bob, from: alice, in: contextID)?.alias.name == "Ada")
+                #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
 
-        // The summary exchange carries the requester's alias up and the
-        // responder's back.
-        try await KeepTalkingClient.setAlias(
-            "Bea", for: .node(bob.nodeID), scopeContextID: contextID, on: bob.database)
-        try await KeepTalkingClient.setAlias(
-            "Adeline", for: .node(alice.nodeID), scopeContextID: contextID, on: alice.database)
-        let result = try await alice.client.executeContextSyncSummaryRequest(
-            KeepTalkingContextSyncSummaryRequest(
-                context: contextID,
-                requester: bob.nodeID,
-                recipient: alice.nodeID,
-                alias: try await bob.client.ownScopedAlias()
-            )
-        )
-        #expect(result.alias?.name == "Adeline")
-        #expect(try await suggestion(on: alice, from: bob, in: contextID)?.alias.name == "Bea")
+                // The summary exchange carries the requester's alias up and the
+                // responder's back.
+                try await KeepTalkingNodesActuator.setAlias(
+                    "Bea", for: .node(bob.nodeID), scopeContextID: contextID)(bob.database)
+                try await KeepTalkingNodesActuator.setAlias(
+                    "Adeline", for: .node(alice.nodeID), scopeContextID: contextID)(alice.database)
+                let alias = try await KeepTalkingNodesActuator.ownScopedAlias()(kt)
+                let result = try await withKeepTalkingClient(alice.client.context) { kt in
+                    try await KeepTalkingSyncActuator.executeContextSyncSummaryRequest(
+                        KeepTalkingContextSyncSummaryRequest(
+                            context: contextID,
+                            requester: bob.nodeID,
+                            recipient: alice.nodeID,
+                            alias: alias
+                        )
+                    )(kt)
+                }
+                #expect(result.alias?.name == "Adeline")
+                #expect(try await suggestion(on: alice, from: bob, in: contextID)?.alias.name == "Bea")
 
-        try await bob.client.absorbSummarySets(result, pages: pages(from: alice))
-        #expect(try await suggestion(on: bob, from: alice, in: contextID)?.alias.name == "Adeline")
-        await shutdown([alice, bob])
+                try await KeepTalkingSyncActuator.absorbSummarySets(
+                    result,
+                    pages: pages(from: alice)
+                )(kt)
+            }
+            #expect(try await suggestion(on: bob, from: alice, in: contextID)?.alias.name == "Adeline")
+            await shutdown([alice, bob])
+        }
     }
 
     @Test("not sharing the scoped alias here sends an empty one, which clears it")
@@ -61,18 +71,27 @@ struct AliasSharingWireTests {
         let alice = try await makeNode()
         let bob = try await makeNode()
         try await know([alice, bob])
-        try await KeepTalkingClient.setAlias(
-            "Ada", for: .node(alice.nodeID), scopeContextID: contextID, on: alice.database)
-        try await bob.client.handleIncomingContextSyncEnvelope(.aliasPush(try await alice.client.ownAliasPush()))
+        try await KeepTalkingNodesActuator.setAlias(
+            "Ada", for: .node(alice.nodeID), scopeContextID: contextID)(alice.database)
+        let firstPush = try await withKeepTalkingClient(alice.client.context) { kt in
+            try await KeepTalkingNodesActuator.ownAliasPush()(kt)
+        }
+        try await withKeepTalkingClient(bob.client.context) { kt in
+            try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(firstPush))(kt)
+        }
         #expect(try await suggestion(on: bob, from: alice, in: contextID) != nil)
 
-        try await KeepTalkingClient.setAliasShared(
-            false, .scoped, in: contextID, localNodeID: alice.nodeID, on: alice.database)
-        let push = try await alice.client.ownAliasPush()
-        #expect(push.alias.isEmpty)
-        try await bob.client.handleIncomingContextSyncEnvelope(.aliasPush(push))
-        #expect(try await suggestion(on: bob, from: alice, in: contextID) == nil)
-        await shutdown([alice, bob])
+        try await KeepTalkingNodesActuator.setAliasShared(
+            false, .scoped, in: contextID, localNodeID: alice.nodeID)(alice.database)
+        try await withKeepTalkingClient(alice.client.context) { kt in
+            let push = try await KeepTalkingNodesActuator.ownAliasPush()(kt)
+            #expect(push.alias.isEmpty)
+            try await withKeepTalkingClient(bob.client.context) { kt in
+                try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
+            }
+            #expect(try await suggestion(on: bob, from: alice, in: contextID) == nil)
+            await shutdown([alice, bob])
+        }
     }
 
     // MARK: - Global, in node status
@@ -85,7 +104,7 @@ struct AliasSharingWireTests {
         try await saveNodes([bob, carol], on: alice.database)
         try await relate(alice.nodeID, to: bob, .trusted([KeepTalkingContext(id: contextID)]), on: alice.database)
         try await relate(alice.nodeID, to: carol, .pending, on: alice.database)
-        try await KeepTalkingClient.setAlias("Ada", for: .node(alice.nodeID), on: alice.database)
+        try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
 
         let toBob = try await status(from: alice, to: bob)
         #expect(toBob.alias?.name == "Ada")
@@ -94,8 +113,8 @@ struct AliasSharingWireTests {
         #expect(try await status(from: alice, to: carol).alias == nil)
 
         // Not shared in this context: nothing said, so nothing cleared.
-        try await KeepTalkingClient.setAliasShared(
-            false, .global, in: contextID, localNodeID: alice.nodeID, on: alice.database)
+        try await KeepTalkingNodesActuator.setAliasShared(
+            false, .global, in: contextID, localNodeID: alice.nodeID)(alice.database)
         #expect(try await status(from: alice, to: bob).alias == nil)
         await shutdown([alice])
     }
@@ -111,18 +130,30 @@ struct AliasSharingWireTests {
             try await relate(alice.nodeID, to: recipient.nodeID, .trusted([context]), on: alice.database)
         }
         try await relate(bob.nodeID, to: alice.nodeID, .trusted([context]), on: bob.database)
-        try await KeepTalkingClient.setAlias("Ada", for: .node(alice.nodeID), on: alice.database)
+        try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
 
-        try await bob.client.mergeDiscoveredNodeStatus(try await status(from: alice, to: bob.nodeID))
-        #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
+        try await withKeepTalkingClient(bob.client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try await status(from: alice, to: bob.nodeID)
+            )(kt)
+            #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
 
-        try await bob.client.mergeDiscoveredNodeStatus(try await status(from: alice, to: bob.nodeID), sealed: true)
-        #expect(try await suggestion(on: bob, from: alice, in: nil)?.alias.name == "Ada")
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try await status(from: alice, to: bob.nodeID),
+                sealed: true
+            )(kt)
+            #expect(try await suggestion(on: bob, from: alice, in: nil)?.alias.name == "Ada")
 
-        // Carol doesn't trust Alice back.
-        try await carol.client.mergeDiscoveredNodeStatus(try await status(from: alice, to: carol.nodeID), sealed: true)
-        #expect(try await suggestion(on: carol, from: alice, in: nil) == nil)
-        await shutdown([alice, bob, carol])
+            // Carol doesn't trust Alice back.
+            try await withKeepTalkingClient(carol.client.context) { kt in
+                try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                    try await status(from: alice, to: carol.nodeID),
+                    sealed: true
+                )(kt)
+            }
+            #expect(try await suggestion(on: carol, from: alice, in: nil) == nil)
+            await shutdown([alice, bob, carol])
+        }
     }
 
     @Test("once the global alias is gone, an empty one goes out and clears it")
@@ -133,16 +164,21 @@ struct AliasSharingWireTests {
         let context = KeepTalkingContext(id: contextID)
         try await relate(alice.nodeID, to: bob.nodeID, .trusted([context]), on: alice.database)
         try await relate(bob.nodeID, to: alice.nodeID, .trusted([context]), on: bob.database)
-        try await KeepTalkingClient.setAlias("Ada", for: .node(alice.nodeID), on: alice.database)
-        try await bob.client.mergeDiscoveredNodeStatus(try await status(from: alice, to: bob.nodeID), sealed: true)
-        #expect(try await suggestion(on: bob, from: alice, in: nil) != nil)
+        try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
+        try await withKeepTalkingClient(bob.client.context) { kt in
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
+                try await status(from: alice, to: bob.nodeID),
+                sealed: true
+            )(kt)
+            #expect(try await suggestion(on: bob, from: alice, in: nil) != nil)
 
-        try await KeepTalkingClient.setAlias(nil, for: .node(alice.nodeID), on: alice.database)
-        let cleared = try await status(from: alice, to: bob.nodeID)
-        #expect(cleared.alias?.isEmpty == true)
-        try await bob.client.mergeDiscoveredNodeStatus(cleared, sealed: true)
-        #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
-        await shutdown([alice, bob])
+            try await KeepTalkingNodesActuator.setAlias(nil, for: .node(alice.nodeID))(alice.database)
+            let cleared = try await status(from: alice, to: bob.nodeID)
+            #expect(cleared.alias?.isEmpty == true)
+            try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(cleared, sealed: true)(kt)
+            #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
+            await shutdown([alice, bob])
+        }
     }
 
     // MARK: - Avatars
@@ -158,48 +194,58 @@ struct AliasSharingWireTests {
         try await bob.client.connect()
 
         let avatar = Data("an avatar".utf8)
-        let blobID = try await alice.client.storeBlob(avatar, mimeType: "image/png", pathExtension: "png")
-        try await KeepTalkingClient.setAppearance(
+        let blobID = try await KeepTalkingTransferActuator.storeBlob(
+            avatar,
+            mimeType: "image/png",
+            pathExtension: "png",
+            blobStore: alice.client.blobStore
+        )(alice.database)
+        try await KeepTalkingNodesActuator.setAppearance(
             KeepTalkingMappingAppearance(avatar: .init(blobID: blobID)),
             for: .node(alice.nodeID),
             scopeContextID: contextID,
-            on: alice.database,
             blobStore: alice.client.blobStore
-        )
+        )(alice.database)
 
-        let push = try await alice.client.ownAliasPush()
-        #expect(push.alias.appearance?.avatar?.blobID == blobID)
-        try await bob.client.handleIncomingContextSyncEnvelope(.aliasPush(push))
-        #expect(try await bob.client.missingSuggestionAvatarBlobIDs() == [blobID])
+        try await withKeepTalkingClient(alice.client.context) { kt in
+            let push = try await KeepTalkingNodesActuator.ownAliasPush()(kt)
+            #expect(push.alias.appearance?.avatar?.blobID == blobID)
+            try await withKeepTalkingClient(bob.client.context) { kt in
+                try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
+                #expect(try await KeepTalkingNodesActuator.missingSuggestionAvatarBlobIDs()(kt) == [blobID])
+            }
 
-        let wanted = try #require(
-            blobEnvelopes(bobRoom).first {
-                if case .wanted(let items) = $0.step { return items.contains(.attachment(blobID: blobID)) }
-                return false
-            })
-        #expect(wanted.recipient == nil)
+            let wanted = try #require(
+                blobEnvelopes(bobRoom).first {
+                    if case .wanted(let items) = $0.step { return items.contains(.attachment(blobID: blobID)) }
+                    return false
+                })
+            #expect(wanted.recipient == nil)
 
-        // Alice holds it, so she offers it to Bob…
-        await alice.client.handleBlobTransferEnvelope(wanted)
-        let offer = try #require(
-            blobEnvelopes(aliceRoom).first {
-                if case .offer = $0.step { return $0.recipient == bob.nodeID }
-                return false
-            })
-        #expect(offer.step == .offer([.init(item: .attachment(blobID: blobID), byteCount: avatar.count)]))
+            // Alice holds it, so she offers it to Bob…
+            await KeepTalkingTransferActuator.handleBlobTransferEnvelope(wanted)(kt)
+            let offer = try #require(
+                blobEnvelopes(aliceRoom).first {
+                    if case .offer = $0.step { return $0.recipient == bob.nodeID }
+                    return false
+                })
+            #expect(offer.step == .offer([.init(item: .attachment(blobID: blobID), byteCount: avatar.count)]))
 
-        // …and Bob pulls it from her.
-        await bob.client.handleBlobTransferEnvelope(offer)
-        #expect(
-            blobEnvelopes(bobRoom).contains {
-                guard $0.recipient == alice.nodeID, case .pull(.attachment(blobID: blobID), _) = $0.step
-                else { return false }
-                return true
-            })
+            // …and Bob pulls it from her.
+            await withKeepTalkingClient(bob.client.context) { kt in
+                await KeepTalkingTransferActuator.handleBlobTransferEnvelope(offer)(kt)
+            }
+            #expect(
+                blobEnvelopes(bobRoom).contains {
+                    guard $0.recipient == alice.nodeID, case .pull(.attachment(blobID: blobID), _) = $0.step
+                    else { return false }
+                    return true
+                })
 
-        alice.client.disconnect()
-        bob.client.disconnect()
-        await shutdown([alice, bob])
+            alice.client.disconnect()
+            bob.client.disconnect()
+            await shutdown([alice, bob])
+        }
     }
 
     // MARK: - Helpers
@@ -244,10 +290,12 @@ struct AliasSharingWireTests {
     }
 
     private func status(from node: Node, to recipient: UUID) async throws -> KeepTalkingNodeStatus {
-        try await node.client.currentNodeStatus(
-            context: KeepTalkingContext(id: contextID),
-            recipientNodeID: recipient
-        )
+        return try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingNodesActuator.currentNodeStatus(
+                context: KeepTalkingContext(id: contextID),
+                recipientNodeID: recipient
+            )(kt)
+        }
     }
 
     /// What `node` keeps of what `sender` shared, in exactly that scope.
@@ -264,10 +312,19 @@ struct AliasSharingWireTests {
     }
 
     private func pages(from responder: Node) -> KeepTalkingContextSyncSetPages {
-        let client = responder.client
+        let context = responder.client.context
+
         return KeepTalkingContextSyncSetPages(
-            sideNotes: { try await client.executeSideNotesPageRequest($0) },
-            messageDeletions: { try await client.executeMessageDeletionsPageRequest($0) }
+            sideNotes: { request in
+                try await withKeepTalkingClient(context) { kt in
+                    try await KeepTalkingSyncActuator.executeSideNotesPageRequest(request)(kt)
+                }
+            },
+            messageDeletions: { request in
+                try await withKeepTalkingClient(context) { kt in
+                    try await KeepTalkingSyncActuator.executeMessageDeletionsPageRequest(request)(kt)
+                }
+            }
         )
     }
 

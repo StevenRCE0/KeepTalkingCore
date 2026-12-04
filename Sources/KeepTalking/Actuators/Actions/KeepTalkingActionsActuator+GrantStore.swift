@@ -1,0 +1,459 @@
+import FluentKit
+import Foundation
+
+extension KeepTalkingActionsActuator {
+    @KeepTalkingOperation
+    private static func preferredTrustedRelation(
+        _ database: any Database,
+        from fromNodeID: UUID,
+        to toNodeID: UUID,
+        allowing context: KeepTalkingContext? = nil,
+        eligibility: KeepTalkingRelationEligibility = .trustedOnly
+    ) async throws -> KeepTalkingNodeRelation? {
+        try await trustedRelations(
+            from: fromNodeID,
+            to: toNodeID,
+            allowing: context,
+            eligibility: eligibility
+        )(database).first
+    }
+
+    @KeepTalkingOperation
+    private static func trustedRelations(
+        _ database: any Database,
+        from fromNodeID: UUID,
+        to toNodeID: UUID,
+        allowing context: KeepTalkingContext? = nil,
+        eligibility: KeepTalkingRelationEligibility = .trustedOnly
+    ) async throws -> [KeepTalkingNodeRelation] {
+        return try await KeepTalkingNodeRelation.rows(from: fromNodeID, to: toNodeID, on: database)
+            .filter { relation in
+                switch eligibility {
+                    case .trustedOnly:
+                        return relation.relationship.isTrustedOrOwner
+                            && relation.relationship.allows(context: context)
+                    case .grantStaging:
+                        return relation.relationship.allowsGrantStaging(context: context)
+                }
+            }
+    }
+
+    @KeepTalkingOperation
+    private static func resolveGrantHostNode(
+        _ database: any Database,
+        for action: KeepTalkingAction,
+        authorizingNode: KeepTalkingNode
+    ) async throws -> KeepTalkingNode {
+        let actionID = try action.requireID()
+        let authorizingNodeID = try authorizingNode.requireID()
+
+        guard let hostNodeID = action.$node.id else {
+            throw KeepTalkingClientError.actionNotHostedLocally(actionID)
+        }
+        if hostNodeID == authorizingNodeID {
+            return authorizingNode
+        }
+
+        guard
+            let ownershipRelation = try await KeepTalkingNodeRelation.strongest(
+                from: authorizingNodeID,
+                to: hostNodeID,
+                on: database
+            ),
+            ownershipRelation.relationship == .owner,
+            let hostNode = try await KeepTalkingNode.find(hostNodeID, on: database)
+        else {
+            throw KeepTalkingClientError.actionNotHostedLocally(actionID)
+        }
+
+        return hostNode
+    }
+
+    static func mergedApprovingContext(
+        current: KeepTalkingNodeRelationApprovingContext?,
+        requestedScope: KeepTalkingActionPermissionScope
+    ) -> KeepTalkingNodeRelationApprovingContext {
+        switch requestedScope {
+            case .all:
+                return .all
+            case .context(let approvingContext):
+                switch current {
+                    case .all:
+                        return .contexts([approvingContext])
+                    case .contexts(let originalContexts):
+                        guard !originalContexts.contains(approvingContext) else {
+                            return .contexts(originalContexts)
+                        }
+                        return .contexts(originalContexts + [approvingContext])
+                    case nil:
+                        return .contexts([approvingContext])
+                }
+        }
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func grantActionPermission(
+        _ database: any Database,
+        actionID: UUID,
+        toNodeID: UUID,
+        scope: KeepTalkingActionPermissionScope,
+        grantScope: KeepTalkingActionScope? = nil,
+        eligibility: KeepTalkingRelationEligibility = .trustedOnly,
+        node: KeepTalkingNode,
+        callbackForBroadcasting: (@Sendable (String) async -> Void)? = nil
+    ) async throws {
+        guard let action = try await KeepTalkingAction.find(actionID, on: database) else {
+            throw KeepTalkingClientError.actionNotHostedLocally(actionID)
+        }
+        let hostNode = try await resolveGrantHostNode(
+            for: action,
+            authorizingNode: node
+        )(database)
+        let grantContext: KeepTalkingContext? = {
+            switch scope {
+                case .all:
+                    return nil
+                case .context(let context):
+                    return context
+            }
+        }()
+
+        guard
+            let hostNodeID = hostNode.id,
+            let relation = try await preferredTrustedRelation(
+                from: hostNodeID,
+                to: toNodeID,
+                allowing: grantContext,
+                eligibility: eligibility
+            )(database)
+        else {
+            throw KeepTalkingClientError.relationNotTrustedOrOwned(toNodeID)
+        }
+
+        let existingRelation = try await relation.$actionRelations.query(on: database)
+            .filter(\.$action.$id == actionID)
+            .first()
+
+        if let targetActionRelation = existingRelation {
+            targetActionRelation.approvingContext = mergedApprovingContext(
+                current: targetActionRelation.approvingContext,
+                requestedScope: scope
+            )
+            if let grantScope {
+                targetActionRelation.permission = grantScope
+            }
+            try await targetActionRelation.update(on: database)
+        } else {
+            let newRelation: KeepTalkingNodeRelationActionRelation
+            switch scope {
+                case .all:
+                    newRelation = try .init(
+                        relation: relation,
+                        action: action,
+                        approvingContext: .all,
+                        permission: grantScope
+                    )
+                case .context(let approvingContext):
+                    newRelation = try .init(
+                        relation: relation,
+                        action: action,
+                        approvingContext: .contexts([approvingContext]),
+                        permission: grantScope
+                    )
+            }
+            try await newRelation.create(on: database)
+        }
+
+        await callbackForBroadcasting?(
+            "grant action=\(actionID.uuidString.lowercased()) to=\(toNodeID.uuidString.lowercased())"
+        )
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func grantActionPermission(
+        _ database: any Database,
+        transaction: KeepTalkingGrantTransaction,
+        node: KeepTalkingNode,
+        callbackForBroadcasting: (@Sendable (String) async -> Void)? = nil
+    ) async throws {
+        let entries = transaction.entries
+        guard !entries.isEmpty else { return }
+
+        try await database.transaction { database in
+            for entry in entries {
+                switch entry.change {
+                    case .grant(let scope):
+                        if let contextID = entry.key.contextID {
+                            try await stageActionPermissionWithTrustInvitation(
+                                contextID: contextID,
+                                actionID: entry.key.actionID,
+                                toNodeID: entry.key.nodeID,
+                                grantScope: scope,
+                                node: node
+                            )(database)
+                        } else {
+                            try await grantActionPermission(
+                                actionID: entry.key.actionID,
+                                toNodeID: entry.key.nodeID,
+                                scope: .all,
+                                grantScope: scope,
+                                node: node
+                            )(database)
+                        }
+                    case .revoke:
+                        let context: KeepTalkingContext?
+                        if let contextID = entry.key.contextID {
+                            context = try await KeepTalkingContextActuator.requireContext(
+                                contextID
+                            )(database)
+                        } else {
+                            context = nil
+                        }
+                        try await revokeActionPermission(
+                            actionID: entry.key.actionID,
+                            fromNodeID: entry.key.nodeID,
+                            context: context,
+                            eligibility: context == nil ? .trustedOnly : .grantStaging,
+                            node: node
+                        )(database)
+                }
+            }
+        }
+
+        await callbackForBroadcasting?(
+            "grant transaction entries=\(entries.count)"
+        )
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func stageActionPermissionWithTrustInvitation(
+        _ database: any Database,
+        contextID: UUID,
+        actionID: UUID,
+        toNodeID: UUID,
+        grantScope: KeepTalkingActionScope? = nil,
+        node: KeepTalkingNode,
+        callbackForBroadcasting: (@Sendable (String) async -> Void)? = nil
+    ) async throws {
+        let context = try await KeepTalkingContextActuator.requireContext(contextID)(database)
+        guard let action = try await KeepTalkingAction.find(actionID, on: database) else {
+            throw KeepTalkingClientError.actionNotHostedLocally(actionID)
+        }
+        let hostNode = try await resolveGrantHostNode(
+            for: action,
+            authorizingNode: node
+        )(database)
+        guard let hostNodeID = hostNode.id else {
+            throw KeepTalkingClientError.missingNode
+        }
+
+        let alreadyTrusted =
+            try await preferredTrustedRelation(
+                from: hostNodeID,
+                to: toNodeID,
+                allowing: context
+            )(database) != nil
+
+        if !alreadyTrusted {
+            try await KeepTalkingTrustActuator.upsertTrustInvitation(
+                contextID: contextID,
+                inviterNodeID: hostNodeID,
+                recipientNodeID: toNodeID,
+                direction: .outgoing,
+                status: .pending
+            )(database)
+        }
+
+        try await grantActionPermission(
+            actionID: actionID,
+            toNodeID: toNodeID,
+            scope: .context(context),
+            grantScope: grantScope,
+            eligibility: .grantStaging,
+            node: node,
+            callbackForBroadcasting: callbackForBroadcasting
+        )(database)
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func allowedActionScope(
+        _ database: any Database,
+        node: KeepTalkingNode,
+        action: KeepTalkingAction,
+        context: KeepTalkingContext?,
+        eligibility: KeepTalkingRelationEligibility = .trustedOnly
+    ) async throws -> KeepTalkingActionScope? {
+        guard let hostNodeID = action.$node.id else { return nil }
+        let nodeID = try node.requireID()
+        let actionID = try action.requireID()
+
+        let relationIDs = try await trustedRelations(
+            from: hostNodeID,
+            to: nodeID,
+            allowing: context,
+            eligibility: eligibility
+        )(database)
+        .compactMap(\.id)
+        guard !relationIDs.isEmpty else { return nil }
+
+        let directPermissions =
+            try await KeepTalkingNodeRelationActionRelation
+            .query(on: database)
+            .filter(\.$relation.$id ~~ relationIDs)
+            .filter(\.$action.$id, .equal, actionID)
+            .all()
+            .filter { $0.applicable(in: context) }
+            .map { $0.permission ?? .all }
+        let aliasPermissions = try await KeepTalkingNodesActuator.aliasGrantPermissions(
+            forActionID: actionID,
+            relationIDs: relationIDs,
+            context: context
+        )(database)
+        let permissions = directPermissions + aliasPermissions
+        guard !permissions.isEmpty else { return nil }
+        return KeepTalkingActionScope.union(permissions)
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func isActionGrantedToNode(
+        _ database: any Database,
+        node: KeepTalkingNode,
+        action: KeepTalkingAction,
+        context: KeepTalkingContext?,
+        selfNode: KeepTalkingNode
+    ) async throws -> Bool {
+        _ = try selfNode.requireID()
+        guard
+            let scope = try await allowedActionScope(
+                node: node,
+                action: action,
+                context: context
+            )(database)
+        else {
+            return false
+        }
+
+        return !scope.isDenied
+    }
+
+    @KeepTalkingOperation
+    private static func holdsAnyGrant(
+        _ database: any Database,
+        from hostNodeID: UUID,
+        to targetNodeID: UUID,
+        in context: KeepTalkingContext
+    ) async throws -> Bool {
+        let node = KeepTalkingNode(id: targetNodeID)
+        let hostedActions = try await KeepTalkingAction.query(on: database)
+            .filter(\.$node.$id == hostNodeID)
+            .all()
+
+        for action in hostedActions {
+            let scope = try await allowedActionScope(
+                node: node,
+                action: action,
+                context: context,
+                eligibility: .grantStaging
+            )(database)
+            if scope != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func revokeActionPermission(
+        _ database: any Database,
+        actionID: UUID,
+        fromNodeID: UUID,
+        context: KeepTalkingContext? = nil,
+        eligibility: KeepTalkingRelationEligibility = .trustedOnly,
+        node: KeepTalkingNode,
+        callbackForBroadcasting: (@Sendable (String) async -> Void)? = nil
+    ) async throws {
+        let hostNode = try await resolveGrantHostNode(
+            for: try await KeepTalkingAction.find(actionID, on: database)
+                ?? { throw KeepTalkingClientError.actionNotHostedLocally(actionID) }(),
+            authorizingNode: node
+        )(database)
+
+        guard
+            let hostNodeID = hostNode.id,
+            let relation = try await preferredTrustedRelation(
+                from: hostNodeID,
+                to: fromNodeID,
+                allowing: context,
+                eligibility: eligibility
+            )(database)
+        else {
+            throw KeepTalkingClientError.relationNotTrustedOrOwned(fromNodeID)
+        }
+
+        let actionRelations = try await relation.$actionRelations.query(on: database)
+            .filter(\.$action.$id == actionID)
+            .all()
+
+        for actionRelation in actionRelations {
+            try await actionRelation.delete(on: database)
+        }
+
+        try await KeepTalkingTrustActuator.reconcilePendingTrustInvitations(
+            from: hostNodeID,
+            to: fromNodeID,
+            in: context
+        )(database)
+
+        await callbackForBroadcasting?(
+            "revoke action=\(actionID.uuidString.lowercased()) from=\(fromNodeID.uuidString.lowercased())"
+        )
+    }
+
+    static func revokeCommits(
+        toNodeID: UUID,
+        contexts: [KeepTalkingContext]?,
+        lane: KeepTalkingGrantLane
+    ) -> [KeepTalkingGrantCommit] {
+        guard let contexts, !contexts.isEmpty else {
+            return [
+                .init(contextID: nil, toNodeID: toNodeID, change: .actionRevoked, lane: lane)
+            ]
+        }
+        return contexts.map {
+            .init(contextID: $0.id, toNodeID: toNodeID, change: .actionRevoked, lane: lane)
+        }
+    }
+
+    static func contexts(
+        of approvingContext: KeepTalkingNodeRelationApprovingContext?
+    ) -> [KeepTalkingContext]? {
+        switch approvingContext {
+            case .contexts(let contexts):
+                return contexts
+            case .all, nil:
+                return nil
+        }
+    }
+
+    @KeepTalkingOperation
+    private static func reconcilePendingTrustInvitations(
+        _ database: any Database,
+        forRelation relationID: UUID,
+        in contexts: [KeepTalkingContext]?
+    ) async throws {
+        try await withDatabase(database, lane: .background) { database in
+            guard let relation = try await KeepTalkingNodeRelation.find(relationID, on: database) else {
+                return
+            }
+
+            let targets: [KeepTalkingContext?] = contexts ?? [nil]
+            for context in targets {
+                try await KeepTalkingTrustActuator.reconcilePendingTrustInvitations(
+                    from: relation.$from.id,
+                    to: relation.$to.id,
+                    in: context
+                )(database)
+            }
+        }
+    }
+}

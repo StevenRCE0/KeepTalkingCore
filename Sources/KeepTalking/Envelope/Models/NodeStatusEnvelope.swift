@@ -15,7 +15,7 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onNodeStatus(
-        _ handler: @escaping @Sendable (KeepTalkingNodeStatus) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingNodeStatus) async throws -> Void
     ) {
         register(KeepTalkingNodeStatus.self, handler)
     }

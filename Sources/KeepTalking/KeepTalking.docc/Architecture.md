@@ -23,7 +23,7 @@ Two cross-cutting directories sit beside the stack rather than inside it: `Crypt
 
 The client owns the long-lived collaborators: the local store, the keychain, the execution managers, the blob store, and the agent coordinator. It holds the transport without owning it. It also owns the *push surface* — a set of signals (`envelopes`, `lifecycle`, `presence`, `contextSyncEvents`, `blobAvailabilityChanges`, `sideNoteChanges`, `actionCallActivities`, `agentRuns`, `voiceTranscriptLines`, and others; see <doc:Events>) through which everything asynchronous is reported. Hosts observe the client; they do not poll it.
 
-Bringing the transport up and registering local action executors are deliberately separate steps. ``KeepTalkingClient/connect()`` ensures the context row and its group secret exist, attaches the context's room on the process-wide transport, persists this node, and begins the maintenance and presence heartbeats — it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block the transport or trigger an auth prompt as a side effect of connecting. Hosts that want executors live call ``KeepTalkingClient/registerLocalActionsInExecutors()`` explicitly.
+Bringing the transport up and registering local action executors are deliberately separate steps. ``KeepTalkingClient/connect()`` ensures the context row and its group secret exist, attaches the context's room on the process-wide transport, persists this node, and begins the maintenance and presence heartbeats — it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block the transport or trigger an auth prompt as a side effect of connecting. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
 
 ### Client controllers
 
@@ -66,7 +66,7 @@ Domain models are retrofitted onto this protocol by extensions in `Envelope/Mode
 
 `Migrations/` holds the ordered schema migration list — mostly one create per table, plus the additive and drop steps the schema has accumulated since. They are internal by design: the schema is not part of the SDK's API. ``KeepTalkingModelStore`` registers that list and installs the message and attachment touch middleware that forward-only advances a context's `updatedAt` when a child row is written.
 
-Construction and migration are deliberately separate. ``KeepTalkingModelStore/init(databaseURL:databaseFileName:databaseID:journal:gate:logger:)`` is synchronous and does no I/O; ``KeepTalkingModelStore/migrate()`` applies the migrations and must complete before the store is queried. Splitting them means a caller that cannot `await` never has to bridge with a semaphore. Callers already in an async context use ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:gate:logger:)``, which does both. Hosts that need a different backing store conform to ``KeepTalkingLocalStore`` instead; ``KeepTalkingInMemoryStore`` is the non-persistent equivalent used by tests and previews.
+Construction and migration are deliberately separate. ``KeepTalkingModelStore/init(databaseURL:databaseFileName:databaseID:journal:logger:)`` is synchronous and does no I/O; ``KeepTalkingModelStore/migrate()`` applies the migrations and must complete before the store is queried. Splitting them means a caller that cannot `await` never has to bridge with a semaphore. Callers already in an async context use ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)``, which does both. Hosts that need a different backing store conform to ``KeepTalkingLocalStore`` instead; ``KeepTalkingInMemoryStore`` is the non-persistent equivalent used by tests and previews.
 
 ## The concurrency model
 
@@ -105,7 +105,7 @@ client.envelopes.observe { envelope in
 }
 
 try await client.connect()
-try await client.send("hello", in: config.contextID)
+try await KeepTalkingMessagingActuator.send("hello", in: config.contextID)(client.context)
 ```
 
 What that last line sets in motion:
@@ -271,8 +271,8 @@ The consequence for the model is one vocabulary and one path. Handles name files
 
 Every `Database` a store hands out is gated. An operation first takes a permit
 on a ``KeepTalkingDatabaseLane`` — `interactive`, `utility` or `background` —
-and only then runs; the lane comes from ``withDatabaseLane(_:_:)``
-or, absent that, from the task's priority. Each lane has a width, utility and
+and only then runs; the lane comes from ``withDatabase(_:lane:_:)-(_,_,KeepTalkingDatabaseActuator<T>)``,
+``withDatabaseLane(_:_:)``, or, absent that, from the task's priority. Each lane has a width, utility and
 background together can never take every connection, one writer runs at a
 time, and waiters are granted most-urgent-first. Sync, reconciliation and
 whole-context scans run on `background`; a page the user is looking at runs on
@@ -281,5 +281,3 @@ whole-context scans run on `background`; a page the user is looking at runs on
 A transaction holds one permit for its whole block and hands its closure the
 raw connection. ``KeepTalkingDatabaseActivity`` reports granted operations
 only, so a host's suspension guard sees held locks, not queued work.
-``KeepTalkingKeyedCoalescer`` gives hosts single-flight, trailing refreshes on
-a lane without holding a permit while they wait.

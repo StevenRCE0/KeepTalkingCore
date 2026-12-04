@@ -147,7 +147,7 @@ struct ModelCatalogTests {
     static func prompt(_ profile: AIModelProfile?) -> String {
         OpenAIConnector.keepTalkingSystemPrompt(
             OrchestrationPromptFactor.groupChat(
-                tools: KeepTalkingClient.promptToolNames,
+                tools: KeepTalkingOrchestrationActuator.promptToolNames,
                 contextTranscript: "Available actions:\n- action: X",
                 currentDate: "2026-09-28 10:00",
                 platform: "macOS",
@@ -161,7 +161,7 @@ struct ModelCatalogTests {
         let prompt = Self.prompt(AIModelProfile(supportsToolCalling: false, supportsAttachments: false))
         #expect(prompt.contains("cannot call tools"))
         #expect(prompt.contains("cannot read attachments"))
-        #expect(!prompt.contains(KeepTalkingClient.runActionToolFunctionName))
+        #expect(!prompt.contains(KeepTalkingOrchestrationActuator.runActionToolFunctionName))
         #expect(!prompt.contains("THREAD ANNOTATION"))
         #expect(prompt.contains("Available actions"))
     }
@@ -173,7 +173,7 @@ struct ModelCatalogTests {
         #expect(limited.contains("§ Model capabilities"))
         #expect(limited.contains("cannot read attachments"))
         #expect(limited.contains("about 128k tokens"))
-        #expect(limited.contains(KeepTalkingClient.runActionToolFunctionName))
+        #expect(limited.contains(KeepTalkingOrchestrationActuator.runActionToolFunctionName))
         #expect(AIPromptPresets.tokenCountDescription(1_000_000) == "1M")
         #expect(AIPromptPresets.tokenCountDescription(8192) == "8k")
     }

@@ -220,7 +220,7 @@ extension KeepTalkingSkillPlanner {
                             result = "User denied or skipped network access to \(host)."
                         }
 
-                    case KeepTalkingClient.webSearchFunctionName:
+                    case KeepTalkingOrchestrationActuator.webSearchFunctionName:
                         let query = (string(args["query"]) ?? "")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !query.isEmpty else {
@@ -238,7 +238,7 @@ extension KeepTalkingSkillPlanner {
                             result = "Error: web search failed — \(error.localizedDescription)"
                         }
 
-                    case KeepTalkingClient.webFetchFunctionName:
+                    case KeepTalkingOrchestrationActuator.webFetchFunctionName:
                         let raw = (string(args["url"]) ?? "")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         guard let url = URL(string: raw),
@@ -276,13 +276,6 @@ extension KeepTalkingSkillPlanner {
                             result = info.toolResult
 
                         case Self.shellTool:
-                            // The planner's general shell — used every turn to both
-                            // inspect the machine AND provision the env (installs,
-                            // venvs). Unsandboxed login shell. When a command reaches
-                            // the network, the model lists the hosts in `network_hosts`
-                            // and we take SETUP-time consent per host (separate from
-                            // runtime network) BEFORE running; a denied host blocks the
-                            // run — the user didn't consent to reaching it during setup.
                             let command = (string(args["command"]) ?? "")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
                             let purpose = string(args["purpose"]) ?? ""
@@ -315,8 +308,6 @@ extension KeepTalkingSkillPlanner {
                                     + "\(deniedSetupHost), or decline with kt_refuse (category \"blocked\")."
                                 break
                             }
-                            // Default cwd to a granted directory when the agent didn't
-                            // pass one, so installs land in the project the user pointed at.
                             let grantedDir =
                                 requiredDirectories
                                 .compactMap { collectedParameters[$0] }
@@ -487,7 +478,7 @@ extension KeepTalkingSkillPlanner {
                         finalized = true
                         result = "Done."
 
-                    case KeepTalkingClient.runActionToolFunctionName:
+                    case KeepTalkingOrchestrationActuator.runActionToolFunctionName:
                         if let actAgent {
                             let executions = try await actAgent.execute([call], model)
                             for exec in executions {
@@ -514,9 +505,6 @@ extension KeepTalkingSkillPlanner {
         // continuePlanning resumes from here instead of re-deriving it.
         persist()
 
-        // The plan is the skill's SANDBOX RESOURCE — its scope (env/dirs/files/
-        // network) and collected parameters. No per-operation command list: skills
-        // execute via kt_shell, and the seatbelt boundary comes from this scope.
         var planResult = KTSkillCommandPlan(
             skillActionID: run.skillActionID,
             skillName: skillName,

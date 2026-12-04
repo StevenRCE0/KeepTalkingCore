@@ -22,10 +22,11 @@ extension KeepTalkingEnvelopeHandlers {
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onEncryptedActionCatalogRequest(
-        _ handler: @escaping @Sendable (KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
+        _ handler:
+            @escaping @Sendable (KeepTalkingClientContext, KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
     ) {
-        register(KeepTalkingEncryptedActionCatalogRequestEnvelope.self) { envelope in
-            try await handler(envelope.payload)
+        register(KeepTalkingEncryptedActionCatalogRequestEnvelope.self) { kt, envelope in
+            try await handler(kt, envelope.payload)
         }
     }
 }

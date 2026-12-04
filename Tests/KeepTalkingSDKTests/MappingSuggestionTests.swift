@@ -13,15 +13,15 @@ struct MappingSuggestionTests {
     func storesPendingSuggestion() async throws {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
-            try await KeepTalkingClient.applySharedAlias(
-                shared(name: "Alice", revision: 10), from: peer, on: database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(name: "Alice", revision: 10), from: peer)(database)
 
             let resolution = try await lookup(on: database).resolve(.node(peer))
             #expect(resolution.alias == nil)
             #expect(resolution.suggestion?.name == "Alice")
             #expect(resolution.primary() == peer.friendlyName)
 
-            let pending = try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: nil, on: database)
+            let pending = try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: nil)(database)
             #expect(pending.map(\.target) == [.node(peer)])
         }
     }
@@ -31,21 +31,22 @@ struct MappingSuggestionTests {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
             #expect(
-                try await KeepTalkingClient.applySharedAlias(
-                    shared(name: "Alice", revision: 10), from: peer, on: database))
+                try await KeepTalkingNodesActuator.applySharedAlias(
+                    shared(name: "Alice", revision: 10), from: peer)(database))
             #expect(
-                !(try await KeepTalkingClient.applySharedAlias(
-                    shared(name: "Old", revision: 5), from: peer, on: database)))
+                !(try await KeepTalkingNodesActuator.applySharedAlias(
+                    shared(name: "Old", revision: 5), from: peer)(database)))
 
-            try await KeepTalkingClient.ignoreAliasSuggestion(for: .node(peer), scopeContextID: nil, on: database)
+            try await KeepTalkingNodesActuator.ignoreAliasSuggestion(for: .node(peer), scopeContextID: nil)(database)
             // A re-send with a newer revision but the same content stays reviewed.
             #expect(
-                !(try await KeepTalkingClient.applySharedAlias(
-                    shared(name: "Alice", revision: 20), from: peer, on: database)))
-            #expect(try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: nil, on: database).isEmpty)
+                !(try await KeepTalkingNodesActuator.applySharedAlias(
+                    shared(name: "Alice", revision: 20), from: peer)(database)))
+            #expect(try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: nil)(database).isEmpty)
 
             #expect(
-                try await KeepTalkingClient.applySharedAlias(shared(name: nil, revision: 30), from: peer, on: database))
+                try await KeepTalkingNodesActuator.applySharedAlias(shared(name: nil, revision: 30), from: peer)(
+                    database))
             #expect(try await aliasRows(for: peer, on: database).isEmpty)
         }
     }
@@ -55,11 +56,11 @@ struct MappingSuggestionTests {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
             let context = try await makeContext(on: database)
-            try await KeepTalkingClient.applySharedAlias(
+            try await KeepTalkingNodesActuator.applySharedAlias(
                 shared(name: "Alice", appearance: Appearance(color: [.init("#111111")]), revision: 1),
-                from: peer, on: database)
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Ally", revision: 1), from: peer, on: database)
+                from: peer)(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Ally", revision: 1), from: peer)(database)
 
             let lookup = try await lookup(on: database)
             let inContext = lookup.suggestion(for: .node(peer), in: context)
@@ -74,9 +75,10 @@ struct MappingSuggestionTests {
     func matchingOwnAliasArrivesReviewed() async throws {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
-            try await KeepTalkingClient.setAlias("Alice", for: .node(peer), on: database)
-            try await KeepTalkingClient.applySharedAlias(shared(name: "alice", revision: 1), from: peer, on: database)
-            #expect(try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: nil, on: database).isEmpty)
+            try await KeepTalkingNodesActuator.setAlias("Alice", for: .node(peer))(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(shared(name: "alice", revision: 1), from: peer)(
+                database)
+            #expect(try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: nil)(database).isEmpty)
         }
     }
 
@@ -88,24 +90,28 @@ struct MappingSuggestionTests {
             let peer = try await makeNode(on: database)
             let context = try await makeContext(on: database)
             let appearance = Appearance(icon: [.init(.emoji(value: "🦊"))])
-            try await KeepTalkingClient.applySharedAlias(
+            try await KeepTalkingNodesActuator.applySharedAlias(
                 shared(context: context, name: "Alice", appearance: appearance, revision: 1),
-                from: peer, on: database)
+                from: peer)(database)
 
             // Shared in a context, adopted in that context only.
-            try await KeepTalkingClient.acceptAliasSuggestion(for: .node(peer), scopeContextID: context, on: database)
+            try await KeepTalkingNodesActuator.acceptAliasSuggestion(for: .node(peer), scopeContextID: context)(
+                database)
             #expect(
-                try await KeepTalkingClient.alias(for: .node(peer), scopeContextID: context, on: database) == "Alice")
+                try await KeepTalkingNodesActuator.alias(for: .node(peer), scopeContextID: context)(database) == "Alice"
+            )
             #expect(
-                try await KeepTalkingClient.appearance(for: .node(peer), scopeContextID: context, on: database)
+                try await KeepTalkingNodesActuator.appearance(for: .node(peer), scopeContextID: context)(database)
                     == appearance)
-            #expect(try await KeepTalkingClient.alias(for: .node(peer), on: database) == nil)
-            #expect(try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: context, on: database).isEmpty)
-
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Alicia", revision: 2), from: peer, on: database)
+            #expect(try await KeepTalkingNodesActuator.alias(for: .node(peer))(database) == nil)
             #expect(
-                try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: context, on: database).count == 1)
+                try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: context)(database).isEmpty)
+
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Alicia", revision: 2), from: peer)(database)
+            #expect(
+                try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: context)(database).count == 1
+            )
         }
     }
 
@@ -113,8 +119,9 @@ struct MappingSuggestionTests {
     func acceptGlobalOnSameRow() async throws {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
-            try await KeepTalkingClient.applySharedAlias(shared(name: "Alice", revision: 1), from: peer, on: database)
-            try await KeepTalkingClient.acceptAliasSuggestion(for: .node(peer), scopeContextID: nil, on: database)
+            try await KeepTalkingNodesActuator.applySharedAlias(shared(name: "Alice", revision: 1), from: peer)(
+                database)
+            try await KeepTalkingNodesActuator.acceptAliasSuggestion(for: .node(peer), scopeContextID: nil)(database)
 
             let rows = try await aliasRows(for: peer, on: database)
             #expect(rows.count == 1)
@@ -129,25 +136,27 @@ struct MappingSuggestionTests {
             let context = try await makeContext(on: database)
             let alice = try await makeNode(on: database)
             let bob = try await makeNode(on: database)
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Alice", revision: 1), from: alice, on: database)
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Bob", revision: 1), from: bob, on: database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Alice", revision: 1), from: alice)(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Bob", revision: 1), from: bob)(database)
 
-            try await KeepTalkingClient.ignoreAllAliasSuggestions(scopeContextID: context, on: database)
-            #expect(try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: context, on: database).isEmpty)
+            try await KeepTalkingNodesActuator.ignoreAllAliasSuggestions(scopeContextID: context)(database)
+            #expect(
+                try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: context)(database).isEmpty)
             // Ignoring doesn't hide what they call themselves.
             #expect(try await lookup(on: database).suggestion(for: .node(alice), in: context)?.name == "Alice")
 
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Alicia", revision: 2), from: alice, on: database)
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Bobby", revision: 2), from: bob, on: database)
-            try await KeepTalkingClient.acceptAllAliasSuggestions(scopeContextID: context, on: database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Alicia", revision: 2), from: alice)(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Bobby", revision: 2), from: bob)(database)
+            try await KeepTalkingNodesActuator.acceptAllAliasSuggestions(scopeContextID: context)(database)
             #expect(
-                try await KeepTalkingClient.alias(for: .node(alice), scopeContextID: context, on: database) == "Alicia")
+                try await KeepTalkingNodesActuator.alias(for: .node(alice), scopeContextID: context)(database)
+                    == "Alicia")
             #expect(
-                try await KeepTalkingClient.alias(for: .node(bob), scopeContextID: context, on: database) == "Bobby")
+                try await KeepTalkingNodesActuator.alias(for: .node(bob), scopeContextID: context)(database) == "Bobby")
         }
     }
 
@@ -161,10 +170,10 @@ struct MappingSuggestionTests {
             try await KeepTalkingNodeRelation(from: me, to: phone, relationship: .owner).save(on: database)
             let phoneID = try #require(phone.id)
 
-            try await KeepTalkingClient.applySharedAlias(
-                shared(name: "Steven's iPhone", revision: 1), from: phoneID, on: database)
-            #expect(try await KeepTalkingClient.alias(for: .node(phoneID), on: database) == "Steven's iPhone")
-            #expect(try await KeepTalkingClient.pendingAliasSuggestions(scopeContextID: nil, on: database).isEmpty)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(name: "Steven's iPhone", revision: 1), from: phoneID)(database)
+            #expect(try await KeepTalkingNodesActuator.alias(for: .node(phoneID))(database) == "Steven's iPhone")
+            #expect(try await KeepTalkingNodesActuator.pendingAliasSuggestions(scopeContextID: nil)(database).isEmpty)
         }
     }
 
@@ -173,11 +182,11 @@ struct MappingSuggestionTests {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
             let context = try await makeContext(on: database)
-            try await KeepTalkingClient.applySharedAlias(shared(name: "Ada", revision: 1), from: peer, on: database)
-            try await KeepTalkingClient.applySharedAlias(
-                shared(context: context, name: "Nick", revision: 1), from: peer, on: database)
+            try await KeepTalkingNodesActuator.applySharedAlias(shared(name: "Ada", revision: 1), from: peer)(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
+                shared(context: context, name: "Nick", revision: 1), from: peer)(database)
 
-            try await KeepTalkingClient.dropGlobalAliasSuggestion(from: peer, on: database)
+            try await KeepTalkingNodesActuator.dropGlobalAliasSuggestion(from: peer)(database)
             let lookup = try await lookup(on: database)
             #expect(lookup.suggestion(for: .node(peer)) == nil)
             #expect(lookup.suggestion(for: .node(peer), in: context)?.name == "Nick")
@@ -190,9 +199,9 @@ struct MappingSuggestionTests {
     func nameRemovalKeepsSuggestion() async throws {
         try await withStore { database, _ in
             let peer = try await makeNode(on: database)
-            try await KeepTalkingClient.setAlias("Mum", for: .node(peer), on: database)
-            try await KeepTalkingClient.applySharedAlias(shared(name: "Jane", revision: 1), from: peer, on: database)
-            try await KeepTalkingClient.setAlias(nil, for: .node(peer), on: database)
+            try await KeepTalkingNodesActuator.setAlias("Mum", for: .node(peer))(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(shared(name: "Jane", revision: 1), from: peer)(database)
+            try await KeepTalkingNodesActuator.setAlias(nil, for: .node(peer))(database)
 
             let rows = try await aliasRows(for: peer, on: database)
             #expect(rows.count == 1)
@@ -210,30 +219,31 @@ struct MappingSuggestionTests {
             let context = try await makeContext(on: database)
 
             // No alias yet: nothing to share, nothing to decide.
-            var sharing = try await KeepTalkingClient.aliasSharing(in: context, localNodeID: me, on: database)
+            var sharing = try await KeepTalkingNodesActuator.aliasSharing(in: context, localNodeID: me)(database)
             #expect(!sharing.hasGlobal && !sharing.hasScoped && !sharing.isDecided)
             await #expect(throws: KeepTalkingMappingError.self) {
-                try await KeepTalkingClient.setAliasShared(true, .global, in: context, localNodeID: me, on: database)
+                try await KeepTalkingNodesActuator.setAliasShared(true, .global, in: context, localNodeID: me)(database)
             }
 
             // An alias, undecided: shared by default.
-            try await KeepTalkingClient.setAlias("Ada", for: .node(me), on: database)
-            sharing = try await KeepTalkingClient.aliasSharing(in: context, localNodeID: me, on: database)
+            try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(me))(database)
+            sharing = try await KeepTalkingNodesActuator.aliasSharing(in: context, localNodeID: me)(database)
             #expect(sharing.hasGlobal && sharing.sharesGlobal && !sharing.isDecided)
 
             // Scoped only: a nickname here, the global name turned off here.
-            try await KeepTalkingClient.setAlias("Nick", for: .node(me), scopeContextID: context, on: database)
-            try await KeepTalkingClient.setAliasShared(true, .scoped, in: context, localNodeID: me, on: database)
-            try await KeepTalkingClient.setAliasShared(false, .global, in: context, localNodeID: me, on: database)
-            sharing = try await KeepTalkingClient.aliasSharing(in: context, localNodeID: me, on: database)
+            try await KeepTalkingNodesActuator.setAlias("Nick", for: .node(me), scopeContextID: context)(database)
+            try await KeepTalkingNodesActuator.setAliasShared(true, .scoped, in: context, localNodeID: me)(database)
+            try await KeepTalkingNodesActuator.setAliasShared(false, .global, in: context, localNodeID: me)(database)
+            sharing = try await KeepTalkingNodesActuator.aliasSharing(in: context, localNodeID: me)(database)
             #expect(sharing.isDecided)
             #expect(sharing.sharesScoped && !sharing.sharesGlobal)
             #expect(sharing.global == false && sharing.scoped == true)
 
             // Changing a decision updates the one row.
-            try await KeepTalkingClient.setAliasShared(true, .global, in: context, localNodeID: me, on: database)
+            try await KeepTalkingNodesActuator.setAliasShared(true, .global, in: context, localNodeID: me)(database)
             #expect(try await KeepTalkingContextWiseAliasRelation.query(on: database).count() == 2)
-            #expect(try await KeepTalkingClient.aliasSharing(in: context, localNodeID: me, on: database).sharesGlobal)
+            #expect(
+                try await KeepTalkingNodesActuator.aliasSharing(in: context, localNodeID: me)(database).sharesGlobal)
         }
     }
 
@@ -242,13 +252,13 @@ struct MappingSuggestionTests {
         try await withStore { database, _ in
             let me = try await makeNode(on: database)
             let context = try await makeContext(on: database)
-            try await KeepTalkingClient.setAlias("Ada", for: .node(me), on: database)
-            try await KeepTalkingClient.setAliasShared(false, .global, in: context, localNodeID: me, on: database)
+            try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(me))(database)
+            try await KeepTalkingNodesActuator.setAliasShared(false, .global, in: context, localNodeID: me)(database)
 
             try await KeepTalkingContext.find(context, on: database)?.delete(on: database)
             #expect(try await KeepTalkingContextWiseAliasRelation.query(on: database).count() == 0)
             // The alias itself stays.
-            #expect(try await KeepTalkingClient.alias(for: .node(me), on: database) == "Ada")
+            #expect(try await KeepTalkingNodesActuator.alias(for: .node(me))(database) == "Ada")
         }
     }
 
@@ -258,18 +268,18 @@ struct MappingSuggestionTests {
     func suggestedAvatarBlobs() async throws {
         try await withStore { database, blobStore in
             let peer = try await makeNode(on: database)
-            let first = try await KeepTalkingClient.storeBlob(
-                Data("first".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            try await KeepTalkingClient.applySharedAlias(
+            let first = try await KeepTalkingTransferActuator.storeBlob(
+                Data("first".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
                 shared(appearance: Appearance(avatar: .init(blobID: first)), revision: 1),
-                from: peer, on: database, blobStore: blobStore)
-            #expect(try await KeepTalkingClient.pruneAllStrayBlobs(on: database, blobStore: blobStore).isEmpty)
+                from: peer, blobStore: blobStore)(database)
+            #expect(try await KeepTalkingTransferActuator.pruneAllStrayBlobs(blobStore: blobStore)(database).isEmpty)
 
-            let second = try await KeepTalkingClient.storeBlob(
-                Data("second".utf8), mimeType: "image/png", on: database, blobStore: blobStore)
-            try await KeepTalkingClient.applySharedAlias(
+            let second = try await KeepTalkingTransferActuator.storeBlob(
+                Data("second".utf8), mimeType: "image/png", blobStore: blobStore)(database)
+            try await KeepTalkingNodesActuator.applySharedAlias(
                 shared(appearance: Appearance(avatar: .init(blobID: second)), revision: 2),
-                from: peer, on: database, blobStore: blobStore)
+                from: peer, blobStore: blobStore)(database)
             #expect(try await blobRecordIDs(on: database) == [second])
         }
     }
@@ -316,7 +326,7 @@ struct MappingSuggestionTests {
     }
 
     private func lookup(on database: any Database) async throws -> KeepTalkingAliasLookup {
-        KeepTalkingClient.aliasLookup(mappings: try await KeepTalkingMapping.query(on: database).all())
+        KeepTalkingNodesActuator.aliasLookup(mappings: try await KeepTalkingMapping.query(on: database).all())
     }
 
     private func aliasRows(for node: UUID, on database: any Database) async throws -> [KeepTalkingMapping] {

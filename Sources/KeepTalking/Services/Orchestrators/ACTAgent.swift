@@ -11,14 +11,11 @@ import NIOConcurrencyHelpers
 // routes those tool calls into the ACT executor and otherwise stays
 // meta-tool only.
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
 
     private struct ACTResolvedAction: Sendable {
         let tools: [KeepTalkingActionToolDefinition]
         let promptContext: String
-        /// Why `tools` is empty when the resolver knows: the error code and
-        /// the sentence the main agent should relay, instead of the generic
-        /// "could not resolve tools".
         var unavailable: (code: String, message: String)? = nil
     }
 
@@ -194,7 +191,7 @@ extension KeepTalkingClient {
     /// The `unknown_action_id` reply. A bare error string is a dead end — the
     /// agent cannot tell a typo from a vanished action, and has been known to
     /// conclude the host crashed — so hand back the roster for self-correction.
-    private func unknownActionReply(
+    private static func unknownActionReply(
         _ actionToken: String,
         toolCallID: String,
         in runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -223,14 +220,16 @@ extension KeepTalkingClient {
     /// prompt. There is deliberately no kind filter: `kt_run_action` is the ONLY
     /// route the main loop has to any action (it is given no direct action tools),
     /// so refusing a kind here strands it with nothing else to call.
-    func executeRunActionToolCall(
+    @KeepTalkingOperation
+    private static func executeRunActionToolCall(
+        _ kt: KeepTalkingClientContext,
         toolCallID: String,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
         actConnector: any AIConnector,
         actModel: String,
-        publisher: AIOrchestrator.ToolHintPublisher,
+        publisher: @escaping AIOrchestrator.ToolHintPublisher,
         agentTurnID: UUID? = nil,
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil
@@ -246,9 +245,6 @@ extension KeepTalkingClient {
             ]
         }
 
-        // The agent references actions by their word-name (`amber-swift-koala`),
-        // and a raw UUID still works. Resolution repairs a single mistyped word;
-        // it never repairs hex, which has no redundancy to repair from.
         let candidates = runtimeCatalog.actionStubs.map(\.actionID)
         let resolution = UUIDFriendlyName.resolve(actionToken, among: candidates)
         let actionID: UUID
@@ -257,7 +253,7 @@ extension KeepTalkingClient {
                 actionID = id
             case .corrected(let id, let from, let to):
                 actionID = id
-                onLog?("[act/action-id] repaired '\(from)' -> '\(to)'")
+                kt.onLog?("[act/action-id] repaired '\(from)' -> '\(to)'")
             case .ambiguous(let ids):
                 return [
                     toolMessage(
@@ -288,19 +284,13 @@ extension KeepTalkingClient {
         }
 
         let task = args["task"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        // Keep the resolved (kind, id) — not just the bare UUID — so the ACT agent
-        // can be TOLD which canonical handles it holds (the bare-UUID side-channel
-        // alone left the agent blind to its own handles).
         let suppliedHandles = args["input_handles"]?.arrayValue?.compactMap(\.stringValue) ?? []
-        // A friendly name — or a repairable hex near-miss — only becomes an id
-        // against the handles that actually exist, so the caller-scoped staged
-        // set is fetched once, lazily: the common calls (no input handles, or
-        // exact non-OTB handles) skip the actor hop and its reap scan.
         var stagedHandles: [UUID]?
         func ownedHandles() async -> [UUID] {
             if let stagedHandles { return stagedHandles }
-            let owned = await stagedFileStore.handles(forCaller: config.node)
+            let owned = await kt.stagedFileStore.handles(forCaller: kt.config.node)
             stagedHandles = owned
+
             return owned
         }
         var attachmentHandles: [UUID]?
@@ -308,21 +298,16 @@ extension KeepTalkingClient {
             if let attachmentHandles { return attachmentHandles }
             var ids: [UUID] = []
             if let contextID = try? context.requireID(),
-                let attachments = try? await contextAttachments(in: contextID)
+                let attachments = try? await contextAttachments(
+                    in: contextID
+                )(kt.localStore.database)
             {
                 ids = attachments.compactMap(\.id)
             }
             attachmentHandles = ids
+
             return ids
         }
-        // ONE resolution per handle, settled once: the resolved list, the
-        // repair log, and the failure report all derive from the same outcome
-        // and cannot disagree. A handle that does not resolve used to be
-        // dropped here in silence: the action then ran without its input and
-        // failed further downstream with "could not resolve its SOURCE", which
-        // tells the agent nothing about the handle it actually mistyped. Say
-        // so plainly instead — with a per-handle reason, because "re-copy it
-        // exactly" is the wrong advice for an ambiguous name.
         var resolvedInputHandles: [(kind: KTResourceManifest.Kind?, id: UUID)] = []
         var unresolvedHandles: [[String: String]] = []
         func settle(
@@ -336,7 +321,7 @@ extension KeepTalkingClient {
                 case .resolved(let id):
                     resolvedInputHandles.append((kind, id))
                 case .corrected(let id, let from, let to):
-                    onLog?("[act/input-handle] repaired '\(from)' -> '\(to)'")
+                    kt.onLog?("[act/input-handle] repaired '\(from)' -> '\(to)'")
                     resolvedInputHandles.append((kind, id))
                 case .ambiguous(let ids):
                     unresolvedHandles.append([
@@ -373,13 +358,6 @@ extension KeepTalkingClient {
                         + "with kt_send_file, or re-copy the handle from the "
                         + "produced_resources of the call that created it.")
             } else {
-                // The current word-code form (`KT_ATTACHMENT_HONEST_BOLD_FALCON`),
-                // a bare three-word name, or a handle mangled past parsing. A
-                // word code is a hash, so it only becomes an id against the
-                // handles that exist — the prefix picks the universe (OTBs this
-                // caller staged, or this context's attachments); a bare name
-                // tries both. Resolving against the staged store alone is what
-                // left every attachment word code "unrecognized".
                 let family = KTResourceManifest.parseAgentHandleCode(supplied)?.kind
                 var resolution: KTResourceManifest.Resolution = .unknown
                 var resolvedKind: KTResourceManifest.Kind?
@@ -428,9 +406,6 @@ extension KeepTalkingClient {
                 )
             ]
         }
-        // Caller-requested OUTPUTS the action should PRODUCE. We mint each handle id
-        // here (caller-side) so it round-trips with the produced output; `persistence`
-        // is the caller's switch (durable attachment vs private OTB).
         let outputHandles: [KeepTalkingActionOutputHandle]? = {
             guard case .array(let entries)? = args["outputs"] else { return nil }
             let handles: [KeepTalkingActionOutputHandle] = entries.compactMap { entry in
@@ -443,22 +418,28 @@ extension KeepTalkingClient {
                     if case .string(let p)? = obj["persistence"], p.lowercased() == "otb" {
                         return .otb
                     }
+
                     return .attachment
                 }()
                 let multiple: Bool = {
                     if case .bool(let m)? = obj["multiple"] { return m }
+
                     return false
                 }()
+
                 return KeepTalkingActionOutputHandle(
                     name: name, persistence: persistence, multiple: multiple)
             }
+
             return handles.isEmpty ? nil : handles
         }()
         actLog(
+            kt,
             "start action=\(actionID.uuidString.lowercased()) kind=\(stub.kind.rawValue) node=\(stub.ownerNodeID.uuidString.lowercased()) handles=\(inputHandles.count) task=\(clipped(task.isEmpty ? "(empty)" : task, maxCharacters: 160))"
         )
 
         return try await runACTMiniLoop(
+            kt,
             actionID: actionID,
             stub: stub,
             task: task,
@@ -479,7 +460,8 @@ extension KeepTalkingClient {
 
     // MARK: - Mini-loop
 
-    private func runACTMiniLoop(
+    private static func runACTMiniLoop(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         task: String,
@@ -488,7 +470,7 @@ extension KeepTalkingClient {
         context: KeepTalkingContext,
         actConnector: any AIConnector,
         actModel: String,
-        publisher: AIOrchestrator.ToolHintPublisher,
+        publisher: @escaping AIOrchestrator.ToolHintPublisher,
         agentTurnID: UUID? = nil,
         inputHandles: [UUID]? = nil,
         resolvedInputHandles: [(kind: KTResourceManifest.Kind?, id: UUID)] = [],
@@ -497,6 +479,7 @@ extension KeepTalkingClient {
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil
     ) async throws -> [AIMessage] {
         let resolvedAction = try await resolvedACTAction(
+            kt,
             actionID: actionID,
             stub: stub,
             runtimeCatalog: runtimeCatalog,
@@ -520,16 +503,14 @@ extension KeepTalkingClient {
         }
 
         let contextID = (try? context.requireID())?.uuidString.lowercased() ?? "unknown"
-        let aliasLookup = try await aliasLookup()
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.localStore.database)
         let skillNameByActionID = skillNamesByActionID(
             routesByFunctionName: runtimeCatalog.routesByFunctionName
         )
         let ownerNodeName = aliasLookup.resolve(.node(stub.ownerNodeID)).primary()
-        let selfNodeName = aliasLookup.resolve(.node(config.node)).primary()
+        let selfNodeName = aliasLookup.resolve(.node(kt.config.node)).primary()
 
         let typeGuidance = AIPromptPresets.actAgentTypeGuidance(for: stub.kind)
-        // `$KT_` variables, the sandbox, and output-slot variables are the
-        // skill execution agent's pipeline; no other kind runs a shell.
         let sandboxGuidance =
             stub.kind == .skill
             ? """
@@ -554,7 +535,11 @@ extension KeepTalkingClient {
 
             """ : ""
         let resourceBlock = await describeDelegatedInputResources(
-            resolvedInputHandles, kind: stub.kind, in: context)
+            kt,
+            resolvedInputHandles,
+            kind: stub.kind,
+            in: context
+        )
         let systemPrompt = """
             You are an Action Execution Agent (ACT agent) for the KeepTalking platform.
 
@@ -587,46 +572,40 @@ extension KeepTalkingClient {
         var summary = ""
         var callHistory: [[String: Any]] = []
         let finish = NIOLockedValueBox<ACTFinish?>(nil)
-        // Resources the delegated action PRODUCED, aggregated across inner steps and
-        // surfaced to the MAIN agent in this loop's result — otherwise the ACT
-        // summary would swallow them and the orchestrator would never see the
-        // produced attachment/output handles (the unified resource-manifest flow).
         var producedResources: [Any] = []
         let maxACTTurns = 4
         var stepIndex = 0
 
         for _ in 0..<maxACTTurns {
-            // A connector that runs its own tool loop (Apple Intelligence)
-            // executes the action calls inside the turn; record them here so the
-            // per-step trace below works from the same executions instead of
-            // running the action a second time.
             let nativeExecutions = NIOLockedValueBox<[AIOrchestrator.ToolExecution]>([])
             var nativeExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])? = nil
             if actConnector.capabilities.executesToolsNatively {
-                nativeExecutor = { [self] (calls: [AIToolCall]) async throws -> [AIMessage] in
-                    let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
-                    if let last = finishCalls.last {
-                        finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
+                nativeExecutor = { [kt] (calls: [AIToolCall]) async throws -> [AIMessage] in
+                    try await withKeepTalkingClient(kt.context) { kt in
+                        let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
+                        if let last = finishCalls.last {
+                            finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
+                        }
+                        let actionCalls = calls.filter { $0.name != Self.finishToolFunctionName }
+                        let executions =
+                            actionCalls.isEmpty
+                            ? []
+                            : try await executeAgentToolCalls(
+                                actionCalls,
+                                runtimeCatalog: runtimeCatalog,
+                                promptMessageID: nil,
+                                context: context,
+                                agentTurnID: agentTurnID,
+                                agentIntention: task,
+                                inputHandles: inputHandles,
+                                outputHandles: outputHandles,
+                                assistantPublisher: assistantPublisher,
+                                toolHintPublisher: toolHintPublisher
+                            )(kt)
+                        nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
+                        return executions.flatMap(\.messages).filter { $0.role == .tool }
+                            + finishCalls.map { toolMessage(payload: #"{"ok":true}"#, toolCallID: $0.id) }
                     }
-                    let actionCalls = calls.filter { $0.name != Self.finishToolFunctionName }
-                    let executions =
-                        actionCalls.isEmpty
-                        ? []
-                        : try await executeAgentToolCalls(
-                            actionCalls,
-                            runtimeCatalog: runtimeCatalog,
-                            promptMessageID: nil,
-                            context: context,
-                            agentTurnID: agentTurnID,
-                            agentIntention: task,
-                            inputHandles: inputHandles,
-                            outputHandles: outputHandles,
-                            assistantPublisher: assistantPublisher,
-                            toolHintPublisher: toolHintPublisher
-                        )
-                    nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
-                    return executions.flatMap(\.messages).filter { $0.role == .tool }
-                        + finishCalls.map { toolMessage(payload: #"{"ok":true}"#, toolCallID: $0.id) }
                 }
             }
 
@@ -672,10 +651,6 @@ extension KeepTalkingClient {
                 break
             }
 
-            // Execute the action tool calls directly (no recursive ACT invocation).
-            // Any staged-file handles the orchestrator relayed for this
-            // delegation ride along on every proxy call this loop makes.
-            // When the connector already ran them natively, reuse those results.
             let executions: [AIOrchestrator.ToolExecution] =
                 turn.toolsExecutedNatively
                 ? nativeExecutions.withLockedValue { $0 }
@@ -690,8 +665,9 @@ extension KeepTalkingClient {
                     outputHandles: outputHandles,
                     assistantPublisher: assistantPublisher,
                     toolHintPublisher: toolHintPublisher
-                )
+                )(kt)
             actLog(
+                kt,
                 "action-result action=\(actionID.uuidString.lowercased()) calls=\(actionCalls.map(\.name).joined(separator: ",")) payload=\(actExecutionPreview(executions, source: stub.kind))"
             )
             for exec in executions {
@@ -761,6 +737,7 @@ extension KeepTalkingClient {
         }
         let keepCallHistory = finish.withLockedValue { $0?.keepCallHistory } ?? false
         actLog(
+            kt,
             "final-result action=\(actionID.uuidString.lowercased()) calls=\(callHistory.count) keep_history=\(keepCallHistory) summary=\(clipped(summary, maxCharacters: 240))"
         )
 
@@ -796,7 +773,8 @@ extension KeepTalkingClient {
     /// them (to fill a tool's file argument, or as `$KT_…` in a shell command).
     /// Each line carries the canonical `KT_<KIND>_<HEX>` handle and, when
     /// resolvable, the filename. Returns "" when no handles were relayed.
-    private func describeDelegatedInputResources(
+    private static func describeDelegatedInputResources(
+        _ kt: KeepTalkingClientContext,
         _ handles: [(kind: KTResourceManifest.Kind?, id: UUID)],
         kind: KeepTalkingActionStub.Kind,
         in context: KeepTalkingContext
@@ -810,11 +788,15 @@ extension KeepTalkingClient {
                 ?? handle.id.uuidString.lowercased()
             var name: String?
             if handle.kind == .attachment || handle.kind == nil, let contextID {
-                name = (try? await contextAttachment(handle.id, in: contextID))?.filename
+                name =
+                    (try? await contextAttachment(
+                        handle.id,
+                        in: contextID
+                    )(kt.localStore.database))?.filename
             }
             if name == nil, handle.kind == .otb || handle.kind == nil {
-                name = await stagedFileStore.file(
-                    handle: handle.id, callerNodeID: config.node)?.filename
+                name = await kt.stagedFileStore.file(
+                    handle: handle.id, callerNodeID: kt.config.node)?.filename
             }
             let friendly = handle.id.friendlyName
             lines.append(
@@ -841,7 +823,8 @@ extension KeepTalkingClient {
             """
     }
 
-    private func resolvedACTAction(
+    private static func resolvedACTAction(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -850,6 +833,7 @@ extension KeepTalkingClient {
         switch stub.kind {
             case .mcp:
                 return try await resolvedACTMCPAction(
+                    kt,
                     actionID: actionID,
                     stub: stub,
                     runtimeCatalog: runtimeCatalog,
@@ -866,6 +850,7 @@ extension KeepTalkingClient {
 
             case .skill:
                 return try await resolvedACTSkillAction(
+                    kt,
                     actionID: actionID,
                     stub: stub,
                     runtimeCatalog: runtimeCatalog,
@@ -877,6 +862,7 @@ extension KeepTalkingClient {
 
             case .filesystem:
                 return try await resolvedACTFilesystemAction(
+                    kt,
                     actionID: actionID,
                     stub: stub,
                     runtimeCatalog: runtimeCatalog,
@@ -885,6 +871,7 @@ extension KeepTalkingClient {
 
             case .plugin:
                 return try await resolvedACTPluginAction(
+                    kt,
                     actionID: actionID,
                     stub: stub,
                     runtimeCatalog: runtimeCatalog,
@@ -892,8 +879,6 @@ extension KeepTalkingClient {
                 )
 
             case .acp:
-                // Its callable tool def is already in the runtime catalog;
-                // expose it like a primitive.
                 let definitions = runtimeCatalog.catalog.definitions
                     .filter { $0.actionID == actionID }
                 return .init(tools: definitions, promptContext: "")
@@ -923,7 +908,8 @@ extension KeepTalkingClient {
         )
     }
 
-    private func resolvedACTMCPAction(
+    private static func resolvedACTMCPAction(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -941,7 +927,7 @@ extension KeepTalkingClient {
         guard
             let action = try await KeepTalkingAction.find(
                 actionID,
-                on: localStore.database
+                on: kt.localStore.database
             ),
             case .mcpBundle(let bundle) = action.payload
         else {
@@ -954,15 +940,17 @@ extension KeepTalkingClient {
                 actionID: actionID,
                 stub: stub,
                 runtimeCatalog: runtimeCatalog
-            )
+            )(kt)
             actLog(
+                kt,
                 "incoming-schema action=\(actionID.uuidString.lowercased()) source=local_mcp definitions=\(definitions.count)"
             )
         } else {
             actLog(
+                kt,
                 "outgoing-request action=\(actionID.uuidString.lowercased()) kind=mcp_tools target=\(stub.ownerNodeID.uuidString.lowercased())"
             )
-            let result = try await dispatchActionCatalogRequest(
+            let result = try await KeepTalkingActionsActuator.dispatchActionCatalogRequest(
                 targetNodeID: stub.ownerNodeID,
                 queries: [
                     KeepTalkingActionCatalogQuery(
@@ -971,7 +959,7 @@ extension KeepTalkingClient {
                     )
                 ],
                 context: context
-            )
+            )(kt)
             guard
                 let item = result.items.first(where: {
                     $0.actionID == actionID && $0.kind == .mcpTools
@@ -981,6 +969,7 @@ extension KeepTalkingClient {
                 return .init(tools: [], promptContext: "")
             }
             actLog(
+                kt,
                 "incoming-schema action=\(actionID.uuidString.lowercased()) source=remote_mcp tools=\(item.mcpTools.count)"
             )
 
@@ -992,6 +981,7 @@ extension KeepTalkingClient {
                 remoteTools: item.mcpTools
             )
             await cacheACTHydratedDefinitions(
+                kt,
                 definitions,
                 for: actionID,
                 runtimeCatalog: runtimeCatalog
@@ -1018,7 +1008,8 @@ extension KeepTalkingClient {
     /// parameter shape. This is where the real declaration is fetched, on
     /// demand, from the node that actually holds the plugin: the `pluginKind`
     /// twin of the `mcpTools` query.
-    private func resolvedACTPluginAction(
+    private static func resolvedACTPluginAction(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1032,12 +1023,16 @@ extension KeepTalkingClient {
                 return .init(tools: catalogDefinitions, promptContext: "")
             }
             return try await hydratedLocalPluginAction(
-                actionID: actionID, stub: stub, runtimeCatalog: runtimeCatalog)
+                kt,
+                actionID: actionID,
+                stub: stub,
+                runtimeCatalog: runtimeCatalog
+            )
         }
         guard
             let action = try await KeepTalkingAction.find(
                 actionID,
-                on: localStore.database
+                on: kt.localStore.database
             ),
             case .plugin(let bundle) = action.payload
         else {
@@ -1045,9 +1040,10 @@ extension KeepTalkingClient {
         }
 
         actLog(
+            kt,
             "outgoing-request action=\(actionID.uuidString.lowercased()) kind=plugin_kind target=\(stub.ownerNodeID.uuidString.lowercased())"
         )
-        let result = try await dispatchActionCatalogRequest(
+        let result = try await KeepTalkingActionsActuator.dispatchActionCatalogRequest(
             targetNodeID: stub.ownerNodeID,
             queries: [
                 KeepTalkingActionCatalogQuery(
@@ -1056,7 +1052,7 @@ extension KeepTalkingClient {
                 )
             ],
             context: context
-        )
+        )(kt)
         guard
             let item = result.items.first(where: {
                 $0.actionID == actionID && $0.kind == .pluginKind
@@ -1069,19 +1065,18 @@ extension KeepTalkingClient {
             // than dropping the tool: the call still routes, and the owner is
             // the node that validates arguments anyway.
             actLog(
-                "incoming-schema action=\(actionID.uuidString.lowercased()) source=remote_plugin result=unavailable"
-            )
+                kt,
+                "incoming-schema action=\(actionID.uuidString.lowercased()) source=remote_plugin result=unavailable")
             return .init(tools: catalogDefinitions, promptContext: "")
         }
 
-        // A pinned instance answers to its sub-tool's schema; an unpinned one
-        // to the kind's own.
         let schema =
             bundle.tool.flatMap { pinned in
                 remoteKind.declaration.subTools?
                     .first { $0.name == pinned }?.inputSchema
             } ?? remoteKind.declaration.inputSchema
         actLog(
+            kt,
             "incoming-schema action=\(actionID.uuidString.lowercased()) source=remote_plugin kind=\(remoteKind.declaration.kindName) available=\(remoteKind.isAvailable)"
         )
 
@@ -1098,6 +1093,7 @@ extension KeepTalkingClient {
             )
         ]
         await cacheACTHydratedDefinitions(
+            kt,
             definitions,
             for: actionID,
             runtimeCatalog: runtimeCatalog
@@ -1111,26 +1107,31 @@ extension KeepTalkingClient {
     /// lands here: if the plugin is back, publish its tool now instead of
     /// failing the run; if it is not, name the plugin so the agent can tell
     /// the user what to start.
-    private func hydratedLocalPluginAction(
+    private static func hydratedLocalPluginAction(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
     ) async throws -> ACTResolvedAction {
         #if os(macOS)
         guard
-            let action = try await KeepTalkingAction.find(actionID, on: localStore.database),
+            let action = try await KeepTalkingAction.find(
+                actionID,
+                on: kt.localStore.database
+            ),
             case .plugin(let bundle) = action.payload
         else {
             return .init(tools: [], promptContext: "")
         }
-        let liveKind = await companionLink.catalogue.resolvedKind(
+        let liveKind = await kt.companionLink.catalogue.resolvedKind(
             catalogID: bundle.catalogID, kindName: bundle.kindName)
         guard let liveKind, liveKind.isAvailable else {
             var pluginName = liveKind?.catalogName
             if pluginName == nil {
-                pluginName = await companionLink.catalogue.catalogue(bundle.catalogID)?.name
+                pluginName = await kt.companionLink.catalogue.catalogue(bundle.catalogID)?.name
             }
             actLog(
+                kt,
                 "incoming-schema action=\(actionID.uuidString.lowercased()) source=local_plugin result=\(liveKind == nil ? "unknown_kind" : "not_connected") kind=\(bundle.kindName)"
             )
             let message =
@@ -1153,8 +1154,13 @@ extension KeepTalkingClient {
             supportsWakeAssist: action.blockingAuthorisation == true
         )
         await cacheACTHydratedDefinitions(
-            [definition], for: actionID, runtimeCatalog: runtimeCatalog)
+            kt,
+            [definition],
+            for: actionID,
+            runtimeCatalog: runtimeCatalog
+        )
         actLog(
+            kt,
             "incoming-schema action=\(actionID.uuidString.lowercased()) source=local_plugin result=hydrated kind=\(bundle.kindName)"
         )
         return .init(tools: [definition], promptContext: "")
@@ -1163,7 +1169,8 @@ extension KeepTalkingClient {
         #endif
     }
 
-    private func cacheACTHydratedDefinitions(
+    private static func cacheACTHydratedDefinitions(
+        _ kt: KeepTalkingClientContext,
         _ definitions: [KeepTalkingActionToolDefinition],
         for actionID: UUID,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -1183,23 +1190,25 @@ extension KeepTalkingClient {
         )
         runtimeCatalog.append(definitions: definitions, routes: routes)
         actLog(
-            "runtime-catalog action=\(actionID.uuidString.lowercased()) injected=\(definitions.count)"
-        )
+            kt,
+            "runtime-catalog action=\(actionID.uuidString.lowercased()) injected=\(definitions.count)")
 
-        // Persist the resolved tool names into the bundle so the grant UI
-        // can display them without a live MCP round-trip.
         let toolNames = definitions.compactMap(\.targetName).filter { !$0.isEmpty }
         if !toolNames.isEmpty,
-            let action = try? await KeepTalkingAction.find(actionID, on: localStore.database),
+            let action = try? await KeepTalkingAction.find(
+                actionID,
+                on: kt.localStore.database
+            ),
             case .mcpBundle(var bundle) = action.payload
         {
             bundle.cachedTools = toolNames.sorted()
             action.payload = .mcpBundle(bundle)
-            try? await action.save(on: localStore.database)
+            try? await action.save(on: kt.localStore.database)
         }
     }
 
-    private func resolvedACTSkillAction(
+    private static func resolvedACTSkillAction(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1209,7 +1218,7 @@ extension KeepTalkingClient {
             guard
                 let action = try await KeepTalkingAction.find(
                     actionID,
-                    on: localStore.database
+                    on: kt.localStore.database
                 ),
                 case .skill(let bundle) = action.payload
             else {
@@ -1239,6 +1248,7 @@ extension KeepTalkingClient {
                 bundle: bundle
             )
             await cacheACTSkillDefinitions(
+                kt,
                 actionID: actionID,
                 actionToolDef: actionToolDef,
                 metadataToolDef: metaToolDef,
@@ -1248,6 +1258,7 @@ extension KeepTalkingClient {
                 runtimeCatalog: runtimeCatalog
             )
             actLog(
+                kt,
                 "incoming-schema action=\(actionID.uuidString.lowercased()) source=local_skill definitions=3 skill=\(bundle.name)"
             )
 
@@ -1264,12 +1275,13 @@ extension KeepTalkingClient {
 
         let remoteAction = try await KeepTalkingAction.find(
             actionID,
-            on: localStore.database
+            on: kt.localStore.database
         )
         actLog(
+            kt,
             "outgoing-request action=\(actionID.uuidString.lowercased()) kind=skill_metadata target=\(stub.ownerNodeID.uuidString.lowercased())"
         )
-        let result = try await dispatchActionCatalogRequest(
+        let result = try await KeepTalkingActionsActuator.dispatchActionCatalogRequest(
             targetNodeID: stub.ownerNodeID,
             queries: [
                 KeepTalkingActionCatalogQuery(
@@ -1278,7 +1290,7 @@ extension KeepTalkingClient {
                 )
             ],
             context: context
-        )
+        )(kt)
         guard
             let item = result.items.first(where: {
                 $0.actionID == actionID && $0.kind == .skillMetadata
@@ -1289,6 +1301,7 @@ extension KeepTalkingClient {
             return .init(tools: [], promptContext: "")
         }
         actLog(
+            kt,
             "incoming-schema action=\(actionID.uuidString.lowercased()) source=remote_skill skill=\(metadata.name) manifest=\(metadata.manifestPath)"
         )
 
@@ -1327,6 +1340,7 @@ extension KeepTalkingClient {
             loadError: nil
         )
         await cacheACTSkillDefinitions(
+            kt,
             actionID: actionID,
             actionToolDef: actionToolDef,
             metadataToolDef: metadataToolDef,
@@ -1361,7 +1375,8 @@ extension KeepTalkingClient {
         )
     }
 
-    private func cacheACTSkillDefinitions(
+    private static func cacheACTSkillDefinitions(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         actionToolDef: KeepTalkingActionToolDefinition,
         metadataToolDef: KeepTalkingActionToolDefinition,
@@ -1387,11 +1402,12 @@ extension KeepTalkingClient {
             routes: routes
         )
         actLog(
-            "runtime-catalog action=\(actionID.uuidString.lowercased()) injected=3"
-        )
+            kt,
+            "runtime-catalog action=\(actionID.uuidString.lowercased()) injected=3")
     }
 
-    private func resolvedACTFilesystemAction(
+    private static func resolvedACTFilesystemAction(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1404,7 +1420,10 @@ extension KeepTalkingClient {
         }
 
         guard
-            let action = try await KeepTalkingAction.find(actionID, on: localStore.database),
+            let action = try await KeepTalkingAction.find(
+                actionID,
+                on: kt.localStore.database
+            ),
             case .filesystem(let bundle) = action.payload
         else {
             return .init(tools: [], promptContext: "")
@@ -1412,21 +1431,23 @@ extension KeepTalkingClient {
 
         let tools: [KeepTalkingFilesystemTool]
         if stub.isCurrentNode {
-            tools = await filesystemActionManager.availableTools(bundle: bundle, scope: .all)
+            tools = await kt.filesystemActionManager.availableTools(bundle: bundle, scope: .all)
             actLog(
+                kt,
                 "incoming-schema action=\(actionID.uuidString.lowercased()) source=local_filesystem tools=\(tools.count)"
             )
         } else {
             actLog(
+                kt,
                 "outgoing-request action=\(actionID.uuidString.lowercased()) kind=filesystem_tools target=\(stub.ownerNodeID.uuidString.lowercased())"
             )
-            let result = try await dispatchActionCatalogRequest(
+            let result = try await KeepTalkingActionsActuator.dispatchActionCatalogRequest(
                 targetNodeID: stub.ownerNodeID,
                 queries: [
                     KeepTalkingActionCatalogQuery(actionID: actionID, kind: .filesystemTools)
                 ],
                 context: context
-            )
+            )(kt)
             guard
                 let item = result.items.first(where: {
                     $0.actionID == actionID && $0.kind == .filesystemTools
@@ -1437,6 +1458,7 @@ extension KeepTalkingClient {
             }
             tools = item.filesystemTools
             actLog(
+                kt,
                 "incoming-schema action=\(actionID.uuidString.lowercased()) source=remote_filesystem tools=\(tools.count)"
             )
         }
@@ -1458,12 +1480,12 @@ extension KeepTalkingClient {
         await runtimeCatalog.lazyRegistry.register(routes: routes, for: actionID)
         runtimeCatalog.append(definitions: definitions, routes: routes)
         actLog(
-            "runtime-catalog action=\(actionID.uuidString.lowercased()) injected=\(definitions.count)"
-        )
+            kt,
+            "runtime-catalog action=\(actionID.uuidString.lowercased()) injected=\(definitions.count)")
         return .init(tools: definitions, promptContext: "")
     }
 
-    private func actExecutionPreview(
+    private static func actExecutionPreview(
         _ executions: [AIOrchestrator.ToolExecution],
         source: KeepTalkingActionStub.Kind
     ) -> String {
@@ -1481,8 +1503,8 @@ extension KeepTalkingClient {
         return clipped(payloads.joined(separator: " | "), maxCharacters: 320)
     }
 
-    private func actLog(_ message: String) {
-        onLog?("[ACT] \(message)")
+    private static func actLog(_ kt: KeepTalkingClientContext, _ message: String) {
+        kt.onLog?("[ACT] \(message)")
     }
 
     /// Publish a trace update keyed to the outer "Inspecting · <action>"
@@ -1490,7 +1512,7 @@ extension KeepTalkingClient {
     /// intermediate sharing the same (actionName, agentTurnID) into the
     /// parent tool-call row's expand — so successive ACT steps accumulate
     /// as additional rows there without spawning standalone entries.
-    fileprivate func publishACTTraceUpdate(
+    fileprivate static func publishACTTraceUpdate(
         publisher: AIOrchestrator.ToolHintPublisher,
         parentActionName: String,
         params: [String: String]

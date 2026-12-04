@@ -119,8 +119,6 @@ public enum KeepTalkingMessagePageCounting: Sendable {
 public struct KeepTalkingMessagePage: Sendable {
     public var messages: [KeepTalkingContextMessage]
     public var keysByID: [UUID: KeepTalkingMessageKey]
-    /// Whether the range held more rows past the edge this page extended
-    /// toward. Always false for a fetch by id.
     public var hasMore: Bool
     public var blobRecords: [String: KeepTalkingBlobRecord]
 

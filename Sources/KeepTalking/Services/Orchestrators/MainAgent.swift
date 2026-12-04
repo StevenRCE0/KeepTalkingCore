@@ -140,7 +140,6 @@ public struct AIOrchestrator: Sendable {
 
     public struct Configuration: Sendable {
         public let maxTurns: Int
-        /// Maximum number of retry attempts per tool-execution batch on failure.
         public let maxToolRetries: Int
 
         public init(
@@ -261,10 +260,6 @@ public struct AIOrchestrator: Sendable {
         for _ in checkpoint.completedTurnCount..<configuration.maxTurns {
             try Task.checkCancellation()
 
-            // A connector that runs its own tool loop gets an executor that
-            // routes through the same ACT-aware batching as the outer loop and
-            // records every execution, so the results it fed the model can be
-            // written into the transcript afterwards without running twice.
             let nativeExecutions = NIOLockedValueBox<[ToolExecution]>([])
             var nativeExecutor: NativeToolExecutor? = nil
             if dependencies.aiConnector.capabilities.executesToolsNatively {
@@ -292,9 +287,6 @@ public struct AIOrchestrator: Sendable {
             )
 
             if turn.toolsExecutedNatively {
-                // The connector already ran the calls and answered on top of
-                // their results: persist assistant + tool rows in the order the
-                // model saw them, publish the text, and finish the run.
                 let executions = nativeExecutions.withLockedValue { $0 }
                 if let assistantMessage = dependencies.assistantMessageBuilder(turn) {
                     transcript.append(assistantMessage)
@@ -519,8 +511,6 @@ public struct AIOrchestrator: Sendable {
         )
     }
 
-    /// Hints whose row reads only with its own call's detail (the query, the
-    /// URL), so each such call gets a row instead of joining the turn's.
     static let rowPerCallHints: Set<IntermediateMessageHints> = [.searchingWeb, .readingWeb]
 
     static func toolHints(

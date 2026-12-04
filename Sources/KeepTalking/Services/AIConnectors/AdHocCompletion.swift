@@ -42,10 +42,6 @@ public struct AdHocCompletion: Sendable {
         }
     }
 
-    /// What the SDK falls back to wherever no model is configured — the same
-    /// literal the orchestrator, the plugin ACT turn and the planners already
-    /// default to, named so callers stop repeating it. Connectors map it onto
-    /// their provider's spelling (OpenRouter wants `openai/` in front).
     public static let defaultModel = "gpt-5-codex"
 
     public let connector: any AIConnector
@@ -111,11 +107,6 @@ public struct AdHocCompletion: Sendable {
             )
         }
 
-        // `.noReasoning` is a preference, not a requirement: some models
-        // reason unconditionally — Gemini's Pro tiers most visibly — and their
-        // endpoints reject the request rather than ignore the knob. Step down
-        // to the cheapest effort every reasoning model accepts, and remember
-        // the model so later calls skip the refused round trip.
         var fallback = reasoning ?? AIReasoning()
         fallback.effort = .low
         let wantsNoReasoning = reasoning?.effort == .noReasoning
@@ -141,8 +132,6 @@ public struct AdHocCompletion: Sendable {
         )
     }
 
-    /// Models whose endpoint refused `.noReasoning` this launch. Process-wide
-    /// because the refusal belongs to the model, not to one caller's instance.
     private static let modelsRequiringReasoning = NIOLockedValueBox<Set<String>>([])
 
     /// A 400 whose body is about reasoning — OpenRouter's "Reasoning is

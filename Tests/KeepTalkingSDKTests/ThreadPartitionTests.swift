@@ -71,7 +71,9 @@ struct ThreadPartitionTests {
     }
 
     private func threads(_ node: Node) async throws -> [KeepTalkingThread] {
-        try await node.client.threads(for: contextID)
+        return try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.threads(for: contextID)(kt)
+        }
     }
 
     /// The thread rows as the timeline lays them out, against every row of the
@@ -130,10 +132,19 @@ struct ThreadPartitionTests {
     }
 
     private func pages(from responder: Node) -> KeepTalkingContextSyncSetPages {
-        let client = responder.client
+        let context = responder.client.context
+
         return KeepTalkingContextSyncSetPages(
-            sideNotes: { try await client.executeSideNotesPageRequest($0) },
-            messageDeletions: { try await client.executeMessageDeletionsPageRequest($0) }
+            sideNotes: { request in
+                try await withKeepTalkingClient(context) { kt in
+                    try await KeepTalkingSyncActuator.executeSideNotesPageRequest(request)(kt)
+                }
+            },
+            messageDeletions: { request in
+                try await withKeepTalkingClient(context) { kt in
+                    try await KeepTalkingSyncActuator.executeMessageDeletionsPageRequest(request)(kt)
+                }
+            }
         )
     }
 
@@ -141,35 +152,38 @@ struct ThreadPartitionTests {
     /// exchange, a stand-in for the message reconcile, then what
     /// `performContextSync` does once every page has landed.
     private func sync(_ requester: Node, from responder: Node) async throws {
-        let result = try await responder.client.executeContextSyncSummaryRequest(
-            KeepTalkingContextSyncSummaryRequest(
+        try await withKeepTalkingClient(requester.client.context) { kt in
+            let request = KeepTalkingContextSyncSummaryRequest(
                 context: contextID,
                 requester: requester.nodeID,
                 recipient: responder.nodeID,
-                sideNoteDigest: try await requester.client.sideNoteDigest(in: contextID),
-                messageDeletionDigest: try await requester.client.messageDeletionDigest(in: contextID)
+                sideNoteDigest: try await KeepTalkingMessagingActuator.sideNoteDigest(in: contextID)(kt),
+                messageDeletionDigest: try await KeepTalkingMessagingActuator.messageDeletionDigest(in: contextID)(kt)
             )
-        )
-        try await requester.client.absorbSummarySets(
-            result,
-            pages: pages(from: responder)
-        )
-        let offered = try await KeepTalkingContextMessage.query(on: responder.store.database)
-            .filter(\.$context.$id == contextID)
-            .all()
-            .map {
-                KeepTalkingContextMessage(
-                    id: $0.id!,
-                    context: requester.context,
-                    sender: $0.sender,
-                    content: $0.content,
-                    timestamp: $0.timestamp,
-                    type: $0.type,
-                    agentTurnID: $0.agentTurnID
-                )
+            let result = try await withKeepTalkingClient(responder.client.context) { kt in
+                try await KeepTalkingSyncActuator.executeContextSyncSummaryRequest(request)(kt)
             }
-        try await requester.client.saveIncomingMessages(offered, in: contextID)
-        try await requester.client.threadAfterSync(in: contextID)
+            try await KeepTalkingSyncActuator.absorbSummarySets(
+                result,
+                pages: pages(from: responder)
+            )(kt)
+            let offered = try await KeepTalkingContextMessage.query(on: responder.store.database)
+                .filter(\.$context.$id == contextID)
+                .all()
+                .map {
+                    KeepTalkingContextMessage(
+                        id: $0.id!,
+                        context: requester.context,
+                        sender: $0.sender,
+                        content: $0.content,
+                        timestamp: $0.timestamp,
+                        type: $0.type,
+                        agentTurnID: $0.agentTurnID
+                    )
+                }
+            try await KeepTalkingMessagingActuator.saveIncomingMessages(offered, in: contextID)(kt)
+            try await KeepTalkingSyncActuator.threadAfterSync(in: contextID)(kt)
+        }
     }
 
     // MARK: - Live threads minted outside the derivation
@@ -179,18 +193,20 @@ struct ThreadPartitionTests {
         let node = try await makeNode()
         // Opening a new context's chat ensures a live thread before any
         // message exists, so it has no start.
-        try await node.client.ensureContextMainThread(for: contextID)
-        let ids = (0..<6).map { _ in UUID() }
-        try await seed(node, ids: ids)
-        try await mark(node, target: ids[3], previous: "First", current: "Second", at: 100)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.ensureContextMainThread(for: contextID)(kt)
+            let ids = (0..<6).map { _ in UUID() }
+            try await seed(node, ids: ids)
+            try await mark(node, target: ids[3], previous: "First", current: "Second", at: 100)
 
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
 
-        let layout = try await layout(node)
-        #expect(layout.liveCount == 1)
-        #expect(layout.unresolvedCount == 0)
-        #expect(layout.isPartition)
-        #expect(layout.starts == [ids[0], ids[3]])
+            let layout = try await layout(node)
+            #expect(layout.liveCount == 1)
+            #expect(layout.unresolvedCount == 0)
+            #expect(layout.isPartition)
+            #expect(layout.starts == [ids[0], ids[3]])
+        }
     }
 
     @Test("a live thread ensured over a partial history does not outlive the full sync")
@@ -199,20 +215,24 @@ struct ThreadPartitionTests {
         let full = try await makeNode()
         try await seed(full, ids: ids)
         try await mark(full, target: ids[3], previous: "First", current: "Second", at: 100)
-        try await full.client.applyLocalTurningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(full.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
 
-        // Pages land newest-first: only the suffix is here when something
-        // (an action run's workspace, the chat opening) ensures a live thread.
-        let joiner = try await makeNode()
-        try await seed(joiner, ids: ids, skipping: Set(0..<5))
-        try await joiner.client.ensureContextMainThread(for: contextID)
+            // Pages land newest-first: only the suffix is here when something
+            // (an action run's workspace, the chat opening) ensures a live thread.
+            let joiner = try await makeNode()
+            try await seed(joiner, ids: ids, skipping: Set(0..<5))
+            try await withKeepTalkingClient(joiner.client.context) { kt in
+                try await KeepTalkingMessagingActuator.ensureContextMainThread(for: contextID)(kt)
+            }
 
-        try await sync(joiner, from: full)
+            try await sync(joiner, from: full)
 
-        let layout = try await layout(joiner)
-        #expect(layout.liveCount == 1)
-        #expect(layout.isPartition)
-        #expect(layout.starts == [ids[0], ids[3]])
+            let layout = try await layout(joiner)
+            #expect(layout.liveCount == 1)
+            #expect(layout.isPartition)
+            #expect(layout.starts == [ids[0], ids[3]])
+        }
     }
 
     // MARK: - Projections that disagree with local rows
@@ -224,14 +244,18 @@ struct ThreadPartitionTests {
         let peer = try await makeNode()
         let sharedMark = UUID()
         for node in [marker, peer] {
-            try await seed(node, ids: ids)
-            try await mark(node, id: sharedMark, target: ids[3], previous: "First", current: "Middle", at: 100)
-            try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
+            try await withKeepTalkingClient(node.client.context) { kt in
+                try await seed(node, ids: ids)
+                try await mark(node, id: sharedMark, target: ids[3], previous: "First", current: "Middle", at: 100)
+                try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            }
         }
         // The marker's agent marks again; the peer has not pulled it yet —
         // and the marker's heartbeat pulls from the peer first.
         try await mark(marker, target: ids[8], previous: "Middle", current: "Last", at: 200)
-        try await marker.client.applyLocalTurningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(marker.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+        }
         let liveThread = try #require(try await threads(marker).first { $0.state == .contextMain }?.id)
 
         try await sync(marker, from: peer)
@@ -251,32 +275,34 @@ struct ThreadPartitionTests {
         let peer = try await makeNode()
         try await seed(node, ids: ids)
         try await seed(peer, ids: ids)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
 
-        // What the app's split used to do to the rows, before hand-made
-        // turning points were marks: a stored thread for the earlier half,
-        // and the live thread's start slid forward.
-        let live = try #require(try await threads(node).first { $0.state == .contextMain })
-        let earlier = KeepTalkingThread(
-            context: node.context,
-            startMessage: nil,
-            endMessage: nil,
-            state: .stored
-        )
-        earlier.$startMessage.id = ids[0]
-        earlier.$endMessage.id = ids[4]
-        try await earlier.save(on: node.store.database)
-        live.$startMessage.id = ids[5]
-        try await live.save(on: node.store.database)
+            // What the app's split used to do to the rows, before hand-made
+            // turning points were marks: a stored thread for the earlier half,
+            // and the live thread's start slid forward.
+            let live = try #require(try await threads(node).first { $0.state == .contextMain })
+            let earlier = KeepTalkingThread(
+                context: node.context,
+                startMessage: nil,
+                endMessage: nil,
+                state: .stored
+            )
+            earlier.$startMessage.id = ids[0]
+            earlier.$endMessage.id = ids[4]
+            try await earlier.save(on: node.store.database)
+            live.$startMessage.id = ids[5]
+            try await live.save(on: node.store.database)
 
-        // The next heartbeat pulls from a peer that has no turning points.
-        try await sync(node, from: peer)
+            // The next heartbeat pulls from a peer that has no turning points.
+            try await sync(node, from: peer)
 
-        let layout = try await layout(node)
-        #expect(layout.liveCount == 1)
-        #expect(layout.isPartition)
-        // The live thread keeps its row, and with it its workspace.
-        #expect(try await threads(node).map(\.id) == [live.id])
+            let layout = try await layout(node)
+            #expect(layout.liveCount == 1)
+            #expect(layout.isPartition)
+            // The live thread keeps its row, and with it its workspace.
+            #expect(try await threads(node).map(\.id) == [live.id])
+        }
     }
 
     @Test("concurrent applies of one projection write one row per thread")
@@ -285,15 +311,18 @@ struct ThreadPartitionTests {
         let ids = (0..<6).map { _ in UUID() }
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Second", at: 100)
-        let projection = try await node.client.turningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            let projection = try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: contextID)(kt)
 
-        // Two syncs finishing together, or a sync and a local mark.
-        async let first = node.client.applyTurningPointMarkThreading(projection, in: contextID)
-        async let second = node.client.applyTurningPointMarkThreading(projection, in: contextID)
-        _ = try await (first, second)
+            // Two syncs finishing together, or a sync and a local mark.
+            async let first = KeepTalkingMessagingActuator.applyTurningPointMarkThreading(projection, in: contextID)(kt)
+            async let second = KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
+                projection, in: contextID)(kt)
+            _ = try await (first, second)
 
-        #expect(try await threads(node).count == 2)
-        #expect(try await layout(node).isPartition)
+            #expect(try await threads(node).count == 2)
+            #expect(try await layout(node).isPartition)
+        }
     }
 
     // MARK: - Turning points made by hand
@@ -306,21 +335,23 @@ struct ThreadPartitionTests {
         try await seed(node, ids: ids)
         try await seed(peer, ids: ids)
 
-        #expect(
-            try await node.client.markTurningPoint(
-                at: ids[5], previousTopicName: "Setup", currentTopicName: "Follow-up", in: contextID))
-        // Marking an existing boundary again splits nothing.
-        #expect(try await node.client.markTurningPoint(at: ids[5], in: contextID) == false)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            #expect(
+                try await KeepTalkingMessagingActuator.markTurningPoint(
+                    at: ids[5], previousTopicName: "Setup", currentTopicName: "Follow-up", in: contextID)(kt))
+            // Marking an existing boundary again splits nothing.
+            #expect(try await KeepTalkingMessagingActuator.markTurningPoint(at: ids[5], in: contextID)(kt) == false)
 
-        // The node's heartbeat pulls from a peer that hasn't seen the mark.
-        try await sync(node, from: peer)
-        #expect(try await layout(node).starts == [ids[0], ids[5]])
+            // The node's heartbeat pulls from a peer that hasn't seen the mark.
+            try await sync(node, from: peer)
+            #expect(try await layout(node).starts == [ids[0], ids[5]])
 
-        try await sync(peer, from: node)
-        let peerLayout = try await layout(peer)
-        #expect(peerLayout.isPartition)
-        #expect(peerLayout.starts == [ids[0], ids[5]])
-        #expect(try await names(peer) == ["Setup", "Follow-up"])
+            try await sync(peer, from: node)
+            let peerLayout = try await layout(peer)
+            #expect(peerLayout.isPartition)
+            #expect(peerLayout.starts == [ids[0], ids[5]])
+            #expect(try await names(peer) == ["Setup", "Follow-up"])
+        }
     }
 
     @Test("removing a turning point folds its thread into the one before, on every node")
@@ -330,17 +361,21 @@ struct ThreadPartitionTests {
         let peer = try await makeNode()
         let marks = (UUID(), UUID())
         for each in [node, peer] {
-            try await seed(each, ids: ids)
-            try await mark(each, id: marks.0, target: ids[3], previous: "First", current: "Middle", at: 100)
-            try await mark(each, id: marks.1, target: ids[7], previous: "Middle", current: "Last", at: 200)
-            try await each.client.applyLocalTurningPointMarkThreading(in: contextID)
+            try await withKeepTalkingClient(each.client.context) { kt in
+                try await seed(each, ids: ids)
+                try await mark(each, id: marks.0, target: ids[3], previous: "First", current: "Middle", at: 100)
+                try await mark(each, id: marks.1, target: ids[7], previous: "Middle", current: "Last", at: 200)
+                try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            }
         }
         // A later, superseded mark on the same message: left behind, it would
         // reopen the thread.
         try await mark(node, target: ids[3], previous: nil, current: "Middle, again", at: 150)
         let leading = try await row(node, startingAt: ids[0])
 
-        try await node.client.removeTurningPoint(at: ids[3], in: contextID)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.removeTurningPoint(at: ids[3], in: contextID)(kt)
+        }
 
         let folded = try await layout(node)
         #expect(folded.isPartition)
@@ -357,15 +392,17 @@ struct ThreadPartitionTests {
         let node = try await makeNode()
         try await seed(node, ids: ids)
         try await mark(node, target: ids[4], previous: "Before", current: "After", at: 100)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
-        let live = try await row(node, startingAt: ids[4])
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            let live = try await row(node, startingAt: ids[4])
 
-        try await node.client.removeTurningPoint(at: ids[4], in: contextID)
+            try await KeepTalkingMessagingActuator.removeTurningPoint(at: ids[4], in: contextID)(kt)
 
-        let rows = try await threads(node)
-        #expect(rows.map(\.id) == [live.id])
-        #expect(rows.first?.$startMessage.id == ids[0])
-        #expect(rows.first?.state == .contextMain)
+            let rows = try await threads(node)
+            #expect(rows.map(\.id) == [live.id])
+            #expect(rows.first?.$startMessage.id == ids[0])
+            #expect(rows.first?.state == .contextMain)
+        }
     }
 
     @Test("moving a turning point keeps the thread's row and its local name")
@@ -375,19 +412,21 @@ struct ThreadPartitionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Middle", at: 100)
         try await mark(node, target: ids[7], previous: "Middle", current: "Last", at: 200)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
-        let middle = try await row(node, startingAt: ids[3])
-        let middleID = try #require(middle.id)
-        try await KeepTalkingClient.setAlias("Renamed", for: .thread(middleID), on: node.store.database)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            let middle = try await row(node, startingAt: ids[3])
+            let middleID = try #require(middle.id)
+            try await KeepTalkingNodesActuator.setAlias("Renamed", for: .thread(middleID))(node.store.database)
 
-        try await node.client.moveTurningPoint(from: ids[3], to: ids[5], in: contextID)
+            try await KeepTalkingMessagingActuator.moveTurningPoint(from: ids[3], to: ids[5], in: contextID)(kt)
 
-        let layout = try await layout(node)
-        #expect(layout.isPartition)
-        #expect(layout.starts == [ids[0], ids[5], ids[7]])
-        #expect(try await row(node, startingAt: ids[5]).id == middleID)
-        #expect(try await names(node) == ["First", "Middle", "Last"])
-        #expect(try await node.client.alias(for: .thread(middleID)) == "Renamed")
+            let layout = try await layout(node)
+            #expect(layout.isPartition)
+            #expect(layout.starts == [ids[0], ids[5], ids[7]])
+            #expect(try await row(node, startingAt: ids[5]).id == middleID)
+            #expect(try await names(node) == ["First", "Middle", "Last"])
+            #expect(try await KeepTalkingNodesActuator.alias(for: .thread(middleID))(node.store.database) == "Renamed")
+        }
     }
 
     @Test("moving a turning point onto another takes that thread in")
@@ -397,17 +436,19 @@ struct ThreadPartitionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Middle", at: 100)
         try await mark(node, target: ids[7], previous: "Middle", current: "Last", at: 200)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
-        let last = try await row(node, startingAt: ids[7])
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            let last = try await row(node, startingAt: ids[7])
 
-        // Dragging the last thread's top up to the middle thread's.
-        try await node.client.moveTurningPoint(from: ids[7], to: ids[3], in: contextID)
+            // Dragging the last thread's top up to the middle thread's.
+            try await KeepTalkingMessagingActuator.moveTurningPoint(from: ids[7], to: ids[3], in: contextID)(kt)
 
-        let layout = try await layout(node)
-        #expect(layout.isPartition)
-        #expect(layout.starts == [ids[0], ids[3]])
-        #expect(try await row(node, startingAt: ids[3]).id == last.id)
-        #expect(try await names(node) == ["First", "Last"])
+            let layout = try await layout(node)
+            #expect(layout.isPartition)
+            #expect(layout.starts == [ids[0], ids[3]])
+            #expect(try await row(node, startingAt: ids[3]).id == last.id)
+            #expect(try await names(node) == ["First", "Last"])
+        }
     }
 
     @Test("deleting a thread folds it into a neighbour instead of regrowing")
@@ -417,21 +458,23 @@ struct ThreadPartitionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Middle", at: 100)
         try await mark(node, target: ids[7], previous: "Middle", current: "Last", at: 200)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
 
-        let middle = try #require(try await row(node, startingAt: ids[3]).id)
-        try await node.client.deleteThread(middle)
-        #expect(try await layout(node).starts == [ids[0], ids[7]])
+            let middle = try #require(try await row(node, startingAt: ids[3]).id)
+            try await KeepTalkingMessagingActuator.deleteThread(middle)(kt)
+            #expect(try await layout(node).starts == [ids[0], ids[7]])
 
-        // The leading thread has nothing before it: the next one takes it in.
-        let last = try await row(node, startingAt: ids[7])
-        let leading = try #require(try await row(node, startingAt: ids[0]).id)
-        try await node.client.deleteThread(leading)
+            // The leading thread has nothing before it: the next one takes it in.
+            let last = try await row(node, startingAt: ids[7])
+            let leading = try #require(try await row(node, startingAt: ids[0]).id)
+            try await KeepTalkingMessagingActuator.deleteThread(leading)(kt)
 
-        let rows = try await threads(node)
-        #expect(rows.map(\.id) == [last.id])
-        #expect(try await layout(node).isPartition)
-        #expect(try await names(node) == ["Last"])
+            let rows = try await threads(node)
+            #expect(rows.map(\.id) == [last.id])
+            #expect(try await layout(node).isPartition)
+            #expect(try await names(node) == ["Last"])
+        }
     }
 
     @Test("a local rename survives re-threading and later names")
@@ -442,18 +485,20 @@ struct ThreadPartitionTests {
         try await seed(node, ids: ids)
         try await seed(peer, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Second", at: 100)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
-        let leadingID = try #require(try await row(node, startingAt: ids[0]).id)
-        #expect(try await node.client.alias(for: .thread(leadingID)) == "First")
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            let leadingID = try #require(try await row(node, startingAt: ids[0]).id)
+            #expect(try await KeepTalkingNodesActuator.alias(for: .thread(leadingID))(node.store.database) == "First")
 
-        try await KeepTalkingClient.setAlias("Mine", for: .thread(leadingID), on: node.store.database)
-        try await sync(node, from: peer)
-        // A later mark renames the thread it closes; the local name stays.
-        try await mark(node, target: ids[6], previous: "Second, refined", current: "Third", at: 200)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
+            try await KeepTalkingNodesActuator.setAlias("Mine", for: .thread(leadingID))(node.store.database)
+            try await sync(node, from: peer)
+            // A later mark renames the thread it closes; the local name stays.
+            try await mark(node, target: ids[6], previous: "Second, refined", current: "Third", at: 200)
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
 
-        #expect(try await node.client.alias(for: .thread(leadingID)) == "Mine")
-        #expect(try await names(node) == ["First", "Second, refined", "Third"])
+            #expect(try await KeepTalkingNodesActuator.alias(for: .thread(leadingID))(node.store.database) == "Mine")
+            #expect(try await names(node) == ["First", "Second, refined", "Third"])
+        }
     }
 
     @Test("a chitter-chatter flag follows its message into the thread a split opens")
@@ -461,13 +506,17 @@ struct ThreadPartitionTests {
         let ids = (0..<8).map { _ in UUID() }
         let node = try await makeNode()
         try await seed(node, ids: ids)
-        try await node.client.applyLocalTurningPointMarkThreading(in: contextID)
-        #expect(try await node.client.setChitterChatter(messageID: ids[6], in: contextID, marked: true))
+        try await withKeepTalkingClient(node.client.context) { kt in
+            try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
+            #expect(
+                try await KeepTalkingMessagingActuator.setChitterChatter(
+                    messageID: ids[6], in: contextID, marked: true)(kt))
 
-        try await node.client.markTurningPoint(at: ids[5], in: contextID)
+            try await KeepTalkingMessagingActuator.markTurningPoint(at: ids[5], in: contextID)(kt)
 
-        #expect(try await row(node, startingAt: ids[0]).chitterChatter.isEmpty)
-        #expect(try await row(node, startingAt: ids[5]).chitterChatter == [ids[6]])
+            #expect(try await row(node, startingAt: ids[0]).chitterChatter.isEmpty)
+            #expect(try await row(node, startingAt: ids[5]).chitterChatter == [ids[6]])
+        }
     }
 
     @Test("the live thread held before the first message is adopted, not duplicated")
@@ -475,18 +524,20 @@ struct ThreadPartitionTests {
         let node = try await makeNode()
 
         // A skill run's workspace needs a thread before any message exists.
-        let held = try await node.client.ensureContextMainThread(for: contextID)
-        #expect(held.$startMessage.id == nil)
-        #expect(try await node.client.ensureContextMainThread(for: contextID).id == held.id)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            let held = try await KeepTalkingMessagingActuator.ensureContextMainThread(for: contextID)(kt)
+            #expect(held.$startMessage.id == nil)
+            #expect(try await KeepTalkingMessagingActuator.ensureContextMainThread(for: contextID)(kt).id == held.id)
 
-        let ids = (0..<3).map { _ in UUID() }
-        try await seed(node, ids: ids)
-        let live = try await node.client.ensureContextMainThread(for: contextID)
+            let ids = (0..<3).map { _ in UUID() }
+            try await seed(node, ids: ids)
+            let live = try await KeepTalkingMessagingActuator.ensureContextMainThread(for: contextID)(kt)
 
-        #expect(live.id == held.id)
-        #expect(live.$startMessage.id == ids[0])
-        #expect(try await threads(node).count == 1)
-        #expect(try await layout(node).isPartition)
+            #expect(live.id == held.id)
+            #expect(live.$startMessage.id == ids[0])
+            #expect(try await threads(node).count == 1)
+            #expect(try await layout(node).isPartition)
+        }
     }
 
     @Test("a context typed into in one visit adopts the held live thread on its first message")
@@ -495,26 +546,28 @@ struct ThreadPartitionTests {
 
         // Entering the empty context holds the live row; only sends follow,
         // with no second entry to re-thread.
-        let held = try await node.client.ensureContextMainThread(for: contextID)
-        for text in ["one", "two", "three"] {
-            try await node.client.send(text, in: contextID)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            let held = try await KeepTalkingMessagingActuator.ensureContextMainThread(for: contextID)(kt)
+            for text in ["one", "two", "three"] {
+                try await KeepTalkingMessagingActuator.send(text, in: contextID)(kt)
+            }
+            let ids = try await KeepTalkingContextMessage.query(on: node.store.database)
+                .filter(\.$context.$id == contextID)
+                .all()
+                .sortedForSync()
+                .compactMap(\.id)
+
+            let adopted = try await layout(node)
+            #expect(try await threads(node).map(\.id) == [held.id])
+            #expect(adopted.starts == [ids[0]])
+            #expect(adopted.isPartition)
+
+            // And a turning point now has a thread to split.
+            #expect(try await KeepTalkingMessagingActuator.markTurningPoint(at: ids[1], in: contextID)(kt))
+            let split = try await layout(node)
+            #expect(split.starts == [ids[0], ids[1]])
+            #expect(split.isPartition)
         }
-        let ids = try await KeepTalkingContextMessage.query(on: node.store.database)
-            .filter(\.$context.$id == contextID)
-            .all()
-            .sortedForSync()
-            .compactMap(\.id)
-
-        let adopted = try await layout(node)
-        #expect(try await threads(node).map(\.id) == [held.id])
-        #expect(adopted.starts == [ids[0]])
-        #expect(adopted.isPartition)
-
-        // And a turning point now has a thread to split.
-        #expect(try await node.client.markTurningPoint(at: ids[1], in: contextID))
-        let split = try await layout(node)
-        #expect(split.starts == [ids[0], ids[1]])
-        #expect(split.isPartition)
     }
 
     // MARK: - Naming
@@ -526,9 +579,11 @@ struct ThreadPartitionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[0], previous: nil, current: "Opening", at: 100)
 
-        let projection = try await node.client.turningPointMarkThreading(in: contextID)
+        try await withKeepTalkingClient(node.client.context) { kt in
+            let projection = try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: contextID)(kt)
 
-        #expect(projection.map(\.startMessageID) == [ids[0]])
-        #expect(projection.map(\.topicName) == ["Opening"])
+            #expect(projection.map(\.startMessageID) == [ids[0]])
+            #expect(projection.map(\.topicName) == ["Opening"])
+        }
     }
 }

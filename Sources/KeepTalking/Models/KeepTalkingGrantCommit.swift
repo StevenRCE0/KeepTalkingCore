@@ -36,9 +36,7 @@ public struct KeepTalkingGrantCommit: Sendable, Equatable {
         case aliasRevoked
     }
 
-    /// The context the change is scoped to, or `nil` for an all-contexts change.
     public let contextID: UUID?
-    /// The peer whose access changed.
     public let toNodeID: UUID
     public let change: Change
     public let lane: KeepTalkingGrantLane
@@ -57,7 +55,6 @@ public struct KeepTalkingGrantCommit: Sendable, Equatable {
 }
 
 extension KeepTalkingActionPermissionScope {
-    /// The context a scoped permission names, or `nil` for `.all`.
     var scopedContextID: UUID? {
         switch self {
             case .all: return nil

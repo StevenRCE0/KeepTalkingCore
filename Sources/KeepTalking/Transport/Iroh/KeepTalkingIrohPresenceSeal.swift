@@ -15,8 +15,6 @@ import Foundation
 /// The Bluetooth id is announced while the SFU is still reachable, so peers
 /// already know it when they fall back to Bluetooth with the SFU gone.
 enum KeepTalkingIrohPresenceSeal {
-    /// `ktp2 ‖ node(16) ‖ endpoint(32) [‖ bluetooth endpoint(32)]`;
-    /// `ktp1` blobs (no Bluetooth id) still open.
     static let magic = Data("ktp2".utf8)
     static let legacyMagic = Data("ktp1".utf8)
     private static let salt = Data("KTIrohPresence".utf8)
@@ -39,7 +37,6 @@ enum KeepTalkingIrohPresenceSeal {
     struct Presence: Equatable, Sendable {
         let nodeID: UUID
         let endpointID: Data
-        /// The peer's Bluetooth-only endpoint, if it runs one.
         var bluetoothEndpointID: Data? = nil
     }
 

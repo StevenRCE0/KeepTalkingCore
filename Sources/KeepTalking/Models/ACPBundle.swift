@@ -17,44 +17,16 @@ public struct KeepTalkingACPBundle: KeepTalkingActionBundle, Equatable {
     public var name: String
     public var indexDescription: String
 
-    /// Argv for the agent subprocess, run via `/usr/bin/env` (e.g.
-    /// `["claude", "--acp"]`). The first element is the executable.
     public var command: [String]
 
-    /// Non-secret environment variables for the agent subprocess.
-    ///
-    /// Secrets do NOT live here: an agent's env is where its API keys go, so
-    /// `saveConstructedAction` relocates this into the keychain via
-    /// `KeepTalkingACPCredentialStore` and persists the bundle with an empty
-    /// environment — the same treatment HTTP MCP request headers get. The
-    /// runtime merges the stored values back in at spawn time.
     public var environment: [String: String]
 
-    /// Absolute working directory. Passed to the agent via `session/new` as its
-    /// recommended working root, and used as the root for KT-served `fs/*`
-    /// path-containment. Advisory — it does not confine the (unsandboxed) process.
     public var cwd: URL
 
-    /// Extra absolute directories the agent may touch, beyond `cwd`. Surfaced to
-    /// the agent as the session's recommended root set (advisory).
     public var additionalDirectories: [URL]
 
-    /// Optional extra system-prompt text the owner attaches as a *manual
-    /// limitation* applied only when a REMOTE node invokes this agent (the owner's
-    /// own/local calls are unconstrained). Injected as a leading instruction block
-    /// ahead of the caller's prompt. Since containment is advisory, this is the
-    /// owner's soft guardrail on what remote callers can make the agent do.
     public var remoteSystemPrompt: String?
 
-    /// Per-session agent settings, keyed by the agent's own `configOption` ids —
-    /// `model`, `effort`, `fast`, `mode`, … for the Claude agent; other agents
-    /// name theirs differently, which is why this is an open map rather than
-    /// named fields. Applied via `session/set_config_option` right after
-    /// `session/new`, before the prompt turn.
-    ///
-    /// Optional on purpose: a non-optional addition would fail to decode for
-    /// every ACP action saved before this field existed, and `UndecodableActionSweep`
-    /// deletes rows that stop decoding.
     public var configOptions: [String: String]?
 
     public init(
@@ -88,15 +60,9 @@ public struct KeepTalkingACPBundle: KeepTalkingActionBundle, Equatable {
 /// Cross-platform on purpose (like ``KeepTalkingACPBundle``): the driver that
 /// negotiates auth is macOS-only, but the UI that renders a method picker is not.
 public struct KeepTalkingACPAuthMethod: Sendable, Equatable, Codable, Identifiable {
-    /// Opaque `AuthMethodId` — what `authenticate` takes as `methodId`.
     public var id: String
-    /// Human-readable label for a picker.
     public var name: String
-    /// Optional longer explanation from the agent.
     public var detail: String?
-    /// `"agent"` (the default) or `"terminal"`. A terminal method asks the
-    /// client to run a login command in a terminal; KeepTalking advertises no
-    /// terminal capability, so it cannot drive those — see `isDrivable`.
     public var type: String
 
     public init(id: String, name: String, detail: String? = nil, type: String = "agent") {
@@ -116,8 +82,6 @@ public struct KeepTalkingACPAuthMethod: Sendable, Equatable, Codable, Identifiab
         self.type = json["type"] as? String ?? "agent"
     }
 
-    /// False for `terminal`-type methods, which require running a command in a
-    /// terminal KeepTalking does not offer the agent.
     public var isDrivable: Bool { type != "terminal" }
 }
 
@@ -153,9 +117,7 @@ public struct KeepTalkingACPConfigOption: Sendable, Equatable, Codable, Identifi
     public var id: String
     public var name: String
     public var detail: String?
-    /// Agent-declared grouping (`model`, `thought_level`, `mode`, …). Advisory.
     public var category: String?
-    /// `select`, `boolean`, … — only `select` is rendered as a picker today.
     public var type: String
     public var currentValue: String?
     public var choices: [Choice]
@@ -218,13 +180,7 @@ public struct KeepTalkingACPUpdate: Sendable, Equatable {
     }
 
     public var kind: Kind
-    /// The human-readable label: prose for a thought, a checklist for a plan,
-    /// the tool's label ("Terminal", "Edit") for a tool call.
     public var text: String
-    /// The tool's input, flattened. Carried separately from `text` because a
-    /// command line or a file path is the caller's and the executor's business
-    /// alone — published as an `.intermediate` row's sealed parameters rather
-    /// than as message text everyone in the context can read. Empty for prose.
     public var parameters: [String: String]
 
     public init(kind: Kind, text: String, parameters: [String: String] = [:]) {
@@ -238,9 +194,6 @@ public struct KeepTalkingACPUpdate: Sendable, Equatable {
 /// what it lets a session configure.
 public struct KeepTalkingACPAgentProbe: Sendable, Equatable {
     public var authMethods: [KeepTalkingACPAuthMethod]
-    /// Empty when the agent refused to open the probe session (it may still work
-    /// for a real call, where authentication can be negotiated against a saved
-    /// action) — the form falls back to editing settings as plain text.
     public var configOptions: [KeepTalkingACPConfigOption]
 
     public init(

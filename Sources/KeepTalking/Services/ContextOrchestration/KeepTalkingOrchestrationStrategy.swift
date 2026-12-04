@@ -39,31 +39,20 @@ public struct KeepTalkingOrchestrationStrategy: Sendable, Equatable {
 
     // MARK: 1. First pass
 
-    /// Threads earlier `kt_search_threads` calls revealed, carried again
-    /// (newest first), so a follow-up question finds them in view.
     public var revealedThreadsKept: Int
 
     // MARK: 2. Chunking
 
     public var presentedWindowShare: Double
-    /// One consult's history chunk: the sweet spot for careful reading.
     public var chunkWindowShare: Double
-    /// Ceiling on the stored-thread rows the turn context carries (consult
-    /// citations, revealed threads): a cost cap for large windows.
     public var presentedTranscriptTokenCap: Int
-    /// Held back for the reply and its tool rounds.
     public var outputReserveTokens: Int
 
     // MARK: 3. Fan-out
 
-    /// Consult stored history before the reply.
     public var consultsStoredThreads: Bool
-    /// How many of the newest chunks those consults read. Threads in older
-    /// chunks are listed in the index by name only.
     public var consultWindowChunks: Int
-    /// Most chunks one search consults.
     public var maximumSearchChunks: Int
-    /// Live rows a turn's consult sees, so it can tell what the message refers to.
     public var consultLiveTailRows: Int
     public var consultEffort: AIReasoning.Effort
     public var consultMaxOutputTokens: Int
@@ -72,9 +61,6 @@ public struct KeepTalkingOrchestrationStrategy: Sendable, Equatable {
 
     // MARK: 4. Stitching
 
-    /// Whether a single consult claiming the message (it resumes a stored
-    /// thread) marks a turning point there. Off by default: measured, claims
-    /// churned the threading; the reply is told and decides.
     public var claimsMarkTurningPoints: Bool
 
     public init(
@@ -111,15 +97,11 @@ public struct KeepTalkingOrchestrationStrategy: Sendable, Equatable {
         self.claimsMarkTurningPoints = claimsMarkTurningPoints
     }
 
-    /// Today's product layout.
     public static let legacy = KeepTalkingOrchestrationStrategy(layout: .legacy)
-    /// The live thread verbatim, consults before the reply, older threads by name.
     public static let orchestrated = KeepTalkingOrchestrationStrategy(layout: .orchestrated)
 
     // MARK: - Sizes for a model
 
-    /// Window assumed when the model's profile doesn't give one: sized so a
-    /// chunk comes out at 32k, the size measured to read reliably.
     static let fallbackWindowTokens = 80_000
 
     static func tokens(share: Double, of profile: AIModelProfile?) -> Int {

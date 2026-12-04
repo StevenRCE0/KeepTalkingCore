@@ -466,7 +466,7 @@ values are not what should be recorded. This is the ordinary path — reading, h
 and registering the bytes happens for you.
 
 ```swift
-try await client.send(
+try await KeepTalkingMessagingActuator.send(
     "Here is the export",
     attachments: [
         KeepTalkingLocalAttachmentInput(
@@ -474,7 +474,8 @@ try await client.send(
             filename: "quarterly.csv",
             mimeType: "text/csv")
     ],
-    in: context)
+    in: context
+)(client.context)
 ```
 
 ``KeepTalkingExistingBlobReference`` describes a blob that some other process — a
@@ -485,7 +486,7 @@ hash, and upsert pass entirely, so the caller must guarantee each blob row exist
 is ready.
 
 ```swift
-try await client.send(
+try await KeepTalkingMessagingActuator.send(
     "Shared from the extension",
     existingBlobs: [
         KeepTalkingExistingBlobReference(
@@ -493,7 +494,8 @@ try await client.send(
             filename: "scan.pdf",
             mimeType: "application/pdf")
     ],
-    in: context)
+    in: context
+)(client.context)
 ```
 
 The same shape is used on the way out: a primitive action reports its produced files
@@ -555,8 +557,7 @@ rather than truncated.
 - ``KeepTalkingContextAttachmentMetadata``
 - ``KeepTalkingContextAttachment``
 - ``KeepTalkingContextAttachmentDTO``
-- ``KeepTalkingClient/send(_:attachments:in:sender:type:agentTurnID:emitLocalEnvelope:)-(_,_,UUID,_,_,_,_)``
-- ``KeepTalkingClient/send(_:existingBlobs:in:sender:type:agentTurnID:emitLocalEnvelope:)-(_,_,UUID,_,_,_,_)``
+- ``KeepTalkingMessagingActuator``
 
 ### Skill Execution
 

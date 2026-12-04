@@ -36,25 +36,27 @@ struct SealedCallParametersCrossNodeTests {
             localStore: store,
             keychain: keychain
         )
-        try await client.persistMyNode()
-        return Peer(node: node, id: id, store: store, keychain: keychain, client: client)
+        return try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.persistMyNode()(kt)
+            return Peer(node: node, id: id, store: store, keychain: keychain, client: client)
+        }
     }
 
     /// Wires a full bidirectional trust + public-key exchange between two peers,
     /// exactly as a real handshake would leave both stores.
     private static func handshake(_ a: Peer, _ b: Peer) async throws {
-        let aPub = try await KeepTalkingClient.trust(
-            node: b.id, localNode: a.node, on: a.store.database, keychain: a.keychain
-        )
-        let bPub = try await KeepTalkingClient.trust(
-            node: a.id, localNode: b.node, on: b.store.database, keychain: b.keychain
-        )
-        try await KeepTalkingClient.lure(
-            node: b.id, publicKey: bPub, localNodeID: a.id, overwrite: true, on: a.store.database
-        )
-        try await KeepTalkingClient.lure(
-            node: a.id, publicKey: aPub, localNodeID: b.id, overwrite: true, on: b.store.database
-        )
+        let aPub = try await KeepTalkingNodesActuator.trust(
+            node: b.id, localNode: a.node, keychain: a.keychain
+        )(a.store.database)
+        let bPub = try await KeepTalkingNodesActuator.trust(
+            node: a.id, localNode: b.node, keychain: b.keychain
+        )(b.store.database)
+        try await KeepTalkingNodesActuator.lure(
+            node: b.id, publicKey: bPub, localNodeID: a.id, overwrite: true
+        )(a.store.database)
+        try await KeepTalkingNodesActuator.lure(
+            node: a.id, publicKey: aPub, localNodeID: b.id, overwrite: true
+        )(b.store.database)
     }
 
     @Test("a call's parameters seal for the host and reopen on the host node")
@@ -71,14 +73,24 @@ struct SealedCallParametersCrossNodeTests {
         try await Self.handshake(caller, host)
 
         let parameters = ["command": "echo hello", "path": "/tmp/x"]
-        let sealed = await caller.client.sealCallParameters(parameters, for: hostID)
-        let payload = try #require(sealed, "caller must seal to the host")
+        try await withKeepTalkingClient(caller.client.context) { kt in
+            let sealed = await KeepTalkingActionsActuator.sealCallParameters(
+                parameters, for: hostID
+            )(kt)
+            let payload = try #require(sealed, "caller must seal to the host")
 
-        let openedOnCaller = await caller.client.openSealedCallParameters(payload)
-        #expect(openedOnCaller == parameters, "the caller can reopen what it sealed")
+            let openedOnCaller = await KeepTalkingActionsActuator.openSealedCallParameters(
+                payload
+            )(kt)
+            #expect(openedOnCaller == parameters, "the caller can reopen what it sealed")
 
-        let openedOnHost = await host.client.openSealedCallParameters(payload)
-        #expect(openedOnHost == parameters, "the host must be able to decrypt the parameters")
+            let openedOnHost = await withKeepTalkingClient(host.client.context) { kt in
+                await KeepTalkingActionsActuator.openSealedCallParameters(
+                    payload
+                )(kt)
+            }
+            #expect(openedOnHost == parameters, "the host must be able to decrypt the parameters")
+        }
     }
 
     /// When the pair has more than one (host→caller) relation — each with its own
@@ -99,14 +111,13 @@ struct SealedCallParametersCrossNodeTests {
         )
 
         // Caller trusts host; host learns the caller's public key.
-        let callerPub = try await KeepTalkingClient.trust(
-            node: hostID, localNode: caller.node,
-            on: caller.store.database, keychain: caller.keychain
-        )
-        try await KeepTalkingClient.lure(
+        let callerPub = try await KeepTalkingNodesActuator.trust(
+            node: hostID, localNode: caller.node, keychain: caller.keychain
+        )(caller.store.database)
+        try await KeepTalkingNodesActuator.lure(
             node: callerID, publicKey: callerPub, localNodeID: hostID,
-            overwrite: true, on: host.store.database
-        )
+            overwrite: true
+        )(host.store.database)
 
         // The host stands up TWO (host→caller) relations, each with its own key,
         // with explicit, well-separated creation times so "newest" is deterministic.
@@ -131,19 +142,29 @@ struct SealedCallParametersCrossNodeTests {
         _ = try await mintHostRelation(createdAt: Date(timeIntervalSince1970: 2000))
 
         // The caller only knows the host's OLDER public key, so it seals against it.
-        try await KeepTalkingClient.lure(
+        try await KeepTalkingNodesActuator.lure(
             node: hostID, publicKey: hostPubOld, localNodeID: callerID,
-            overwrite: true, on: caller.store.database
-        )
+            overwrite: true
+        )(caller.store.database)
 
         let parameters = ["query": "weather in tokyo"]
-        let sealed = await caller.client.sealCallParameters(parameters, for: hostID)
-        let payload = try #require(sealed)
+        try await withKeepTalkingClient(caller.client.context) { kt in
+            let sealed = await KeepTalkingActionsActuator.sealCallParameters(
+                parameters, for: hostID
+            )(kt)
+            let payload = try #require(sealed)
 
-        let openedOnCaller = await caller.client.openSealedCallParameters(payload)
-        #expect(openedOnCaller == parameters, "the caller reopens its own seal")
+            let openedOnCaller = await KeepTalkingActionsActuator.openSealedCallParameters(
+                payload
+            )(kt)
+            #expect(openedOnCaller == parameters, "the caller reopens its own seal")
 
-        let openedOnHost = await host.client.openSealedCallParameters(payload)
-        #expect(openedOnHost == parameters, "the host must try every one of its relation keys")
+            let openedOnHost = await withKeepTalkingClient(host.client.context) { kt in
+                await KeepTalkingActionsActuator.openSealedCallParameters(
+                    payload
+                )(kt)
+            }
+            #expect(openedOnHost == parameters, "the host must try every one of its relation keys")
+        }
     }
 }

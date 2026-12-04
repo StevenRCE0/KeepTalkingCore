@@ -38,6 +38,7 @@ struct AgentCoordinatorSuspensionTests {
         #expect(state == .suspended)
 
         await coordinator.cancelSuspended(agentTurnID: agentTurnID)
+        #expect(coordinator.runs.current.isEmpty)
     }
 
     @Test("a resumed run stops being reported as .suspended")

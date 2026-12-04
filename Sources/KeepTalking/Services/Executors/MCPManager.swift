@@ -306,16 +306,9 @@ public actor MCPManager {
 
     private let nodeConfig: KeepTalkingConfig
     private let stdioTransportLauncher: (any MCPStdioTransportLaunching)?
-    /// Keychain-backed source of per-action HTTP MCP credentials. Headers are
-    /// re-hydrated from here at connect/preflight time instead of being carried
-    /// in the (database-persisted) bundle.
     private let credentialStore: KeepTalkingMCPCredentialStore?
     private let connectTimeoutSeconds: TimeInterval
-    /// How long a tool call waits silently before it switches to patient
-    /// liveness-polling. After this it waits indefinitely while the executor
-    /// stays healthy (see `callToolPatiently`).
     private let toolCallGraceSeconds: TimeInterval
-    /// Liveness poll cadence once a tool call exceeds its grace period.
     private let toolCallPollSeconds: TimeInterval
     private struct PendingConnect {
         let token: UUID
@@ -323,19 +316,8 @@ public actor MCPManager {
     }
 
     private var clientsByActionID: [UUID: Client] = [:]
-    /// Per-action monotonically increasing generation bumped on teardown/refresh
-    /// so stale in-flight connects never resurrect or overwrite newer state.
     private var actionGenerationByID: [UUID: UInt64] = [:]
-    /// In-flight connect tasks, keyed by action, so concurrent callers
-    /// (callAction / listTools / lazy registration) share one connect instead of
-    /// each building a second Client+transport+authorizer — which would otherwise
-    /// double-prompt OAuth and leak the loser's transport.
     private var connectingByActionID: [UUID: PendingConnect] = [:]
-    /// Connect timeout for the per-action handshake. Generous because the
-    /// `initialize` request can drive interactive OAuth — the SDK HTTP authorizer
-    /// presenting a browser, or a stdio server (e.g. `npx mcp-remote`) running its
-    /// own browser + loopback callback flow — which must be allowed to complete
-    /// instead of being cancelled at the short default timeout.
     private let interactiveConnectTimeoutSeconds: TimeInterval = 300
     private var stdioProcessesByActionID: [UUID: StdioProcessHandle] = [:]
     private var virtualToolNamesByActionID: [UUID: [String]] = [:]
@@ -343,16 +325,7 @@ public actor MCPManager {
     nonisolated public let actionHealth = KeepTalkingStateSignal<[UUID: MCPActionHealth]>([:])
     private var onActionToolsChanged: (@Sendable (UUID) async -> Void)?
     private var onLog: (@Sendable (String) -> Void)?
-    /// Supplies a per-action OAuth authorizer for HTTP MCP transports so OAuth is
-    /// driven in-protocol (the transport reacts to 401/403 → the authorizer →
-    /// discovery/token/retry) instead of a bespoke preflight gate.
     private var authorizerProvider: (@Sendable (UUID, URL) async -> (any HTTPClientAuthorizer)?)?
-    /// The authorizer + endpoint handed to each live HTTP transport, retained per
-    /// action so a *result-level* auth challenge can be routed back into the
-    /// SDK's own `handleChallenge`. `HTTPClientTransport` only reaches the
-    /// authorizer from an HTTP 401/403; a 2025-11-25 server may instead answer
-    /// 200 with `isError: true` and put the challenge in the tool result's
-    /// `_meta["mcp/www_authenticate"]`, which no transport code ever sees.
     private var httpAuthorizersByActionID: [UUID: (authorizer: any HTTPClientAuthorizer, endpoint: URL)] = [:]
 
     /// Creates an MCP manager for a node runtime.
@@ -613,8 +586,6 @@ public actor MCPManager {
             rawArguments: call.arguments
         )
 
-        // `.callTool` (or `.all`) = all tools allowed → `nil`; otherwise the
-        // explicit `.named(...)` tool allowlist (possibly empty = none).
         let allowedTools = scope.allowedNames(classWildcard: .callTool).map { Set($0) }
         if let allowedTools, !allowedTools.contains(invocation.name) {
             throw MCPManagerError.toolNotPermitted(invocation.name)
@@ -648,17 +619,10 @@ public actor MCPManager {
         else {
             return (content: result.content, isError: result.isError)
         }
-        // The authorizer acquired a token and stored it in its own token
-        // storage, which the still-live transport consults per request — so the
-        // retry carries the new bearer without reconnecting.
         let retried = try await callTool()
         return (content: retried.content, isError: retried.isError)
     }
 
-    /// `_meta` key carrying a `WWW-Authenticate` challenge on an MCP *result*
-    /// (MCP 2025-11-25). A server that keeps the HTTP layer at 200 reports "you
-    /// must authorize" here instead — on the `initialize` result for a whole
-    /// connection, or on a tool result for a single call.
     private static let authorizationChallengeMetadataKey = "mcp/www_authenticate"
 
     /// Extracts the first `WWW-Authenticate` challenge from result metadata.
@@ -783,7 +747,6 @@ public actor MCPManager {
             return (toolName, nestedArguments)
         }
 
-        // Backward-compatible passthrough for existing action calls.
         var passthrough = rawArguments
         passthrough.removeValue(forKey: "tool")
         passthrough.removeValue(forKey: "arguments")
@@ -848,10 +811,6 @@ public actor MCPManager {
             isAlive: isAlive,
             onDeath: { MCPManagerError.executorUnavailable(actionID) }
         ) {
-            // Use the cancellation-tracking RequestContext variant so an aborted
-            // agent run actually stops the tool: on cancel we resume the local
-            // wait with CancellationError AND send the MCP notifications/cancelled
-            // so the server stops processing (advisory, per the MCP spec).
             let requestContext: RequestContext<CallTool.Result> =
                 try await client.callTool(
                     name: name,
@@ -878,75 +837,11 @@ public actor MCPManager {
         transport: any Transport,
         timeoutSeconds: TimeInterval
     ) async throws -> Initialize.Result {
-        try Task.checkCancellation()
-        let timeoutNanos = UInt64(max(timeoutSeconds, 1) * 1_000_000_000)
-
-        struct ConnectRaceState: Sendable {
-            var settled = false
-            var continuation: CheckedContinuation<Initialize.Result, Error>?
-            var connectTask: Task<Void, Never>?
-            var timeoutTask: Task<Void, Never>?
-        }
-
-        let raceState = NIOLockedValueBox(ConnectRaceState())
-
-        @Sendable
-        func settle(_ result: Result<Initialize.Result, Error>) {
-            let extracted = raceState.withLockedValue {
-                state -> (
-                    CheckedContinuation<Initialize.Result, Error>?,
-                    Task<Void, Never>?,
-                    Task<Void, Never>?
-                )? in
-                guard !state.settled else { return nil }
-                state.settled = true
-                let continuation = state.continuation
-                let connectTask = state.connectTask
-                let timeoutTask = state.timeoutTask
-                state.continuation = nil
-                state.connectTask = nil
-                state.timeoutTask = nil
-                return (continuation, connectTask, timeoutTask)
-            }
-            guard let (continuation, connectTask, timeoutTask) = extracted else { return }
-            timeoutTask?.cancel()
-            connectTask?.cancel()
-            continuation?.resume(with: result)
-        }
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation {
-                (continuation: CheckedContinuation<Initialize.Result, Error>) in
-                let started = raceState.withLockedValue { state -> Bool in
-                    guard !state.settled, !Task.isCancelled else {
-                        state.settled = true
-                        return false
-                    }
-                    state.continuation = continuation
-                    state.connectTask = Task {
-                        do {
-                            let initialization = try await client.connect(transport: transport)
-                            settle(.success(initialization))
-                        } catch {
-                            settle(.failure(error))
-                        }
-                    }
-                    state.timeoutTask = Task {
-                        do {
-                            try await Task.sleep(nanoseconds: timeoutNanos)
-                        } catch {
-                            return
-                        }
-                        settle(.failure(MCPManagerError.connectionTimedOut(timeoutSeconds)))
-                    }
-                    return true
-                }
-                if !started {
-                    continuation.resume(throwing: CancellationError())
-                }
-            }
-        } onCancel: {
-            settle(.failure(CancellationError()))
+        try await withDetachedTimeout(
+            .seconds(max(timeoutSeconds, 1)),
+            onTimeout: { MCPManagerError.connectionTimedOut(timeoutSeconds) }
+        ) {
+            try await client.connect(transport: transport)
         }
     }
 
@@ -1344,10 +1239,6 @@ public actor MCPManager {
             httpAuthorizersByActionID.removeValue(forKey: actionID)
         }
 
-        // Cache initial tool list eagerly so node-status broadcasts can
-        // include `tools` without paying a network round-trip per build.
-        // Failure here downgrades to `.connected(tools: [])` rather than
-        // `.failed` — the connection itself is up.
         let initialTools = (try? await client.listTools().tools.map(\.name).sorted()) ?? []
         guard isCurrentGeneration(actionID, generation: generation),
             clientsByActionID[actionID] === client

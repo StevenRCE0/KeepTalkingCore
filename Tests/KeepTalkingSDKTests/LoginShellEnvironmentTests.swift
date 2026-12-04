@@ -2,6 +2,12 @@
 import Foundation
 import Testing
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
 @testable import KeepTalkingSDK
 
 struct LoginShellEnvironmentTests {
@@ -64,5 +70,51 @@ struct LoginShellEnvironmentTests {
         }
     }
     #endif
+
+    @Test("uses getpwuid_r, cleans up capture temp files, and supports async resolve")
+    func loginShellEnvironmentHardening() async throws {
+        #expect(KeepTalkingLoginShellEnvironment.passwdShell(uid: getuid()) != nil)
+
+        let helperURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kt-fake-shell-\(UUID().uuidString).sh")
+        try Data("#!/bin/sh\neval \"$4\"\n".utf8).write(to: helperURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helperURL.path)
+        defer { try? FileManager.default.removeItem(at: helperURL) }
+
+        let tempPrefix = "kt-login-env-"
+        let tempDir = FileManager.default.temporaryDirectory
+        let beforeFiles =
+            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+            .filter { $0.hasPrefix(tempPrefix) } ?? []
+
+        let marker = "__KT_BATCH2_\(UUID().uuidString)__"
+        let captured = try KeepTalkingLoginShellEnvironment.capture(
+            shell: helperURL.path,
+            marker: marker,
+            environment: ["BATCH2_ENV_KEY": "batch2-value", "PATH": "/usr/bin:/bin"]
+        )
+        let parsed = KeepTalkingLoginShellEnvironment.parse(captured, marker: marker)
+        #expect(parsed["BATCH2_ENV_KEY"] == "batch2-value")
+
+        let afterFiles =
+            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
+            .filter { $0.hasPrefix(tempPrefix) } ?? []
+        #expect(afterFiles.count <= beforeFiles.count)
+
+        let previousMarker = ProcessInfo.processInfo.environment[
+            KeepTalkingLoginShellEnvironment.resolvingMarkerVariable]
+        setenv(KeepTalkingLoginShellEnvironment.resolvingMarkerVariable, "1", 1)
+        KeepTalkingLoginShellEnvironment.invalidate()
+        defer {
+            KeepTalkingLoginShellEnvironment.invalidate()
+            if let previousMarker {
+                setenv(KeepTalkingLoginShellEnvironment.resolvingMarkerVariable, previousMarker, 1)
+            } else {
+                unsetenv(KeepTalkingLoginShellEnvironment.resolvingMarkerVariable)
+            }
+        }
+        let resolved = await KeepTalkingLoginShellEnvironment.resolveAsync()
+        #expect(resolved.isEmpty)
+    }
 }
 #endif

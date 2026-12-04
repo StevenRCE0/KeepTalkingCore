@@ -11,7 +11,6 @@ import SQLKit
 /// the `(context, timestamp, id)` index.
 enum MessageRangeReader {
     static let table = KeepTalkingContextMessage.schema
-    /// Ids per `IN` list — well under SQLite's variable limit.
     static let idChunk = 500
 
     // MARK: - Keys

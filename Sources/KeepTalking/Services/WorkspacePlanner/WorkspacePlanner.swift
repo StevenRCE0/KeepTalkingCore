@@ -41,13 +41,8 @@ public actor KeepTalkingWorkspacePlanner {
     static let maxTurns = 16
 
     let aiConnector: any AIConnector
-    /// Model identifier to send to the connector — same value the rest of the
-    /// agent loop uses (provider-specific naming).
     let model: String
-    /// Optional web search, sourced from the same self-node configuration the
-    /// main agent uses. Adds the shared `web_search` tool when set.
     let webSearchProvider: KeepTalkingClient.WebSearchProvider?
-    /// Same source and switches as `webSearchProvider`; adds `web_fetch`.
     let webFetchProvider: KeepTalkingClient.WebFetchProvider?
 
     /// Mutable state for the currently-open planning session. Persisted across
@@ -62,7 +57,6 @@ public actor KeepTalkingWorkspacePlanner {
         let intent: String
         let existingActions: [WorkspacePlannerExistingAction]
         let existingTags: [String]
-        /// Name of the existing context this plan targets; nil plans a new one.
         let targetContext: String?
         let tools: [KeepTalkingActionToolDefinition]
 
@@ -93,8 +87,6 @@ public actor KeepTalkingWorkspacePlanner {
         }
     }
 
-    /// The open planning session, if any. Replaced by `plan`, resumed by
-    /// `continuePlanning`.
     var run: PlanningRun?
 
     public init(

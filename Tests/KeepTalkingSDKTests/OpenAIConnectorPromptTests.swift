@@ -3,12 +3,19 @@ import Testing
 
 @testable import KeepTalkingSDK
 
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+@Suite(.serialized)
 struct OpenAIConnectorPromptTests {
     @Test("system prompt routes actions through ACT")
     func actionsUseACTTool() {
         let prompt = OpenAIConnector.keepTalkingSystemPrompt(
             OrchestrationPromptFactor.groupChat(
-                tools: KeepTalkingClient.promptToolNames,
+                tools: KeepTalkingOrchestrationActuator.promptToolNames,
                 contextTranscript: "",
                 currentDate: "2024-01-15T10:00:00Z",
                 platform: "macOS"
@@ -20,7 +27,7 @@ struct OpenAIConnectorPromptTests {
         // discovery", not the exact copy, which gets edited often.
         #expect(
             prompt.contains(
-                "\(KeepTalkingClient.runActionToolFunctionName)(action_id, task)"
+                "\(KeepTalkingOrchestrationActuator.runActionToolFunctionName)(action_id, task)"
             )
         )
         #expect(prompt.contains("end-to-end"))
@@ -33,7 +40,7 @@ struct OpenAIConnectorPromptTests {
     func currentTurnAttachmentsArePreferred() {
         let prompt = OpenAIConnector.keepTalkingSystemPrompt(
             OrchestrationPromptFactor.groupChat(
-                tools: KeepTalkingClient.promptToolNames,
+                tools: KeepTalkingOrchestrationActuator.promptToolNames,
                 currentPromptIncludesAttachments: true,
                 currentPromptShouldAvoidAutomaticToolUse: true,
                 contextTranscript: "",
@@ -69,7 +76,7 @@ struct OpenAIConnectorPromptTests {
     func responseLanguagePreferenceIsInjected() {
         let prompt = OpenAIConnector.keepTalkingSystemPrompt(
             OrchestrationPromptFactor.groupChat(
-                tools: KeepTalkingClient.promptToolNames,
+                tools: KeepTalkingOrchestrationActuator.promptToolNames,
                 contextTranscript: "",
                 currentDate: "2024-01-15T10:00:00Z",
                 platform: "macOS",
@@ -86,7 +93,7 @@ struct OpenAIConnectorPromptTests {
 
     @Test("a context style decides which sections exist and in what order")
     func factorsAreTheStyle() {
-        let tools = KeepTalkingClient.promptToolNames
+        let tools = KeepTalkingOrchestrationActuator.promptToolNames
         let noAnnotation: [OrchestrationPromptFactor] = [
             .identity(opening: "You are a KeepTalking participant working on a canvas."),
             .environment(platform: "macOS", currentDate: "2026-10-29 10:00", datePlacement: .systemPrompt),
@@ -110,7 +117,7 @@ struct OpenAIConnectorPromptTests {
             key: "plan", value: "ship it", isArchived: false, versionCounter: 1, versionWriter: UUID()
         )
         let factors = OrchestrationPromptFactor.groupChat(
-            tools: KeepTalkingClient.promptToolNames,
+            tools: KeepTalkingOrchestrationActuator.promptToolNames,
             currentPromptIncludesAttachments: true,
             sideNotes: [note],
             contextTranscript: "",
@@ -121,10 +128,76 @@ struct OpenAIConnectorPromptTests {
         let prompt = AIPromptPresets.render(factors)
 
         #expect(!factors.contains(.sideNotes([note])))
-        #expect(factors.contains(.threadConsults(searchThreads: KeepTalkingClient.searchThreadsToolFunctionName)))
+        #expect(
+            factors.contains(
+                .threadConsults(searchThreads: KeepTalkingOrchestrationActuator.searchThreadsToolFunctionName)))
         #expect(!prompt.contains("2026-10-29 10:00"))
         #expect(!prompt.contains("ship it"))
         #expect(!prompt.contains("already includes its newly attached files"))
         #expect(prompt.contains("in the turn context at the end of the conversation"))
+    }
+
+    @Test("OpenAIConnector and AnthropicConnector honor explicit .custom(baseURL:) over env vars")
+    func connectorsPreferExplicitCustomBaseURL() async throws {
+        let prevOpenAIBase = ProcessInfo.processInfo.environment["OPENAI_BASE_URL"]
+        let prevAnthropicBase = ProcessInfo.processInfo.environment["ANTHROPIC_BASE_URL"]
+        setenv("OPENAI_BASE_URL", "https://env-override.example.com", 1)
+        setenv("ANTHROPIC_BASE_URL", "https://env-override.example.com", 1)
+        defer {
+            if let prevOpenAIBase {
+                setenv("OPENAI_BASE_URL", prevOpenAIBase, 1)
+            } else {
+                unsetenv("OPENAI_BASE_URL")
+            }
+            if let prevAnthropicBase {
+                setenv("ANTHROPIC_BASE_URL", prevAnthropicBase, 1)
+            } else {
+                unsetenv("ANTHROPIC_BASE_URL")
+            }
+        }
+
+        let openAI = try OpenAIConnector(
+            apiKey: "test-key",
+            endpoint: nil,
+            backend: .custom(baseURL: "https://custom-openai.example.com/v1")
+        )
+        let openAIModelsURL = await openAI.modelsURL
+        #expect(openAIModelsURL.absoluteString == "https://custom-openai.example.com/v1/models")
+
+        let anthropic = try AnthropicConnector(
+            apiKey: "test-key",
+            endpoint: nil,
+            backend: .custom(baseURL: "https://custom-anthropic.example.com")
+        )
+        let anthropicModelsURL = await anthropic.modelsURL
+        #expect(anthropicModelsURL.absoluteString == "https://custom-anthropic.example.com/v1/models")
+    }
+
+    @Test("ChatCompletionsWebToolSupport.isAllowedHost blocks lookalike domains")
+    func webToolHostValidation() throws {
+        #expect(
+            ChatCompletionsWebToolSupport.isAllowedHost(
+                try #require(URL(string: "https://openrouter.ai/api")),
+                domain: "openrouter.ai"
+            )
+        )
+        #expect(
+            ChatCompletionsWebToolSupport.isAllowedHost(
+                try #require(URL(string: "https://api.openrouter.ai/api/v1")),
+                domain: "openrouter.ai"
+            )
+        )
+        #expect(
+            !ChatCompletionsWebToolSupport.isAllowedHost(
+                try #require(URL(string: "https://openrouter.ai.attacker.com/api")),
+                domain: "openrouter.ai"
+            )
+        )
+        #expect(
+            !ChatCompletionsWebToolSupport.isAllowedHost(
+                try #require(URL(string: "https://evil-openrouter.ai/api")),
+                domain: "openrouter.ai"
+            )
+        )
     }
 }

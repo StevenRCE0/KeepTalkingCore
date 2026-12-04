@@ -19,9 +19,6 @@ public enum KTFuzzyResolution<ID> {
 }
 
 extension KTFuzzyResolution {
-    /// The single candidate this token settled on — an exact `resolved` or a
-    /// repaired `corrected`. Nil when it was ambiguous or matched nothing, i.e.
-    /// for every outcome a caller must not silently guess past.
     public var settledID: ID? {
         switch self {
             case .resolved(let id): return id

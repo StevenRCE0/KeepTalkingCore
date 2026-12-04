@@ -118,14 +118,6 @@ private struct KeepTalkingContextSyncDigestPayload: Codable {
     let id: UUID
     let sender: KeepTalkingContextMessage.Sender
     let content: String
-    /// Whole milliseconds since the epoch, NOT the raw `Double` bit pattern.
-    /// A `Date` does not survive the Fluent/SQLite round-trip bit-exactly —
-    /// measured at 176/200 with sub-millisecond timestamps — so hashing the
-    /// bit pattern makes the same message digest differently depending on
-    /// whether it came from memory or from disk. Two peers then compute
-    /// different chunk digests for identical content, chunk repair chases a
-    /// divergence that does not exist, and it never converges. Rounding to a
-    /// millisecond absorbs the drift. See `messageDigestSurvivesRoundTrips`.
     let timestamp: Int64
     let type: KeepTalkingContextMessage.MessageType
     let agentTurnID: UUID?

@@ -75,4 +75,41 @@ struct StateSignalObservationTests {
         await seen.waitForCount(1)
         #expect(seen.snapshot == ["b"])
     }
+
+    @Test("State signals update cleanly on presence registry, voice session, workspace follow mode, and companion link")
+    func serviceStateSignalsUpdateCleanly() async throws {
+        let presence = KeepTalkingVoiceCallPresenceRegistry()
+        let ctx = UUID()
+        let peer = UUID()
+        let me = UUID()
+        #expect(presence.state.current.isEmpty)
+        presence.recordStarted(contextID: ctx, nodeID: peer)
+        #expect(presence.state.current[ctx]?.contains(.init(nodeID: peer)) == true)
+        #expect(presence.hasJoinableCall(in: ctx, excluding: me))
+        presence.recordEnded(contextID: ctx, nodeID: peer)
+        #expect(presence.state.current[ctx] == nil)
+
+        let session = KeepTalkingVoiceSession(
+            config: KeepTalkingConfig(contextID: ctx, node: me),
+            sendEnvelope: { _ in },
+            sendDatagram: { _ in }
+        )
+        #expect(session.state.current == .init(isRunning: false, peers: []))
+        try await session.start()
+        #expect(session.state.current.isRunning)
+        session.stop()
+        #expect(session.state.current == .init(isRunning: false, peers: []))
+
+        let signals = KeepTalkingClientSignals()
+        #expect(signals.workspaceFollowMode.current == .free)
+        signals.workspaceFollowMode.send(ifChanged: .broadcasting)
+        #expect(signals.workspaceFollowMode.current == .broadcasting)
+
+        #if os(macOS) || os(Linux)
+        let link = KeepTalkingCompanionLink(
+            socketPath: "/tmp/nonexistent-ktpp-\(UUID().uuidString).sock"
+        )
+        #expect(link.state.current == .init(isAttached: false, catalogRevision: 0))
+        #endif
+    }
 }

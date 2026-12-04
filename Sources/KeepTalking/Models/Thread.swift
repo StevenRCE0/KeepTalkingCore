@@ -43,28 +43,21 @@ public final class KeepTalkingThread: Model, @unchecked Sendable {
     @Parent(key: "context")
     public var context: KeepTalkingContext
 
-    /// First message of the range. Nil only when the context has no messages yet.
     @OptionalParent(key: "start_message")
     public var startMessage: KeepTalkingContextMessage?
 
-    /// Last message of the range (inclusive). Nil on a contextMain thread,
-    /// meaning it always extends to the latest message.
     @OptionalParent(key: "end_message")
     public var endMessage: KeepTalkingContextMessage?
 
     @Field(key: "state")
     public var state: KeepTalkingThreadState
 
-    /// A short human-readable summary of the thread's content.
     @OptionalField(key: "summary")
     public var summary: String?
 
-    /// Message IDs within this thread's range that are marked as chitter-chatter.
     @Field(key: "chitter_chatter")
     public var chitterChatter: [UUID]
 
-    /// Digest of the exact semantic document most recently committed to the
-    /// local index. Nil or a mismatch means this persisted thread needs repair.
     @OptionalField(key: "semantic_document_digest")
     public var semanticDocumentDigest: String?
 
@@ -74,8 +67,6 @@ public final class KeepTalkingThread: Model, @unchecked Sendable {
     @Timestamp(key: "updated_at", on: .update)
     public var updatedAt: Date?
 
-    /// Execution workspaces (isolated scratch/output dirs) owned by this thread —
-    /// one per thread today, reaped when the thread is archived or deleted.
     @Children(for: \.$thread)
     public var workspaces: [KeepTalkingThreadWorkspace]
 

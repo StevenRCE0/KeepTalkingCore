@@ -31,8 +31,6 @@ private struct KeepTalkingVoiceTranscriptDigestPayload: Codable {
     let id: UUID
     let author: UUID
     let text: String
-    /// Milliseconds, in lockstep with `KeepTalkingContextSyncDigestPayload` —
-    /// same round-trip hazard, same fix.
     let timestamp: Int64
     let sender: KeepTalkingContextMessage.Sender
     let sequence: Int

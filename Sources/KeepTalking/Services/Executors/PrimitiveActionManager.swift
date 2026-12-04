@@ -78,8 +78,6 @@ public actor PrimitiveActionManager {
         }
         try await registerIfNeeded(action)
 
-        // Primitives narrow by scope key (`.named` tokens); there is no class
-        // wildcard, so only `.all` means "all keys". `nil` = all permitted.
         let allowedScopeKeys = scope.allowedNames(classWildcard: nil)
         let response = try await registry.callAction(primitiveBundle, call, allowedScopeKeys, manifest)
         return (

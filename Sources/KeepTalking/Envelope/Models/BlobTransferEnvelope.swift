@@ -45,7 +45,6 @@ public struct KeepTalkingBlobTransferEnvelope: Codable, Sendable, Equatable {
 
     public let context: UUID
     public let sender: UUID
-    /// Nil for `wanted`, which goes to the whole room.
     public let recipient: UUID?
     public let step: Step
 
@@ -66,10 +65,7 @@ extension KeepTalkingBlobTransferEnvelope: KeepTalkingEnvelope {
 /// The first frame of a blob stream: what follows, from where.
 struct KeepTalkingBlobStreamHeader: Codable, Sendable, Equatable {
     let item: KeepTalkingBlobTransferEnvelope.Item
-    /// Attachments: the byte offset the stream starts at. One-time blobs:
-    /// the index of the first sealed chunk.
     let offset: Int
-    /// The whole blob's size in bytes.
     let byteCount: Int
     let mimeType: String?
     let pathExtension: String?
@@ -78,8 +74,8 @@ struct KeepTalkingBlobStreamHeader: Codable, Sendable, Equatable {
 extension KeepTalkingEnvelopeAsyncHandlers {
     /// Blob negotiation never surfaces as an applied envelope.
     mutating func registerBlobTransferHandlers(for client: KeepTalkingClient) {
-        registerReportingApplied(KeepTalkingBlobTransferEnvelope.self) { [weak client] envelope -> Bool in
-            await client?.handleBlobTransferEnvelope(envelope)
+        registerReportingApplied(KeepTalkingBlobTransferEnvelope.self) { kt, envelope -> Bool in
+            await KeepTalkingTransferActuator.handleBlobTransferEnvelope(envelope)(kt)
             return false
         }
     }

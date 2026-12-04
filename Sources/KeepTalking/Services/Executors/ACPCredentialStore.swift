@@ -8,11 +8,7 @@ import Foundation
 /// anything synced to peers. `ACPManager` re-hydrates the environment at spawn
 /// time and replays `methodID` so a re-authenticated agent starts silently.
 public struct KeepTalkingACPCredentials: Codable, Sendable, Equatable {
-    /// Secret environment variables handed to the agent subprocess. The bundle's
-    /// own `environment` holds only non-secret values after relocation.
     public var environment: [String: String]
-    /// The `AuthMethod.id` that last completed `authenticate` successfully.
-    /// Replayed on later spawns so the user is prompted once, not per call.
     public var methodID: String?
 
     public init(
@@ -23,8 +19,6 @@ public struct KeepTalkingACPCredentials: Codable, Sendable, Equatable {
         self.methodID = methodID
     }
 
-    /// True when there is nothing worth persisting — the store deletes the
-    /// keychain entry in that case rather than writing an empty blob.
     public var isEmpty: Bool {
         environment.isEmpty && (methodID?.isEmpty ?? true)
     }

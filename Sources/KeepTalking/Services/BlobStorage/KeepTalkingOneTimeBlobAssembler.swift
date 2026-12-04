@@ -17,9 +17,6 @@ actor KeepTalkingOneTimeBlobAssembler {
         var lastActivity: Date = Date()
         var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
 
-        /// Complete only when the received indices are exactly the contiguous
-        /// range `0..<expectedChunkCount` — count parity alone would let a
-        /// missing chunk hide behind an out-of-range one (silent corruption).
         var isComplete: Bool {
             guard let expectedChunkCount else { return false }
             return receivedIndices == Set(0..<expectedChunkCount)
@@ -30,10 +27,7 @@ actor KeepTalkingOneTimeBlobAssembler {
     private let maxConcurrentTransfers: Int
     private let maxTransferBytes: Int
     private var transfers: [UUID: Transfer] = [:]
-    /// Transfers being pulled, and the holder each is pulled from.
     private var pulls: [UUID: UUID] = [:]
-    /// Transfer IDs already discarded — late/duplicate frames for these are
-    /// dropped rather than resurrecting a fresh entry + temp dir. Bounded.
     private var discarded: Set<UUID> = []
     private static let maxDiscardedTombstones = 4_096
 

@@ -208,7 +208,6 @@ extension KeepTalkingIrohTransportHost {
         }
         let myPrefix = bluetooth.myID.prefix(Self.bluetoothPrefixLength)
         let (probe, redial) = state.withLockedValue { state -> ((String, Data)?, [Data]) in
-            // Devices that stopped advertising are no longer worth a dial.
             let present = Set(devices.map(\.prefix))
             for id in state.bluetooth.nearby.keys where !present.contains(id.prefix(Self.bluetoothPrefixLength)) {
                 state.bluetooth.nearby[id] = nil
@@ -233,7 +232,6 @@ extension KeepTalkingIrohTransportHost {
         let (deviceID, prefix) = probe
         Task { [self] in
             let id = await KeepTalkingIrohBluetoothRadio.shared.readIdentity(deviceID: deviceID)
-            // The id must be the one the device advertises half of.
             let verified = id.flatMap { $0.prefix(Self.bluetoothPrefixLength) == prefix ? $0 : nil }
             let retryAt = clock.now + Self.identityRetryAfter
             state.withLockedValue { state in

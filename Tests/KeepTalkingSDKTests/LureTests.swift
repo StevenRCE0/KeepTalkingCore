@@ -16,12 +16,11 @@ struct LureTests {
         let privateKey = Curve25519.KeyAgreement.PrivateKey()
         let publicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
 
-        try await KeepTalkingClient.lure(
+        try await KeepTalkingNodesActuator.lure(
             node: remoteNodeID,
             publicKey: publicKey,
-            localNodeID: localNodeID,
-            on: localStore.database
-        )
+            localNodeID: localNodeID
+        )(localStore.database)
 
         let relation = try #require(
             try await KeepTalkingNodeRelation.query(on: localStore.database)
@@ -48,18 +47,16 @@ struct LureTests {
         let privateKey = Curve25519.KeyAgreement.PrivateKey()
         let publicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
 
-        try await KeepTalkingClient.lure(
+        try await KeepTalkingNodesActuator.lure(
             node: remoteNodeID,
             publicKey: publicKey,
-            localNodeID: localNodeID,
-            on: localStore.database
-        )
-        try await KeepTalkingClient.lure(
+            localNodeID: localNodeID
+        )(localStore.database)
+        try await KeepTalkingNodesActuator.lure(
             node: remoteNodeID,
             publicKey: publicKey,
-            localNodeID: localNodeID,
-            on: localStore.database
-        )
+            localNodeID: localNodeID
+        )(localStore.database)
 
         let relation = try #require(
             try await KeepTalkingNodeRelation.query(on: localStore.database)
@@ -85,19 +82,17 @@ struct LureTests {
         let freshPublicKey = Curve25519.KeyAgreement.PrivateKey()
             .publicKey.rawRepresentation.base64EncodedString()
 
-        try await KeepTalkingClient.lure(
+        try await KeepTalkingNodesActuator.lure(
             node: remoteNodeID,
             publicKey: stalePublicKey,
-            localNodeID: localNodeID,
-            on: localStore.database
-        )
-        try await KeepTalkingClient.lure(
+            localNodeID: localNodeID
+        )(localStore.database)
+        try await KeepTalkingNodesActuator.lure(
             node: remoteNodeID,
             publicKey: freshPublicKey,
             localNodeID: localNodeID,
-            overwrite: true,
-            on: localStore.database
-        )
+            overwrite: true
+        )(localStore.database)
 
         let relation = try #require(
             try await KeepTalkingNodeRelation.query(on: localStore.database)
@@ -118,12 +113,11 @@ struct LureTests {
         try await KeepTalkingNode(id: localNodeID).save(on: localStore.database)
 
         do {
-            try await KeepTalkingClient.lure(
+            try await KeepTalkingNodesActuator.lure(
                 node: UUID(),
                 publicKey: "not-a-valid-key",
-                localNodeID: localNodeID,
-                on: localStore.database
-            )
+                localNodeID: localNodeID
+            )(localStore.database)
             Issue.record("expected invalidStoredValue error")
         } catch let error as KeepTalkingKVServiceError {
             switch error {
@@ -156,15 +150,17 @@ struct LureTests {
         let privateKey = Curve25519.KeyAgreement.PrivateKey()
         let publicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
 
-        try await client.lure(node: remoteNodeID, publicKey: publicKey)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingNodesActuator.lure(node: remoteNodeID, publicKey: publicKey)(kt)
 
-        let relation = try #require(
-            try await KeepTalkingNodeRelation.query(on: localStore.database)
-                .filter(\.$from.$id, .equal, remoteNodeID)
-                .filter(\.$to.$id, .equal, localNodeID)
-                .first()
-        )
+            let relation = try #require(
+                try await KeepTalkingNodeRelation.query(on: localStore.database)
+                    .filter(\.$from.$id, .equal, remoteNodeID)
+                    .filter(\.$to.$id, .equal, localNodeID)
+                    .first()
+            )
 
-        #expect(relation.relationship == .pending)
+            #expect(relation.relationship == .pending)
+        }
     }
 }

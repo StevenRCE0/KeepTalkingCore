@@ -41,7 +41,9 @@ struct SkillManagerShellTests {
 
     // MARK: - Tool surface
 
-    @Test("kt_shell is advertised to the agent when execution is available", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell is advertised to the agent when execution is available",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellToolIsExposed() async throws {
         let manager = makeManager()
         let context = SkillManifestContext(
@@ -53,7 +55,9 @@ struct SkillManagerShellTests {
 
     // MARK: - Execution
 
-    @Test("kt_shell runs a command and reports stdout + exit code", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell runs a command and reports stdout + exit code",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellRunsCommand() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -67,7 +71,9 @@ struct SkillManagerShellTests {
         #expect(block.contains("hello-shell"))
     }
 
-    @Test("kt_shell is a real shell: pipes and redirection work", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell is a real shell: pipes and redirection work",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellSupportsPipesAndRedirection() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -85,7 +91,9 @@ struct SkillManagerShellTests {
         #expect(redirected.contains("exit_code: 0"))
     }
 
-    @Test("kt_shell uses the thread workspace as its working directory", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell uses the thread workspace as its working directory",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellUsesWorkspaceAsCwd() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -101,7 +109,9 @@ struct SkillManagerShellTests {
         #expect((try? String(contentsOf: probe, encoding: .utf8)) == "CWD-OK")
     }
 
-    @Test("kt_shell exposes the workspace as $KT_WORKSPACE", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell exposes the workspace as $KT_WORKSPACE",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellInjectsWorkspaceEnvironmentVariable() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -119,7 +129,9 @@ struct SkillManagerShellTests {
         #expect((try? String(contentsOf: probe, encoding: .utf8)) == "WS-ENV-OK")
     }
 
-    @Test("kt_shell expands a manifest resource handle to the real path", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell expands a manifest resource handle to the real path",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellExpandsManifestHandle() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -146,7 +158,9 @@ struct SkillManagerShellTests {
         #expect(block.contains("exit_code: 0"))
     }
 
-    @Test("kt_shell scrubs the absolute resource path back to its handle", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "kt_shell scrubs the absolute resource path back to its handle",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellSanitizesAbsolutePaths() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -189,7 +203,9 @@ struct SkillManagerShellTests {
 
     // MARK: - Tool-call dispatch (the path the agent's tool calls flow through)
 
-    @Test("a kt_shell tool call routes through executeSkillToolCalls", .enabled(if: Self.canExecute, "no script executor on this platform"))
+    @Test(
+        "a kt_shell tool call routes through executeSkillToolCalls",
+        .enabled(if: Self.canExecute, "no script executor on this platform"))
     func shellRoutesThroughToolCallDispatch() async throws {
         let workspace = try makeFixtureDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -243,5 +259,80 @@ struct SkillManagerShellTests {
         #expect(block.contains("SANDBOXED-OK"))
         #expect(block.contains("exit_code: 0"))
     }
+
+    @Test("callAction breaks after one turn when turn.toolsExecutedNatively is true")
+    func skillManagerSkipsDuplicateToolExecution() async throws {
+        let skillDir = try makeFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: skillDir) }
+        try "---\nname: test-skill\ndescription: native-tools\n---\nBody\n".write(
+            to: skillDir.appendingPathComponent("SKILL.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let action = KeepTalkingAction(
+            id: UUID(),
+            payload: .skill(
+                KeepTalkingSkillBundle(
+                    name: "test-skill",
+                    indexDescription: "Test skill",
+                    directory: skillDir
+                )
+            ),
+            remoteAuthorisable: false,
+            blockingAuthorisation: false
+        )
+        let manager = makeManager()
+        let connector = NativeLoopStubConnector()
+        let call = KeepTalkingActionCall(action: try #require(action.id), arguments: [:])
+
+        let result = try await manager.callAction(
+            action: action,
+            call: call,
+            connector: connector,
+            model: "stub-model"
+        )
+        #expect(await connector.turnCount == 1)
+        #expect(result.isError == false)
+        if case .text(let text, _, _) = result.content.first {
+            #expect(text == "native-done")
+        } else {
+            Issue.record("Expected assistant text content")
+        }
+    }
     #endif
+}
+
+private actor NativeLoopStubConnector: AIConnector {
+    nonisolated let capabilities = AIConnectorCapabilities(
+        supportsNativeToolCalling: true,
+        supportsThinking: false,
+        executesToolsNatively: true
+    )
+
+    private(set) var turnCount = 0
+
+    func completeTurn(
+        messages: [AIMessage],
+        tools: [KeepTalkingActionToolDefinition],
+        model: String,
+        toolChoice: AIToolChoice?,
+        stage: AIStage,
+        configuration: AITurnConfiguration?,
+        toolExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])?
+    ) async throws -> AITurnResult {
+        turnCount += 1
+        return AITurnResult(
+            assistantText: "native-done",
+            thinking: nil,
+            toolCalls: [
+                AIToolCall(
+                    id: "native-call-1",
+                    name: "nonexistent_already_executed_tool",
+                    argumentsJSON: "{}"
+                )
+            ],
+            toolsExecutedNatively: true
+        )
+    }
 }

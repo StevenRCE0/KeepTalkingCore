@@ -28,12 +28,6 @@ public enum SandboxedProcessRunner {
         sandboxPolicy: KTSandboxPolicy? = nil,
         onProgress: (@Sendable (String) -> Void)? = nil
     ) async throws -> SkillScriptExecutionResult {
-        // argv is NOT a shell, so a manifest resource handle the agent passed as an
-        // argument (e.g. "$KT_OTB_…", copied from the resources prompt) would
-        // otherwise reach the script as a literal string. Expand `$NAME`/`${NAME}`
-        // references against the INJECTED environment (manifest keys, SKILL_DIR,
-        // bundle params — not the inherited parent env) so the script receives the
-        // real staged path, exactly as a shell would have expanded it.
         let command = expandInjectedReferences(in: command, using: environment)
         guard let executable = command.first else {
             return SkillScriptExecutionResult(

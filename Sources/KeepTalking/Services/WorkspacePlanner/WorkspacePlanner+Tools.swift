@@ -116,10 +116,10 @@ extension KeepTalkingWorkspacePlanner {
                 required: ["rationale"]),
         ]
         if webSearchProvider != nil {
-            tools.append(KeepTalkingClient.makeWebSearchTool())
+            tools.append(KeepTalkingOrchestrationActuator.makeWebSearchTool())
         }
         if webFetchProvider != nil {
-            tools.append(KeepTalkingClient.makeWebFetchTool())
+            tools.append(KeepTalkingOrchestrationActuator.makeWebFetchTool())
         }
         return tools
     }

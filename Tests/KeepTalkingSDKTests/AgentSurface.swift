@@ -93,14 +93,14 @@ final class AgentSurface {
         _ payload: KeepTalkingAction.Payload,
         permission: KeepTalkingActionScope? = nil
     ) async throws -> UUID {
-        let action = try await KeepTalkingClient.registerAction(
-            payload: payload, node: node, on: store.database)
+        let action = try await KeepTalkingActionsActuator.registerAction(
+            payload: payload, node: node)(store.database)
         let actionID = try action.requireID()
         var transaction = KeepTalkingGrantTransaction()
         transaction.grant(
             in: contextID, actionID: actionID, to: nodeID, permission: permission)
-        try await KeepTalkingClient.grantActionPermission(
-            transaction: transaction, node: node, on: store.database)
+        try await KeepTalkingActionsActuator.grantActionPermission(
+            transaction: transaction, node: node)(store.database)
         return actionID
     }
 
@@ -168,15 +168,17 @@ final class AgentSurface {
                     id: UUID(), name: outputName, persistence: $0)
             ]
         }
-        let proxied = try await client.executeActionProxyToolCall(
-            functionName: definition.functionName,
-            definition: definition,
-            rawArguments: Self.jsonString(arguments),
-            context: context,
-            inputHandles: inputHandles,
-            outputHandles: outputHandles
-        )
-        return try AgentReply(payload: proxied.payload)
+        return try await withKeepTalkingClient(client.context) { kt in
+            let proxied = try await KeepTalkingOrchestrationActuator.executeActionProxyToolCall(
+                functionName: definition.functionName,
+                definition: definition,
+                rawArguments: Self.jsonString(arguments),
+                context: context,
+                inputHandles: inputHandles,
+                outputHandles: outputHandles
+            )(kt)
+            return try AgentReply(payload: proxied.payload)
+        }
     }
 
     /// Resolves a handle the agent was given back to bytes on disk — the same
@@ -220,20 +222,22 @@ final class AgentSurface {
     func read(_ handle: String, mode: String) async throws -> ResourceRead {
         let call = AIToolCall(
             id: "read-1",
-            name: KeepTalkingClient.resourceReadToolFunctionName,
+            name: KeepTalkingOrchestrationActuator.resourceReadToolFunctionName,
             argumentsJSON: Self.jsonString(["handle": handle, "mode": mode]))
-        let executions = try await client.executeAgentToolCalls(
-            [call],
-            runtimeCatalog: KeepTalkingActionRuntimeCatalog(
-                catalog: .init(definitions: []),
-                routesByFunctionName: [:],
-                actionStubs: [],
-                remoteSemanticRetrievalActions: [],
-                remoteActionCreationActions: [],
-                lazyRegistry: KeepTalkingLazyToolRegistry()),
-            promptMessageID: nil,
-            context: context)
-        return try ResourceRead(messages: executions.first?.messages ?? [])
+        return try await withKeepTalkingClient(client.context) { kt in
+            let executions = try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
+                [call],
+                runtimeCatalog: KeepTalkingActionRuntimeCatalog(
+                    catalog: .init(definitions: []),
+                    routesByFunctionName: [:],
+                    actionStubs: [],
+                    remoteSemanticRetrievalActions: [],
+                    remoteActionCreationActions: [],
+                    lazyRegistry: KeepTalkingLazyToolRegistry()),
+                promptMessageID: nil,
+                context: context)(kt)
+            return try ResourceRead(messages: executions.first?.messages ?? [])
+        }
     }
 
     private static func jsonString(_ object: [String: Any]) -> String {

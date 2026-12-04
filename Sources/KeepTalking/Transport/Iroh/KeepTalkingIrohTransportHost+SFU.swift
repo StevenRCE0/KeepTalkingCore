@@ -12,7 +12,6 @@ import IrohLib
 /// behind another. On (re)connect every attached topic is re-subscribed, and
 /// the lanes hold their frames until those subscriptions are in.
 extension KeepTalkingIrohTransportHost {
-    /// Lanes open this long after connecting even if a snapshot is missing.
     static let sfuLaneGate: Duration = .seconds(3)
 
     func sfuLoop(_ endpoint: Endpoint) async {
@@ -355,7 +354,6 @@ extension KeepTalkingIrohTransportHost {
                 }
                 if let members {
                     applySnapshot(topic: topic, members: members)
-                    // Every subscription in: no need to wait out the gate.
                     let allJoined = state.withLockedValue { state in
                         state.attachments.keys.allSatisfy { state.membership.contexts[$0]?.joined == true }
                     }

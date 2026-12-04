@@ -736,3 +736,47 @@ struct ACPAuthFlowTests {
 }
 
 #endif
+
+struct CredentialStoreFailClosedTests {
+    @Test("MCPCredentialStore and ACPCredentialStore propagate keychain read errors instead of wiping secrets")
+    func credentialStoresFailClosedOnLoadError() async {
+        let failingKeychain = ThrowingReadKeychainStore()
+        let actionID = UUID()
+
+        let mcpStore = KeepTalkingMCPCredentialStore(keychain: failingKeychain)
+        await #expect(throws: ThrowingReadKeychainStore.SimulatedError.self) {
+            try await mcpStore.setClientSecret("new-secret", actionID: actionID)
+        }
+        #expect(await failingKeychain.writeOrDeleteCount == 0)
+
+        let acpStore = KeepTalkingACPCredentialStore(keychain: failingKeychain)
+        await #expect(throws: ThrowingReadKeychainStore.SimulatedError.self) {
+            try await acpStore.setMethodID("agent-login", actionID: actionID)
+        }
+        #expect(await failingKeychain.writeOrDeleteCount == 0)
+    }
+}
+
+private actor ThrowingReadKeychainStore: KeepTalkingKeychainStore {
+    enum SimulatedError: Error {
+        case locked
+    }
+
+    private(set) var writeOrDeleteCount = 0
+
+    func get(_ key: KeepTalkingKeychainKey) async throws -> Data? {
+        throw SimulatedError.locked
+    }
+
+    func set(_ key: KeepTalkingKeychainKey, value: Data) async throws {
+        writeOrDeleteCount += 1
+    }
+
+    func delete(_ key: KeepTalkingKeychainKey) async throws {
+        writeOrDeleteCount += 1
+    }
+
+    func deleteAll() async throws {
+        writeOrDeleteCount += 1
+    }
+}

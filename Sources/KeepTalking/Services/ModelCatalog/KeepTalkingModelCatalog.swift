@@ -22,10 +22,8 @@ import FoundationNetworking
 /// reads as "no known limits".
 public final class KeepTalkingModelCatalog: Sendable {
     public static let sourceURL = URL(string: "https://models.dev/api.json")!
-    /// How old the cached file may get before `refresh()` fetches again.
     public static let defaultMaxAge: TimeInterval = 24 * 60 * 60
 
-    /// Where the raw `api.json` lives between launches.
     public let cacheURL: URL
     private let sourceURL: URL
     private let session: URLSession
@@ -62,7 +60,6 @@ public final class KeepTalkingModelCatalog: Sendable {
 
     // MARK: Status
 
-    /// When the loaded data was downloaded. `nil` before anything is loaded.
     public var fetchedAt: Date? {
         state.withLockedValue { $0.fetchedAt }
     }
@@ -132,8 +129,6 @@ public final class KeepTalkingModelCatalog: Sendable {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw URLError(.badServerResponse)
         }
-        // Parse before touching the cache so a bad payload never replaces a
-        // good file.
         let index = try Index(modelsDevJSON: data)
         let directory = cacheURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -172,10 +167,7 @@ public final class KeepTalkingModelCatalog: Sendable {
 
 extension KeepTalkingModelCatalog {
     struct Index: Sendable {
-        /// provider id → model id → profile. Keys are lowercased.
         let byProvider: [String: [String: AIModelProfile]]
-        /// model id → profile, first hit across providers (well-known
-        /// providers first, then alphabetical), for provider-agnostic lookups.
         let anyProvider: [String: AIModelProfile]
 
         static let preferredProviderOrder = ["openai", "anthropic", "openrouter", "google"]
@@ -296,10 +288,6 @@ enum ModelsDev {
             )
         }
 
-        /// models.dev lists up to three knobs per model. Graded effort wins
-        /// when present (a toggle beside it adds "off"); a budget comes next,
-        /// a bare toggle last. `reasoning: true` with no knob is always-on.
-        /// `max` has no KT effort and is left out of the menu.
         var reasoningProfile: AIModelProfile.Reasoning {
             guard reasoning == true else { return .unsupported }
             let options = (reasoningOptions ?? []).compactMap(\.value)

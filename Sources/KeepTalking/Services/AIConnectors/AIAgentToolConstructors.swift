@@ -3,14 +3,16 @@ import Foundation
 import MCP
 
 /// Includes tool normalisation and predefined meta tools.
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
     private struct MCPProxyToolDescriptor {
         let name: String
         let description: String?
         let inputSchema: Value?
     }
 
-    func mcpProxyDefinitions(
+    @KeepTalkingOperation
+    private static func mcpProxyDefinitions(
+        _ kt: KeepTalkingClientContext,
         for action: KeepTalkingAction,
         ownerNodeID: UUID,
         bundle: KeepTalkingMCPBundle,
@@ -20,7 +22,7 @@ extension KeepTalkingClient {
             return []
         }
 
-        if ownerNodeID != config.node {
+        if ownerNodeID != kt.config.node {
             return mcpProxyDefinitionsForRemoteAction(
                 actionID: actionID,
                 ownerNodeID: ownerNodeID,
@@ -30,8 +32,15 @@ extension KeepTalkingClient {
             )
         }
 
-        let tools = try await mcpManager.listActionTools(action: action)
-            .map { MCPProxyToolDescriptor(name: $0.name, description: $0.description, inputSchema: $0.inputSchema) }
+        let tools = try await kt.mcpManager.listActionTools(action: action)
+            .map {
+                MCPProxyToolDescriptor(
+                    name: $0.name,
+                    description: $0.description,
+                    inputSchema: $0.inputSchema
+                )
+            }
+
         return buildMCPProxyDefinitions(
             actionID: actionID,
             ownerNodeID: ownerNodeID,
@@ -41,7 +50,7 @@ extension KeepTalkingClient {
         )
     }
 
-    func mcpProxyDefinitionsForRemoteAction(
+    static func mcpProxyDefinitionsForRemoteAction(
         actionID: UUID,
         ownerNodeID: UUID,
         action: KeepTalkingAction,
@@ -49,7 +58,11 @@ extension KeepTalkingClient {
         remoteTools: [KeepTalkingActionCatalogMCPTool]
     ) -> [KeepTalkingActionToolDefinition] {
         let tools = remoteTools.map {
-            MCPProxyToolDescriptor(name: $0.name, description: $0.description, inputSchema: $0.inputSchema)
+            MCPProxyToolDescriptor(
+                name: $0.name,
+                description: $0.description,
+                inputSchema: $0.inputSchema
+            )
         }
         return buildMCPProxyDefinitions(
             actionID: actionID,
@@ -60,7 +73,7 @@ extension KeepTalkingClient {
         )
     }
 
-    private func buildMCPProxyDefinitions(
+    private static func buildMCPProxyDefinitions(
         actionID: UUID,
         ownerNodeID: UUID,
         action: KeepTalkingAction,
@@ -92,24 +105,19 @@ extension KeepTalkingClient {
                         originalToolDescription: fallbackDescription,
                         fallbackDescription: fallbackDescription
                     ),
-                    parameters: KeepTalkingActionToolDefinition
-                        .permissiveObjectParameters
+                    parameters: KeepTalkingActionToolDefinition.permissiveObjectParameters
                 )
             ]
         }
 
         return sortedTools.map { tool in
-            let selectedToolName = tool.name.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
+            let selectedToolName = tool.name.trimmingCharacters(in: .whitespacesAndNewlines)
             return KeepTalkingActionToolDefinition(
                 functionName:
                     KeepTalkingActionToolDefinition.normalizedFunctionName(
                         ownerNodeID: ownerNodeID,
                         actionID: actionID,
-                        targetName: selectedToolName.isEmpty
-                            ? nil
-                            : selectedToolName
+                        targetName: selectedToolName.isEmpty ? nil : selectedToolName
                     ),
                 actionID: actionID,
                 ownerNodeID: ownerNodeID,
@@ -118,9 +126,7 @@ extension KeepTalkingClient {
                 displayName: selectedToolName.isEmpty ? bundle.name : selectedToolName,
                 supportsWakeAssist: action.blockingAuthorisation == true,
                 description: mcpProxyToolDescription(
-                    originalToolName: selectedToolName.isEmpty
-                        ? bundle.name
-                        : selectedToolName,
+                    originalToolName: selectedToolName.isEmpty ? bundle.name : selectedToolName,
                     originalToolDescription: tool.description,
                     fallbackDescription: fallbackDescription
                 ),
@@ -129,7 +135,7 @@ extension KeepTalkingClient {
         }
     }
 
-    func mcpProxyToolDescription(
+    static func mcpProxyToolDescription(
         originalToolName: String,
         originalToolDescription: String?,
         fallbackDescription: String
@@ -141,7 +147,7 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeSkillActionProxyDefinition(
+    static func makeSkillActionProxyDefinition(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingSkillBundle,
@@ -152,13 +158,14 @@ extension KeepTalkingClient {
             descriptor?.action?.description
             ?? bundle.indexDescription
 
-        // Surface configured parameter names so the outer AI knows what's already set
         let dirParams = bundle.parameters.filter { $0.value.hasPrefix("/") }
         let envParams = bundle.parameters.filter { !$0.value.hasPrefix("/") }
         var paramHints: [String] = []
         if !dirParams.isEmpty {
             let dirs = dirParams.keys.sorted().joined(separator: ", ")
-            paramHints.append("Configured directories: \(dirs) (already set, do NOT ask the user for paths).")
+            paramHints.append(
+                "Configured directories: \(dirs) (already set, do NOT ask the user for paths)."
+            )
         }
         if !envParams.isEmpty {
             let envs = envParams.keys.sorted().joined(separator: ", ")
@@ -188,7 +195,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makePrimitiveActionProxyDefinition(
+    @KeepTalkingOperation
+    private static func makePrimitiveActionProxyDefinition(
+        _ kt: KeepTalkingClientContext,
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingPrimitiveBundle,
@@ -198,6 +207,7 @@ extension KeepTalkingClient {
         let description =
             descriptor?.action?.description
             ?? bundle.indexDescription
+
         return KeepTalkingActionToolDefinition(
             functionName: KeepTalkingActionToolDefinition.normalizedFunctionName(
                 ownerNodeID: ownerNodeID,
@@ -211,17 +221,12 @@ extension KeepTalkingClient {
             displayName: bundle.name,
             supportsWakeAssist: supportsWakeAssist,
             description: description,
-            parameters: primitiveRegistry?.toolParameters(bundle.action)
+            parameters: kt.primitiveRegistry?.toolParameters(bundle.action)
                 ?? KeepTalkingActionToolDefinition.permissiveObjectParameters
         )
     }
 
-    /// One callable tool per Catalogue *instance*. The parameters come from
-    /// the kind's declared `inputSchema` when the Catalogue has it, so the
-    /// model sees the plugin's real argument shape rather than a permissive
-    /// bag; the instance label carries the scope distinction between two rows
-    /// of the same kind.
-    func makePluginActionProxyDefinition(
+    static func makePluginActionProxyDefinition(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingPluginBundle,
@@ -245,12 +250,11 @@ extension KeepTalkingClient {
             displayName: bundle.name,
             supportsWakeAssist: supportsWakeAssist,
             description: description,
-            parameters: inputSchema
-                ?? KeepTalkingActionToolDefinition.permissiveObjectParameters
+            parameters: inputSchema ?? KeepTalkingActionToolDefinition.permissiveObjectParameters
         )
     }
 
-    func makeACPActionProxyDefinition(
+    static func makeACPActionProxyDefinition(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingACPBundle,
@@ -291,12 +295,12 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeSkillMetadataDefinition(
+    static func makeSkillMetadataDefinition(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingSkillBundle
     ) -> KeepTalkingActionToolDefinition {
-        return KeepTalkingActionToolDefinition(
+        KeepTalkingActionToolDefinition(
             functionName: KeepTalkingActionToolDefinition.normalizedFunctionName(
                 ownerNodeID: ownerNodeID,
                 actionID: actionID,
@@ -317,12 +321,12 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeSkillFileReaderDefinition(
+    static func makeSkillFileReaderDefinition(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingSkillBundle
     ) -> KeepTalkingActionToolDefinition {
-        return KeepTalkingActionToolDefinition(
+        KeepTalkingActionToolDefinition(
             functionName: KeepTalkingActionToolDefinition.normalizedFunctionName(
                 ownerNodeID: ownerNodeID,
                 actionID: actionID,
@@ -352,9 +356,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeKtSkillMetainfoTool() -> KeepTalkingActionToolDefinition {
+    static func makeKtSkillMetainfoTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.ktSkillMetainfoToolFunctionName,
+            functionName: ktSkillMetainfoToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -375,9 +379,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makePluginResourcesTool() -> KeepTalkingActionToolDefinition {
+    static func makePluginResourcesTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.pluginResourcesToolFunctionName,
+            functionName: pluginResourcesToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -408,9 +412,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeContextAttachmentListingTool() -> KeepTalkingActionToolDefinition {
+    static func makeContextAttachmentListingTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.contextAttachmentListingToolFunctionName,
+            functionName: contextAttachmentListingToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -423,9 +427,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeResourceReadTool() -> KeepTalkingActionToolDefinition {
+    static func makeResourceReadTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.resourceReadToolFunctionName,
+            functionName: resourceReadToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -461,9 +465,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeMarkTurningPointTool() -> KeepTalkingActionToolDefinition {
+    static func makeMarkTurningPointTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.markTurningPointToolFunctionName,
+            functionName: markTurningPointToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -490,9 +494,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeMarkChitterChatterTool() -> KeepTalkingActionToolDefinition {
+    static func makeMarkChitterChatterTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.markChitterChatterToolFunctionName,
+            functionName: markChitterChatterToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -505,9 +509,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeContextAttachmentUpdateMetadataTool() -> KeepTalkingActionToolDefinition {
+    static func makeContextAttachmentUpdateMetadataTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.contextAttachmentUpdateMetadataToolFunctionName,
+            functionName: contextAttachmentUpdateMetadataToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -549,9 +553,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeSearchThreadsTool() -> KeepTalkingActionToolDefinition {
+    static func makeSearchThreadsTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.searchThreadsToolFunctionName,
+            functionName: searchThreadsToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -578,9 +582,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeCreateActionTool() -> KeepTalkingActionToolDefinition {
+    static func makeCreateActionTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.createActionToolFunctionName,
+            functionName: createActionToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -607,9 +611,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeEvaluateJSTool() -> KeepTalkingActionToolDefinition {
+    static func makeEvaluateJSTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.evaluateJSToolFunctionName,
+            functionName: evaluateJSToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -630,9 +634,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeSendFileTool() -> KeepTalkingActionToolDefinition {
+    static func makeSendFileTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.sendFileToolFunctionName,
+            functionName: sendFileToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -678,10 +682,8 @@ extension KeepTalkingClient {
     }
 
     static func makeWebSearchTool() -> KeepTalkingActionToolDefinition {
-        // Chat Completions only — Responses-API-style web_search_preview was dropped
-        // when the protocol moved off the Responses API.
         .init(
-            functionName: Self.webSearchFunctionName,
+            functionName: webSearchFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -703,7 +705,7 @@ extension KeepTalkingClient {
 
     static func makeWebFetchTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.webFetchFunctionName,
+            functionName: webFetchFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -723,9 +725,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeUpdateSideNoteTool() -> KeepTalkingActionToolDefinition {
+    static func makeUpdateSideNoteTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.updateSideNoteToolFunctionName,
+            functionName: updateSideNoteToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -750,9 +752,11 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeWorkspaceSnapshotTool(manifests: [KeepTalkingWorkspaceManifest]) -> KeepTalkingActionToolDefinition {
+    static func makeWorkspaceSnapshotTool(
+        manifests: [KeepTalkingWorkspaceManifest]
+    ) -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.workspaceSnapshotToolFunctionName,
+            functionName: workspaceSnapshotToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -764,12 +768,19 @@ extension KeepTalkingClient {
                         "type": .string("string"),
                         "description": .string(
                             "Which workspace: one of "
-                                + manifests.map { "`\($0.schema)` (\($0.title))" }.joined(separator: ", ")
-                                + "."),
+                                + manifests.map { "`\($0.schema)` (\($0.title))" }.joined(
+                                    separator: ", "
+                                )
+                                + "."
+                        ),
                     ]),
                     "granularity": .object([
                         "type": .string("string"),
-                        "enum": .array([.string("selection"), .string("viewport"), .string("full")]),
+                        "enum": .array([
+                            .string("selection"),
+                            .string("viewport"),
+                            .string("full"),
+                        ]),
                         "description": .string("How much of the workspace to read."),
                     ]),
                 ]),
@@ -779,13 +790,15 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeWorkspaceMutateTool(manifests: [KeepTalkingWorkspaceManifest]) -> KeepTalkingActionToolDefinition {
+    static func makeWorkspaceMutateTool(
+        manifests: [KeepTalkingWorkspaceManifest]
+    ) -> KeepTalkingActionToolDefinition {
         let guides = manifests.map { manifest in
             "`\(manifest.schema)` (\(manifest.title)) accepts: \(manifest.mutations.joined(separator: ", "))."
                 + (manifest.mutationGuide.map { " \($0)" } ?? "")
         }
         return .init(
-            functionName: Self.workspaceMutateToolFunctionName,
+            functionName: workspaceMutateToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -808,15 +821,21 @@ extension KeepTalkingClient {
                             "properties": .object([
                                 "operation": .object([
                                     "type": .string("string"),
-                                    "description": .string("One of the operations the workspace accepts."),
+                                    "description": .string(
+                                        "One of the operations the workspace accepts."
+                                    ),
                                 ]),
                                 "payload": .object([
                                     "type": .string("object"),
-                                    "description": .string("The operation's payload, in the workspace's schema."),
+                                    "description": .string(
+                                        "The operation's payload, in the workspace's schema."
+                                    ),
                                 ]),
                                 "targetElementID": .object([
                                     "type": .string("string"),
-                                    "description": .string("The element to update or remove; omit when adding."),
+                                    "description": .string(
+                                        "The element to update or remove; omit when adding."
+                                    ),
                                 ]),
                             ]),
                             "required": .array([.string("operation"), .string("payload")]),
@@ -829,9 +848,9 @@ extension KeepTalkingClient {
         )
     }
 
-    func makeArchiveSideNoteTool() -> KeepTalkingActionToolDefinition {
+    static func makeArchiveSideNoteTool() -> KeepTalkingActionToolDefinition {
         .init(
-            functionName: Self.archiveSideNoteToolFunctionName,
+            functionName: archiveSideNoteToolFunctionName,
             actionID: UUID(),
             ownerNodeID: UUID(),
             source: .primitive,
@@ -850,9 +869,7 @@ extension KeepTalkingClient {
         )
     }
 
-    /// Convert an MCP `Value` schema into the AIProxy `[String: AIProxyJSONValue]`
-    /// shape that `OpenAIChatCompletionRequestBody.Tool.function(parameters:)` expects.
-    func openAIParameters(from inputSchema: Value?) -> [String: AIProxyJSONValue] {
+    static func openAIParameters(from inputSchema: Value?) -> [String: AIProxyJSONValue] {
         guard let inputSchema else {
             return KeepTalkingActionToolDefinition.permissiveObjectParameters
         }
@@ -864,7 +881,7 @@ extension KeepTalkingClient {
         guard case .object(let dict) = normalized else {
             return KeepTalkingActionToolDefinition.permissiveObjectParameters
         }
-        return dict.mapValues(Self.toAIProxy)
+        return dict.mapValues(toAIProxy)
     }
 
     private static func toAIProxy(_ value: Value) -> AIProxyJSONValue {
@@ -875,7 +892,6 @@ extension KeepTalkingClient {
             case .double(let d): return .double(d)
             case .string(let s): return .string(s)
             case .data(_, let d):
-                // Schemas should not contain raw data; surface as base64 string for sanity.
                 return .string(d.base64EncodedString())
             case .array(let arr): return .array(arr.map(toAIProxy))
             case .object(let obj): return .object(obj.mapValues(toAIProxy))
@@ -890,7 +906,7 @@ extension KeepTalkingClient {
         case schemaMap
     }
 
-    private func normalizedSchemaNode(
+    private static func normalizedSchemaNode(
         _ node: Value,
         expectation: SchemaExpectation,
         forceRootObject: Bool = false
@@ -967,7 +983,7 @@ extension KeepTalkingClient {
         }
     }
 
-    private func normalizedSchemaObject(
+    private static func normalizedSchemaObject(
         _ object: [String: Value],
         forceRootObject: Bool = false
     ) -> [String: Value] {
@@ -990,9 +1006,7 @@ extension KeepTalkingClient {
                     guard case .string(let key) = value else {
                         return nil
                     }
-                    let trimmed = key.trimmingCharacters(
-                        in: .whitespacesAndNewlines
-                    )
+                    let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else {
                         return nil
                     }
@@ -1021,9 +1035,7 @@ extension KeepTalkingClient {
         return normalized
     }
 
-    /// Builds one `KeepTalkingActionToolDefinition` per filesystem operation
-    /// that the caller is allowed to use (filtered by `allowedTools`).
-    func makeFilesystemToolDefinitions(
+    static func makeFilesystemToolDefinitions(
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingFilesystemBundle,
@@ -1065,7 +1077,7 @@ extension KeepTalkingClient {
         }
     }
 
-    private func schemaExpectation(for key: String) -> SchemaExpectation {
+    private static func schemaExpectation(for key: String) -> SchemaExpectation {
         switch key {
             case "items", "contains", "not", "if", "then", "else",
                 "propertyNames":

@@ -31,17 +31,11 @@ public enum KeepTalkingProvisionPackingError: LocalizedError {
 /// no model type. Internal: the public face is `KeepTalkingProvisionEncoder` /
 /// `KeepTalkingProvisionDecoder`, which wrap JSON coding around this.
 enum KeepTalkingProvisionPacking {
-    /// Leading byte of the packed form. Distinct from JSON's `{` (0x7B) so an
-    /// importer can tell the two apart by first byte alone.
-    private static let marker: UInt8 = 0x62  // 'b'
-    /// Format version, for future changes to the layout.
+    private static let marker: UInt8 = 0x62
     private static let version: UInt8 = 0x01
-    /// Header the packed bytes carry: `[marker, version]`.
     private static let header: [UInt8] = [marker, version]
 
-    /// Keystream seed. Changing it invalidates previously packed files — fine,
-    /// these are regenerated, not migrated.
-    private static let keystreamSeed: UInt64 = 0x4B54_5072_6F76_3031  // "KTProv01"
+    private static let keystreamSeed: UInt64 = 0x4B54_5072_6F76_3031
 
     /// Whether `data` is in the packed form rather than raw JSON.
     static func isPacked(_ data: Data) -> Bool {

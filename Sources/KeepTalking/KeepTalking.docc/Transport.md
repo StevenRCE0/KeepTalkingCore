@@ -61,7 +61,7 @@ and the context ID the transport derives two values with HKDF, under separate sa
 No context or node ID travels in the clear, so the SFU and any non-member on a link see
 only opaque bytes, and knowing a topic reveals nothing about the key. Because the secret
 addresses the room, replacing the secret moves the room:
-``KeepTalkingClient/setGroupChatSecret(_:for:)`` on a connected client detaches and
+`KeepTalkingNodesActuator.setGroupChatSecret(_:for:)` on a connected client detaches and
 attaches again on the same client, so nothing that captured the client is lost.
 
 There is one attachment per context per process. Attaching a context that is already
@@ -414,7 +414,7 @@ identities, so a file is reachable from any identity holding a record for it.
 against one `Database` handle at a time, so a caller can open each identity, collect, and
 release rather than holding every store open at once. Within one database a blob record
 lives while something owns it — a context attachment, or the avatar in a live mapping's
-appearance, written through `KeepTalkingClient.storeBlob` outside any context — and
+appearance, written through `KeepTalkingTransferActuator.storeBlob` outside any context — and
 `pruneStrayBlobs` asks both before deleting. Availability changes, including
 visible receive-progress steps, are reported through
 ``KeepTalkingClientSignals/blobAvailabilityChanges``.
@@ -445,7 +445,7 @@ surface as ``KeepTalkingOneTimeBlobError``.
 
 ### Voice
 
-Voice is datagrams only. ``KeepTalkingClient/makeVoiceSession()`` builds a
+Voice is datagrams only. `KeepTalkingVoiceActuator.makeVoiceSession()` builds a
 ``KeepTalkingVoiceSession`` on the client's room; it takes no mode and needs no signalling of
 its own.
 
@@ -529,5 +529,5 @@ says a peer is in the chat, not in the call. ``KeepTalkingVoiceSession/PeerState
 
 ### Voice
 
-- ``KeepTalkingClient/makeVoiceSession()``
+- ``KeepTalkingVoiceActuator``
 - ``KeepTalkingVoiceSession``

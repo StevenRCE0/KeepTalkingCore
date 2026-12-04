@@ -59,10 +59,6 @@ public final class KeepTalkingMapping: Model, @unchecked Sendable {
     @OptionalParent(key: "action")
     public var action: KeepTalkingAction?
 
-    /// The context this mapping is scoped to, or nil for a global mapping.
-    /// Orthogonal to the target columns: a `.node`-target alias with a scope
-    /// names that node *within* one context only. Resolution is scoped-first
-    /// with global fallback (see `KeepTalkingAliasLookup`).
     @OptionalParent(key: "scope_context")
     public var scopeContext: KeepTalkingContext?
 
@@ -78,14 +74,9 @@ public final class KeepTalkingMapping: Model, @unchecked Sendable {
     @Field(key: "normalized_value")
     public var normalizedValue: String
 
-    /// How this mapping looks. Nil when nothing is set — an empty appearance
-    /// is never stored. An alias row may carry one with an empty `value`:
-    /// a face without a name, the friendly name still showing.
     @OptionalField(key: "appearance")
     public var appearance: KeepTalkingMappingAppearance?
 
-    /// What the target calls itself in this row's scope, as it shared it.
-    /// Never the user's own choice — that's `value` and `appearance`.
     @OptionalField(key: "suggestion")
     public var suggestion: KeepTalkingAliasSuggestion?
 
@@ -164,14 +155,10 @@ extension KeepTalkingMapping {
         return normalized.isEmpty ? nil : normalized
     }
 
-    /// True when the row holds nothing but possibly an empty name — it can
-    /// go. A row stays while any of name, appearance or suggestion remains,
-    /// whoever set it.
     var isVacant: Bool {
         value.isEmpty && appearance == nil && suggestion == nil
     }
 
-    /// Blobs this row keeps alive: its own avatar and the suggested one.
     var blobIDs: Set<String> {
         (appearance?.blobIDs ?? []).union(suggestion?.alias.appearance?.blobIDs ?? [])
     }

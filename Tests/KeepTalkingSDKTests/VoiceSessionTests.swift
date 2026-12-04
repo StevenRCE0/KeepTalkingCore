@@ -175,4 +175,38 @@ struct VoiceSessionTests {
         #expect(KeepTalkingVoiceSession.Frame(decoding: everyone.encoded) == everyone)
         #expect(KeepTalkingVoiceSession.Frame(decoding: Data([0x4B, 0x54])) == nil)
     }
+
+    @Test("client clears activeVoiceSession when session.stop transitions state from running to stopped")
+    func clientClearsActiveVoiceSessionOnStop() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let node = KeepTalkingNode(id: UUID())
+        let context = KeepTalkingContext(id: Self.contextID)
+        try await node.save(on: store.database)
+        try await context.save(on: store.database)
+        let client = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: Self.contextID, node: try node.requireID()),
+            localStore: store
+        )
+        await client.awaitStartupWork()
+
+        try await withKeepTalkingClient(client.context) { kt in
+            let session = try await KeepTalkingVoiceActuator.makeVoiceSession()(kt)
+            // Allow initial pre-start replay (`isRunning == false`) to settle; session must stay attached.
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(client.activeVoiceSession === session)
+
+            try await session.start()
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(client.activeVoiceSession === session)
+
+            session.stop()
+            for _ in 0..<50 {
+                if client.activeVoiceSession == nil { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(client.activeVoiceSession == nil)
+            client.disconnect()
+            await store.shutdown()
+        }
+    }
 }

@@ -174,11 +174,8 @@ public struct AudioInterfaceAgent: Sendable {
     /// Carries everything the app needs to enqueue an agent run via
     /// `enqueueAIPrompt` or equivalent.
     public struct DelegationRequest: Sendable {
-        /// The context this voice session belongs to.
         public let contextID: UUID
-        /// Verbatim transcription of what the user said.
         public let transcript: String
-        /// Distilled intent — suitable as the prompt text for the main agent.
         public let intent: String
 
         /// Creates a delegation request.
@@ -200,9 +197,7 @@ public struct AudioInterfaceAgent: Sendable {
         public let transcript: String
         public let intent: String
         public let delegateResponse: String
-        /// The final rephrased audio output for the user.
         public let audioOutput: AIAudioOutput?
-        /// The initial acknowledgement audio (from the extraction turn).
         public let ackAudioOutput: AIAudioOutput?
 
         /// Creates a bridge result.
@@ -398,12 +393,6 @@ public struct AudioInterfaceAgent: Sendable {
         log("phase 2: delegating to main agent…")
         await statusObserver?(.delegating)
 
-        // Speak a brief acknowledgement *concurrently* with the (often slow)
-        // delegate — but only if the extraction turn stayed silent, which is the
-        // usual case: audio models emit speech XOR a tool call, so a delegating
-        // turn produces no audio and the user would otherwise hear nothing until
-        // the rephrased answer lands. Awaited before phase 3 so the ack never
-        // overlaps the spoken answer in the player FIFO.
         let ackTask: Task<Void, Never>?
         if extraction.ackAudio == nil, let audioOutputHandler {
             ackTask = Task { [self] in
@@ -575,7 +564,6 @@ public struct AudioInterfaceAgent: Sendable {
                 await statusObserver?(.ackAudioReady)
             }
 
-            // Build assistant message for transcript continuation
             let assistantMsg: AIMessage
             if result.toolCalls.isEmpty {
                 assistantMsg = .assistant(

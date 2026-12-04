@@ -13,15 +13,7 @@ public struct KeepTalkingNodeStatus: Codable, Sendable {
     public let node: KeepTalkingNode
     public let contextID: UUID
     public let nodeRelations: [KeepTalkingNodeRelationStatus]
-    /// Which snapshot this is, strictly increasing per sender process (its
-    /// wall clock in milliseconds, never stepping back). Snapshots ride the
-    /// bulk lane, a stream each, so two can arrive out of order: receivers
-    /// keep the newest.
     public let revision: UInt64
-    /// The sender's global alias, for a recipient it trusts here: what it
-    /// calls itself everywhere, or an empty one once it has none. Absent when
-    /// it doesn't share it in this context — that says nothing about other
-    /// contexts, so it never clears.
     public let alias: KeepTalkingSharedAlias?
 
     public init(

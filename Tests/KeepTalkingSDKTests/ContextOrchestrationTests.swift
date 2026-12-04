@@ -152,21 +152,29 @@ struct ContextOrchestrationTests {
     private func seededSurface(_ model: ScriptedModel) async throws -> AgentSurface {
         let surface = try await AgentSurface.make(aiConnector: model)
         let topics = ["alpha", "bravo", "charlie", "delta"]
-        for topic in topics {
-            for index in 0..<4 {
-                try await surface.client.send("\(topic) message \(index)", in: surface.contextID)
+        return try await withKeepTalkingClient(surface.client.context) { kt in
+            for topic in topics {
+                for index in 0..<4 {
+                    try await KeepTalkingMessagingActuator.send(
+                        "\(topic) message \(index)",
+                        in: surface.contextID
+                    )(kt)
+                }
             }
+            let ids = try await KeepTalkingContextMessage.query(on: surface.store.database)
+                .filter(\.$context.$id == surface.contextID)
+                .all()
+                .sortedForSync()
+                .compactMap(\.id)
+            for (offset, topic) in topics.enumerated().dropFirst() {
+                try await KeepTalkingMessagingActuator.markTurningPoint(
+                    at: ids[offset * 4],
+                    currentTopicName: topic,
+                    in: surface.contextID
+                )(kt)
+            }
+            return surface
         }
-        let ids = try await KeepTalkingContextMessage.query(on: surface.store.database)
-            .filter(\.$context.$id == surface.contextID)
-            .all()
-            .sortedForSync()
-            .compactMap(\.id)
-        for (offset, topic) in topics.enumerated().dropFirst() {
-            try await surface.client.markTurningPoint(
-                at: ids[offset * 4], currentTopicName: topic, in: surface.contextID)
-        }
-        return surface
     }
 
     private func strategy(consults: Bool) -> KeepTalkingOrchestrationStrategy {
@@ -184,12 +192,15 @@ struct ContextOrchestrationTests {
     private func plan(
         _ surface: AgentSurface, strategy: KeepTalkingOrchestrationStrategy = .orchestrated
     ) async throws -> OrchestrationPlan {
-        let lookup = try await surface.client.aliasLookup().scoped(to: surface.contextID)
-        let ledger = try await surface.client.orchestrationLedger(
-            contextID: surface.contextID, layout: .orchestrated, revealedThreadsKept: 0, revealedCeilingTokens: 0,
-            aliasLookup: lookup, excludingAgentTurnID: nil
-        )
-        return OrchestrationPlan(ledger, strategy: strategy, profile: nil)
+        let lookup = try await KeepTalkingNodesActuator.aliasLookup()(surface.store.database).scoped(
+            to: surface.contextID)
+        return try await withKeepTalkingClient(surface.client.context) { kt in
+            let ledger = try await KeepTalkingOrchestrationActuator.orchestrationLedger(
+                contextID: surface.contextID, layout: .orchestrated, revealedThreadsKept: 0, revealedCeilingTokens: 0,
+                aliasLookup: lookup, excludingAgentTurnID: nil
+            )(kt)
+            return OrchestrationPlan(ledger, strategy: strategy, profile: nil)
+        }
     }
 
     @Test("rendering the same plan twice gives identical messages (determinism)")
@@ -201,7 +212,7 @@ struct ContextOrchestrationTests {
             currentDate: "Sunday", currentPromptGuidance: "", sideNotes: [], perTurnTranscript: "map"
         )
         let render = {
-            KeepTalkingClient.renderOrchestratedPrompt(
+            KeepTalkingOrchestrationActuator.renderOrchestratedPrompt(
                 systemPrompt: "system", index: plan.index, live: plan.ledger.live, userMessage: .user("now"),
                 turnContext: parts, excludingRowIDs: [], excludingAgentTurnID: nil
             )
@@ -225,29 +236,33 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         let config = agent(model, consults: false)
-        _ = try await surface.client.runDequeuedAIPrompt("first question", in: surface.contextID, agent: config)
-        _ = try await surface.client.runDequeuedAIPrompt("second question", in: surface.contextID, agent: config)
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "first question", in: surface.contextID, agent: config)(kt)
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "second question", in: surface.contextID, agent: config)(kt)
 
-        let mains = await model.requests.filter { request in
-            !(request.messages.last?.content?.text.contains("Thread freeze") ?? false)
+            let mains = await model.requests.filter { request in
+                !(request.messages.last?.content?.text.contains("Thread freeze") ?? false)
+            }
+            #expect(mains.count == 2)
+            let first = mains[0].messages
+            let second = mains[1].messages
+            // First request: …, user_n, turn context. Everything before its turn
+            // context is a prefix of the second request.
+            let firstPrefix = Array(first.dropLast())
+            #expect(Array(second.prefix(firstPrefix.count)).map(\.content) == firstPrefix.map(\.content))
+            // …followed by the reply, then the new user_n and turn context.
+            #expect(second.count == firstPrefix.count + 3)
+            #expect(second[firstPrefix.count].role == .assistant)
+            #expect(second.last?.content?.text.hasPrefix("Turn context") == true)
+            // Breakpoints: system durable, last live row rolling.
+            #expect(first.first?.cacheBoundary == .durable)
+            #expect(first.contains { $0.cacheBoundary == .rolling })
+            #expect(mains[0].configuration?.toolsCacheBoundary == .durable)
+            #expect(mains[0].configuration?.promptCacheKey?.hasPrefix("kt-") == true)
+            await surface.shutdown()
         }
-        #expect(mains.count == 2)
-        let first = mains[0].messages
-        let second = mains[1].messages
-        // First request: …, user_n, turn context. Everything before its turn
-        // context is a prefix of the second request.
-        let firstPrefix = Array(first.dropLast())
-        #expect(Array(second.prefix(firstPrefix.count)).map(\.content) == firstPrefix.map(\.content))
-        // …followed by the reply, then the new user_n and turn context.
-        #expect(second.count == firstPrefix.count + 3)
-        #expect(second[firstPrefix.count].role == .assistant)
-        #expect(second.last?.content?.text.hasPrefix("Turn context") == true)
-        // Breakpoints: system durable, last live row rolling.
-        #expect(first.first?.cacheBoundary == .durable)
-        #expect(first.contains { $0.cacheBoundary == .rolling })
-        #expect(mains[0].configuration?.toolsCacheBoundary == .durable)
-        #expect(mains[0].configuration?.promptCacheKey?.hasPrefix("kt-") == true)
-        await surface.shutdown()
     }
 
     @Test("consult chunks hold every stored thread once, whole, oldest first; oversized threads split")
@@ -257,14 +272,14 @@ struct ContextOrchestrationTests {
         let threads = try await plan(surface).ledger.threads
         let stored = threads.filter { $0.state == .stored }
         #expect(stored.count == 3)
-        let one = KeepTalkingClient.consultChunks(storedIn: threads, targetTokens: 32_000)
+        let one = KeepTalkingOrchestrationActuator.consultChunks(storedIn: threads, targetTokens: 32_000)
         #expect(one.count == 1)
         #expect(one[0].parts.map(\.thread.name) == stored.map(\.name))
         #expect(one[0].text.contains("t1.1 "))
         #expect(!one[0].text.contains("delta"), "the live thread is the collector's, never a consult's")
 
         // A small target still packs whole threads, oldest first.
-        let small = KeepTalkingClient.consultChunks(storedIn: threads, targetTokens: 1_000)
+        let small = KeepTalkingOrchestrationActuator.consultChunks(storedIn: threads, targetTokens: 1_000)
         let labels = small.flatMap { $0.parts.map(\.threadLabel) }
         #expect(Set(labels).count == 3)
         #expect(labels == labels.sorted(), "oldest first")
@@ -277,7 +292,7 @@ struct ContextOrchestrationTests {
         let small = thread("small", rows: [(1_000, "after")])
         let live = OrchestratedThread(
             threadID: UUID(), state: .contextMain, startMessageID: UUID(), name: "live", rows: [])
-        let chunks = KeepTalkingClient.consultChunks(storedIn: [big, small, live], targetTokens: 1_000)
+        let chunks = KeepTalkingOrchestrationActuator.consultChunks(storedIn: [big, small, live], targetTokens: 1_000)
         #expect(chunks.count > 3)
         #expect(chunks.allSatisfy { $0.tokens <= 1_000 })
         let bigRows = chunks.flatMap { $0.parts.filter { $0.threadLabel == "t1" }.flatMap { $0.rows.map(\.number) } }
@@ -290,16 +305,21 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         let config = agent(model, consults: true)
-        _ = try await surface.client.runDequeuedAIPrompt("first", in: surface.contextID, agent: config)
-        _ = try await surface.client.runDequeuedAIPrompt("second", in: surface.contextID, agent: config)
-        let consults = await model.requests.filter { $0.configuration?.telemetry?.role == .consult }
-        #expect(consults.count == 2, "one chunk, one consult per turn")
-        let prefixes = consults.map { Array($0.messages.prefix(2)) }
-        #expect(prefixes[0] == prefixes[1])
-        #expect(prefixes[0][1].cacheBoundary == .durable)
-        #expect(consults.allSatisfy { $0.tools.isEmpty }, "consults never get tools")
-        #expect(consults[1].messages.contains { $0.content?.text.contains("first") == true }, "they see the live tail")
-        await surface.shutdown()
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "first", in: surface.contextID, agent: config)(kt)
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "second", in: surface.contextID, agent: config)(kt)
+            let consults = await model.requests.filter { $0.configuration?.telemetry?.role == .consult }
+            #expect(consults.count == 2, "one chunk, one consult per turn")
+            let prefixes = consults.map { Array($0.messages.prefix(2)) }
+            #expect(prefixes[0] == prefixes[1])
+            #expect(prefixes[0][1].cacheBoundary == .durable)
+            #expect(consults.allSatisfy { $0.tools.isEmpty }, "consults never get tools")
+            #expect(
+                consults[1].messages.contains { $0.content?.text.contains("first") == true }, "they see the live tail")
+            await surface.shutdown()
+        }
     }
 
     @Test("rows a consult cites reach the collector verbatim, with its facts")
@@ -309,16 +329,18 @@ struct ContextOrchestrationTests {
         await model.setConsultReply(
             #"{"relevant": [{"thread": "t2", "verdict": "present", "facts": ["bravo said 2"], "refs": ["t2.3", "bogus"]}]}"#
         )
-        _ = try await surface.client.runDequeuedAIPrompt(
-            "what did bravo say?", in: surface.contextID, agent: agent(model, consults: true))
-        let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
-        let trailing = collector?.messages.last?.content?.text ?? ""
-        #expect(trailing.contains("Retrieved from stored history"))
-        #expect(trailing.contains("bravo said 2"))
-        #expect(trailing.contains("t2.3 "))
-        #expect(trailing.contains("bravo message 2"))
-        #expect(!trailing.contains("bogus"))
-        await surface.shutdown()
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "what did bravo say?", in: surface.contextID, agent: agent(model, consults: true))(kt)
+            let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
+            let trailing = collector?.messages.last?.content?.text ?? ""
+            #expect(trailing.contains("Retrieved from stored history"))
+            #expect(trailing.contains("bravo said 2"))
+            #expect(trailing.contains("t2.3 "))
+            #expect(trailing.contains("bravo message 2"))
+            #expect(!trailing.contains("bogus"))
+            await surface.shutdown()
+        }
     }
 
     @Test("an answering consult marks a turning point only when claims are enabled")
@@ -326,18 +348,23 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         await model.setConsultReply(#"{"relevant": [{"thread": "t2", "verdict": "answer", "refs": ["t2.1"]}]}"#)
-        let before = try await surface.client.threads(for: surface.contextID).count
-        _ = try await surface.client.runDequeuedAIPrompt(
-            "back to bravo", in: surface.contextID, agent: agent(model, consults: true))
-        #expect(try await surface.client.threads(for: surface.contextID).count == before, "default: nothing marked")
-        let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
-        #expect(collector?.messages.last?.content?.text.contains("appears to resume") == true)
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            let before = try await KeepTalkingMessagingActuator.threads(for: surface.contextID)(kt).count
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "back to bravo", in: surface.contextID, agent: agent(model, consults: true))(kt)
+            #expect(
+                try await KeepTalkingMessagingActuator.threads(for: surface.contextID)(kt).count == before,
+                "default: nothing marked")
+            let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
+            #expect(collector?.messages.last?.content?.text.contains("appears to resume") == true)
 
-        var claiming = agent(model, consults: true)
-        claiming.orchestrationStrategy?.claimsMarkTurningPoints = true
-        _ = try await surface.client.runDequeuedAIPrompt("bravo again", in: surface.contextID, agent: claiming)
-        #expect(try await surface.client.threads(for: surface.contextID).count == before + 1)
-        await surface.shutdown()
+            var claiming = agent(model, consults: true)
+            claiming.orchestrationStrategy?.claimsMarkTurningPoints = true
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "bravo again", in: surface.contextID, agent: claiming)(kt)
+            #expect(try await KeepTalkingMessagingActuator.threads(for: surface.contextID)(kt).count == before + 1)
+            await surface.shutdown()
+        }
     }
 
     @Test("an orchestrated turn writes nothing into the conversation: no summaries, no cards")
@@ -346,19 +373,21 @@ struct ContextOrchestrationTests {
         let surface = try await seededSurface(model)
         let before = try await KeepTalkingContextMessage.query(on: surface.store.database)
             .filter(\.$context.$id == surface.contextID).count()
-        _ = try await surface.client.runDequeuedAIPrompt(
-            "one", in: surface.contextID, agent: agent(model, consults: true))
-        let notes = try await KeepTalkingSideNote.query(on: surface.store.database)
-            .filter(\.$context.$id == surface.contextID).count()
-        #expect(notes == 0)
-        let after = try await KeepTalkingContextMessage.query(on: surface.store.database)
-            .filter(\.$context.$id == surface.contextID).count()
-        #expect(after == before + 2, "the prompt and the reply, nothing else")
-        let main = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
-        let text = main?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
-        #expect(!text.contains("Summary:"))
-        #expect(!text.contains("card"))
-        await surface.shutdown()
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "one", in: surface.contextID, agent: agent(model, consults: true))(kt)
+            let notes = try await KeepTalkingSideNote.query(on: surface.store.database)
+                .filter(\.$context.$id == surface.contextID).count()
+            #expect(notes == 0)
+            let after = try await KeepTalkingContextMessage.query(on: surface.store.database)
+                .filter(\.$context.$id == surface.contextID).count()
+            #expect(after == before + 2, "the prompt and the reply, nothing else")
+            let main = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
+            let text = main?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
+            #expect(!text.contains("Summary:"))
+            #expect(!text.contains("card"))
+            await surface.shutdown()
+        }
     }
 
     @Test("threads older than the consult window are listed by name only")
@@ -392,7 +421,7 @@ struct ContextOrchestrationTests {
         #expect(!plan.index.isEmpty)
         #expect(Set(plan.index.map(\.name)).isDisjoint(with: consulted))
 
-        let prompt = KeepTalkingClient.renderOrchestratedPrompt(
+        let prompt = KeepTalkingOrchestrationActuator.renderOrchestratedPrompt(
             systemPrompt: "system", index: plan.index, live: ledger.live, userMessage: .user("now"),
             turnContext: .init(currentDate: "Sunday", currentPromptGuidance: "", sideNotes: [], perTurnTranscript: ""),
             excludingRowIDs: [], excludingAgentTurnID: nil
@@ -459,13 +488,15 @@ struct ContextOrchestrationTests {
     private func search(
         _ surface: AgentSurface, _ query: String, handOver: ThreadSearchHandOver
     ) async throws -> [String: Any] {
-        let payload = try await surface.client.executeSearchThreadsToolCall(
-            rawArguments: #"{"query": "\#(query)"}"#,
-            remoteSemanticRetrievalActions: [],
-            context: KeepTalkingContext(id: surface.contextID),
-            handOver: handOver
-        )
-        return try #require(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        return try await withKeepTalkingClient(surface.client.context) { kt in
+            let payload = try await KeepTalkingOrchestrationActuator.executeSearchThreadsToolCall(
+                rawArguments: #"{"query": "\#(query)"}"#,
+                remoteSemanticRetrievalActions: [],
+                context: KeepTalkingContext(id: surface.contextID),
+                handOver: handOver
+            )(kt)
+            return try #require(JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any])
+        }
     }
 
     private func deliveries(_ payload: [String: Any]) -> [String: String] {
@@ -482,18 +513,30 @@ struct ContextOrchestrationTests {
     private func longThreadSurface(_ model: ScriptedModel) async throws -> AgentSurface {
         let surface = try await AgentSurface.make(aiConnector: model)
         let filler = String(repeating: "padding words for length ", count: 3)
-        for index in 0..<120 {
-            try await surface.client.send("echo note \(index): \(filler)", in: surface.contextID)
+        return try await withKeepTalkingClient(surface.client.context) { kt in
+            for index in 0..<120 {
+                try await KeepTalkingMessagingActuator.send(
+                    "echo note \(index): \(filler)",
+                    in: surface.contextID
+                )(kt)
+            }
+            try await KeepTalkingMessagingActuator.send(
+                "foxtrot opener",
+                in: surface.contextID
+            )(kt)
+            let ids = try await KeepTalkingContextMessage.query(on: surface.store.database)
+                .filter(\.$context.$id == surface.contextID)
+                .all()
+                .sortedForSync()
+                .compactMap(\.id)
+            try await KeepTalkingMessagingActuator.markTurningPoint(
+                at: ids[120],
+                previousTopicName: "echo",
+                currentTopicName: "foxtrot",
+                in: surface.contextID
+            )(kt)
+            return surface
         }
-        try await surface.client.send("foxtrot opener", in: surface.contextID)
-        let ids = try await KeepTalkingContextMessage.query(on: surface.store.database)
-            .filter(\.$context.$id == surface.contextID)
-            .all()
-            .sortedForSync()
-            .compactMap(\.id)
-        try await surface.client.markTurningPoint(
-            at: ids[120], previousTopicName: "echo", currentTopicName: "foxtrot", in: surface.contextID)
-        return surface
     }
 
     /// 8k window: 1,228 tokens verbatim, 2,457-token chunks.
@@ -569,14 +612,16 @@ struct ContextOrchestrationTests {
     func fanOutPrecedesTheLoop() async throws {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
-        _ = try await surface.client.runDequeuedAIPrompt(
-            "first", in: surface.contextID, agent: agent(model, consults: true))
-        let roles = await model.requests.map { $0.configuration?.telemetry?.role }
-        let firstLoopCall = try #require(roles.firstIndex(of: .collector))
-        #expect(roles.prefix(firstLoopCall).allSatisfy { $0 == .consult })
-        #expect(roles.prefix(firstLoopCall).contains(.consult))
-        #expect(!roles.contains(.main), "with consults stitched in, every loop call is the collector")
-        await surface.shutdown()
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "first", in: surface.contextID, agent: agent(model, consults: true))(kt)
+            let roles = await model.requests.map { $0.configuration?.telemetry?.role }
+            let firstLoopCall = try #require(roles.firstIndex(of: .collector))
+            #expect(roles.prefix(firstLoopCall).allSatisfy { $0 == .consult })
+            #expect(roles.prefix(firstLoopCall).contains(.consult))
+            #expect(!roles.contains(.main), "with consults stitched in, every loop call is the collector")
+            await surface.shutdown()
+        }
     }
 
     @Test("a search records what it revealed, and the next turn carries those threads again")
@@ -584,59 +629,66 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         // Connect-time bootstrap: mints the keypair the Output row seals to.
-        try await surface.client.persistMyNode()
-        await model.setConsultReply(
-            #"{"relevant": [{"thread": "t1", "verdict": "answer", "facts": ["bravo ended on 3"], "refs": ["t1.4"]}]}"#
-        )
-        for layout in [KeepTalkingOrchestrationStrategy.legacy, strategy(consults: false)] {
-            await model.callToolOnce(
-                AIToolCall(id: "search-1", name: "kt_search_threads", argumentsJSON: #"{"query": "bravo"}"#))
-            let config = KeepTalkingAgentConfiguration(
-                main: .init(connector: model, model: "test"), orchestrationStrategy: layout)
-            _ = try await surface.client.runDequeuedAIPrompt(
-                "what did bravo say?", in: surface.contextID, agent: config)
-            let toolResult =
-                await model.requests.last { request in
-                    request.messages.contains { $0.role == .tool }
-                }?.messages.last { $0.role == .tool }?.content?.text ?? ""
-            #expect(toolResult.contains("bravo ended on 3"), "the search returned the consult's answer")
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            try await KeepTalkingNodesActuator.persistMyNode()(kt)
+            await model.setConsultReply(
+                #"{"relevant": [{"thread": "t1", "verdict": "answer", "facts": ["bravo ended on 3"], "refs": ["t1.4"]}]}"#
+            )
+            for layout in [KeepTalkingOrchestrationStrategy.legacy, strategy(consults: false)] {
+                await model.callToolOnce(
+                    AIToolCall(id: "search-1", name: "kt_search_threads", argumentsJSON: #"{"query": "bravo"}"#))
+                let config = KeepTalkingAgentConfiguration(
+                    main: .init(connector: model, model: "test"), orchestrationStrategy: layout)
+                _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                    "what did bravo say?", in: surface.contextID, agent: config)(kt)
+                let toolResult =
+                    await model.requests.last { request in
+                        request.messages.contains { $0.role == .tool }
+                    }?.messages.last { $0.role == .tool }?.content?.text ?? ""
+                #expect(toolResult.contains("bravo ended on 3"), "the search returned the consult's answer")
 
-            _ = try await surface.client.runDequeuedAIPrompt("and after that?", in: surface.contextID, agent: config)
-            let next = await model.requests.last { request in
-                request.messages.last?.content?.text.contains("and after that?") == true
-                    || request.messages.contains { $0.content?.text.contains("Turn context") == true }
-            }
-            let text = next?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
-            #expect(text.contains("Threads your earlier searches revealed"), "\(layout.layout)")
-            #expect(text.contains("— thread \"bravo\""), "\(layout.layout)")
-        }
-        let outputs = try await KeepTalkingContextMessage.query(on: surface.store.database)
-            .filter(\.$context.$id == surface.contextID)
-            .all()
-            .filter { message in
-                if case .intermediate(let hint, _, _, _, let sealed) = message.type {
-                    return hint == "Output" && sealed != nil
+                _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                    "and after that?", in: surface.contextID, agent: config)(kt)
+                let next = await model.requests.last { request in
+                    request.messages.last?.content?.text.contains("and after that?") == true
+                        || request.messages.contains { $0.content?.text.contains("Turn context") == true }
                 }
-                return false
+                let text = next?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
+                #expect(text.contains("Threads your earlier searches revealed"), "\(layout.layout)")
+                #expect(text.contains("— thread \"bravo\""), "\(layout.layout)")
             }
-        #expect(outputs.count == 2, "one sealed Output row per search")
-        await surface.shutdown()
+            let outputs = try await KeepTalkingContextMessage.query(on: surface.store.database)
+                .filter(\.$context.$id == surface.contextID)
+                .all()
+                .filter { message in
+                    if case .intermediate(let hint, _, _, _, let sealed) = message.type {
+                        return hint == "Output" && sealed != nil
+                    }
+                    return false
+                }
+            #expect(outputs.count == 2, "one sealed Output row per search")
+            await surface.shutdown()
+        }
     }
 
     @Test("a search whose consult finds nothing reveals nothing")
     func irrelevantSearchRevealsNothing() async throws {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
-        try await surface.client.persistMyNode()
-        await model.callToolOnce(
-            AIToolCall(id: "search-1", name: "kt_search_threads", argumentsJSON: #"{"query": "bravo"}"#))
-        let config = KeepTalkingAgentConfiguration(main: .init(connector: model, model: "test"))
-        _ = try await surface.client.runDequeuedAIPrompt("what did bravo say?", in: surface.contextID, agent: config)
-        _ = try await surface.client.runDequeuedAIPrompt("and after that?", in: surface.contextID, agent: config)
-        let next = await model.requests.last { $0.messages.last?.content?.text.contains("and after that?") == true }
-        let text = next?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
-        #expect(!text.contains("Threads your earlier searches revealed"))
-        await surface.shutdown()
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            try await KeepTalkingNodesActuator.persistMyNode()(kt)
+            await model.callToolOnce(
+                AIToolCall(id: "search-1", name: "kt_search_threads", argumentsJSON: #"{"query": "bravo"}"#))
+            let config = KeepTalkingAgentConfiguration(main: .init(connector: model, model: "test"))
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "what did bravo say?", in: surface.contextID, agent: config)(kt)
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "and after that?", in: surface.contextID, agent: config)(kt)
+            let next = await model.requests.last { $0.messages.last?.content?.text.contains("and after that?") == true }
+            let text = next?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
+            #expect(!text.contains("Threads your earlier searches revealed"))
+            await surface.shutdown()
+        }
     }
 
     // MARK: - Middleware slot
@@ -669,11 +721,14 @@ struct ContextOrchestrationTests {
             main: .init(connector: AIMiddlewareConnector(model, middleware: recorder), model: "test"),
             orchestrationStrategy: strategy(consults: true)
         )
-        _ = try await surface.client.runDequeuedAIPrompt("first", in: surface.contextID, agent: config)
-        let calls = await recorder.log.calls
-        #expect(calls.count == (await model.requests.count), "every call passes through")
-        #expect(Set(calls.compactMap(\.role)) == [.consult, .collector])
-        #expect(calls.allSatisfy { $0.model == "test" })
-        await surface.shutdown()
+        try await withKeepTalkingClient(surface.client.context) { kt in
+            _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                "first", in: surface.contextID, agent: config)(kt)
+            let calls = await recorder.log.calls
+            #expect(calls.count == (await model.requests.count), "every call passes through")
+            #expect(Set(calls.compactMap(\.role)) == [.consult, .collector])
+            #expect(calls.allSatisfy { $0.model == "test" })
+            await surface.shutdown()
+        }
     }
 }

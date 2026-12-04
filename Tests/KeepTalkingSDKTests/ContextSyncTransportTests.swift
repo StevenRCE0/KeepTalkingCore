@@ -98,23 +98,25 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        let result = try await client.dispatchContextSyncSummaryRequest(
-            to: config.node,
-            in: context
-        )
-        // Derived from the table on demand — the same computation the responder
-        // performs, which is now the only place a summary comes from.
-        let metadata = KeepTalkingContext.buildSyncMetadata(
-            from: try await KeepTalkingContextMessage.query(on: localStore.database)
-                .filter(\.$context.$id, .equal, config.contextID)
-                .all(),
-            chunkSize: config.contextSyncChunkSize
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let result = try await KeepTalkingSyncActuator.dispatchContextSyncSummaryRequest(
+                to: config.node,
+                in: context
+            )(kt)
+            // Derived from the table on demand — the same computation the responder
+            // performs, which is now the only place a summary comes from.
+            let metadata = KeepTalkingContext.buildSyncMetadata(
+                from: try await KeepTalkingContextMessage.query(on: localStore.database)
+                    .filter(\.$context.$id, .equal, config.contextID)
+                    .all(),
+                chunkSize: config.contextSyncChunkSize
+            )
 
-        #expect(result.context == config.contextID)
-        #expect(result.requester == config.node)
-        #expect(result.responder == config.node)
-        #expect(result.summary == metadata)
+            #expect(result.context == config.contextID)
+            #expect(result.requester == config.node)
+            #expect(result.responder == config.node)
+            #expect(result.summary == metadata)
+        }
     }
 
     @Test("tail request planning asks only for senders with more remote messages")
@@ -311,46 +313,52 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        let snapshot = try await client.contextSyncSnapshot(
-            for: config.contextID
-        )
-        let request = KeepTalkingContextSyncChunkRequest(
-            context: config.contextID,
-            requester: config.node,
-            recipient: config.node,
-            chunks: [
-                .init(sender: sender, index: 1, endIndex: 5)
-            ]
-        )
-        let result = try await client.dispatchContextSyncChunkRequest(request)
+        try await withKeepTalkingClient(client.context) { kt in
+            _ = try await KeepTalkingSyncActuator.contextSyncSnapshot(
+                for: config.contextID
+            )(kt)
+            let request = KeepTalkingContextSyncChunkRequest(
+                context: config.contextID,
+                requester: config.node,
+                recipient: config.node,
+                chunks: [
+                    .init(sender: sender, index: 1, endIndex: 5)
+                ]
+            )
+            let result = try await KeepTalkingSyncActuator.dispatchContextSyncChunkRequest(
+                request
+            )(kt)
 
-        let ids = result.messages.compactMap(\.id)
-        #expect(
-            ids == [
-                UUID(uuidString: "00000000-0000-0000-0000-000000000304")!,
-                UUID(uuidString: "00000000-0000-0000-0000-000000000305")!,
-            ]
-        )
-        #expect(
-            result.attachments.compactMap(\.parentMessageID) == [
-                UUID(uuidString: "00000000-0000-0000-0000-000000000305")!
-            ])
-        let firstNextBefore = result.nextBefore
-        let nextRequest = request.continuing(
-            before: try #require(firstNextBefore)
-        )
-        let next = try await client.dispatchContextSyncChunkRequest(nextRequest)
+            let ids = result.messages.compactMap(\.id)
+            #expect(
+                ids == [
+                    UUID(uuidString: "00000000-0000-0000-0000-000000000304")!,
+                    UUID(uuidString: "00000000-0000-0000-0000-000000000305")!,
+                ]
+            )
+            #expect(
+                result.attachments.compactMap(\.parentMessageID) == [
+                    UUID(uuidString: "00000000-0000-0000-0000-000000000305")!
+                ])
+            let firstNextBefore = result.nextBefore
+            let nextRequest = request.continuing(
+                before: try #require(firstNextBefore)
+            )
+            let next = try await KeepTalkingSyncActuator.dispatchContextSyncChunkRequest(
+                nextRequest
+            )(kt)
 
-        #expect(next.request != result.request)
-        #expect(
-            next.messages.compactMap(\.id) == [
-                attachmentMessageID
-            ])
-        #expect(
-            next.attachments.compactMap(\.parentMessageID) == [
-                attachmentMessageID
-            ])
-        #expect(next.nextBefore == nil)
+            #expect(next.request != result.request)
+            #expect(
+                next.messages.compactMap(\.id) == [
+                    attachmentMessageID
+                ])
+            #expect(
+                next.attachments.compactMap(\.parentMessageID) == [
+                    attachmentMessageID
+                ])
+            #expect(next.nextBefore == nil)
+        }
     }
 
     @Test("large context items are split by the encoded byte budget")
@@ -712,41 +720,43 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        try await client.saveIncomingMessages(
-            [
-                makeMessage(
-                    id: "00000000-0000-0000-0000-000000000401",
-                    context: config.contextID,
-                    sender: sender,
-                    content: "duplicate",
-                    second: 1
-                ),
-                makeMessage(
-                    id: "00000000-0000-0000-0000-000000000402",
-                    context: config.contextID,
-                    sender: sender,
-                    content: "two",
-                    second: 2
-                ),
-            ],
-            in: config.contextID
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingMessagingActuator.saveIncomingMessages(
+                [
+                    makeMessage(
+                        id: "00000000-0000-0000-0000-000000000401",
+                        context: config.contextID,
+                        sender: sender,
+                        content: "duplicate",
+                        second: 1
+                    ),
+                    makeMessage(
+                        id: "00000000-0000-0000-0000-000000000402",
+                        context: config.contextID,
+                        sender: sender,
+                        content: "two",
+                        second: 2
+                    ),
+                ],
+                in: config.contextID
+            )(kt)
 
-        let storedMessages = try await KeepTalkingContextMessage.query(
-            on: localStore.database
-        )
-        .filter(\.$context.$id, .equal, config.contextID)
-        .sort(\.$timestamp, .ascending)
-        .all()
+            let storedMessages = try await KeepTalkingContextMessage.query(
+                on: localStore.database
+            )
+            .filter(\.$context.$id, .equal, config.contextID)
+            .sort(\.$timestamp, .ascending)
+            .all()
 
-        #expect(
-            storedMessages.compactMap(\.id) == [
-                UUID(uuidString: "00000000-0000-0000-0000-000000000401")!,
-                UUID(uuidString: "00000000-0000-0000-0000-000000000402")!,
-            ])
-        #expect(storedMessages.map(\.content) == ["one", "two"])
+            #expect(
+                storedMessages.compactMap(\.id) == [
+                    UUID(uuidString: "00000000-0000-0000-0000-000000000401")!,
+                    UUID(uuidString: "00000000-0000-0000-0000-000000000402")!,
+                ])
+            #expect(storedMessages.map(\.content) == ["one", "two"])
 
-        #expect(storedMessages.count == 2)
+            #expect(storedMessages.count == 2)
+        }
     }
 
     @Test("incoming attachment dto creates a pending attachment placeholder")
@@ -781,42 +791,44 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        let attachments = try await client.saveIncomingAttachments(
-            [
-                KeepTalkingContextAttachmentDTO(
-                    id: UUID(
-                        uuidString: "00000000-0000-0000-0000-000000000412"
-                    )!,
-                    contextID: config.contextID,
-                    parentMessageID: parentMessageID,
-                    blobID: String(repeating: "d", count: 64),
-                    filename: "pending.png",
-                    mimeType: "image/png",
-                    byteCount: 1234,
-                    sortIndex: 0
-                )
-            ]
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let attachments = try await KeepTalkingMessagingActuator.saveIncomingAttachments(
+                [
+                    KeepTalkingContextAttachmentDTO(
+                        id: UUID(
+                            uuidString: "00000000-0000-0000-0000-000000000412"
+                        )!,
+                        contextID: config.contextID,
+                        parentMessageID: parentMessageID,
+                        blobID: String(repeating: "d", count: 64),
+                        filename: "pending.png",
+                        mimeType: "image/png",
+                        byteCount: 1234,
+                        sortIndex: 0
+                    )
+                ]
+            )(kt)
 
-        #expect(attachments.count == 1)
-        #expect(attachments.first?.$parentMessage.id == parentMessageID)
-        let attachmentID = try #require(attachments[0].id)
+            #expect(attachments.count == 1)
+            #expect(attachments.first?.$parentMessage.id == parentMessageID)
+            let attachmentID = try #require(attachments[0].id)
 
-        let storedAttachment = try #require(
-            try await KeepTalkingContextAttachment.query(on: localStore.database)
-                .filter(\.$id, .equal, attachmentID)
-                .first()
-        )
-        #expect(storedAttachment.filename == "pending.png")
-        #expect(storedAttachment.sender == sender)
+            let storedAttachment = try #require(
+                try await KeepTalkingContextAttachment.query(on: localStore.database)
+                    .filter(\.$id, .equal, attachmentID)
+                    .first()
+            )
+            #expect(storedAttachment.filename == "pending.png")
+            #expect(storedAttachment.sender == sender)
 
-        let blobRecord = try #require(
-            try await KeepTalkingBlobRecord.query(on: localStore.database)
-                .filter(\.$id, .equal, attachments[0].blobID)
-                .first()
-        )
-        #expect(blobRecord.availability == .missing)
-        #expect(blobRecord.byteCount == 1234)
+            let blobRecord = try #require(
+                try await KeepTalkingBlobRecord.query(on: localStore.database)
+                    .filter(\.$id, .equal, attachments[0].blobID)
+                    .first()
+            )
+            #expect(blobRecord.availability == .missing)
+            #expect(blobRecord.byteCount == 1234)
+        }
     }
 
     @Test("incoming parentless attachment dto creates a context attachment placeholder")
@@ -826,7 +838,9 @@ struct ContextSyncTransportTests {
             contextID: UUID(uuidString: "82000000-0000-0000-0000-000000000000")!,
             node: UUID(uuidString: "AAAAAAAA-9999-9999-9999-999999999999")!
         )
-        try await KeepTalkingClient.createContext(contextID: config.contextID, on: localStore.database)
+        try await KeepTalkingContextActuator.createContext(
+            contextID: config.contextID
+        )(localStore.database)
         let client = KeepTalkingClient(
             config: config,
             localStore: localStore
@@ -839,42 +853,44 @@ struct ContextSyncTransportTests {
             uuidString: "00000000-0000-0000-0000-000000000512"
         )!
 
-        let attachments = try await client.saveIncomingAttachments(
-            [
-                KeepTalkingContextAttachmentDTO(
-                    id: attachmentID,
-                    contextID: config.contextID,
-                    parentMessageID: nil,
-                    sender: sender,
-                    blobID: String(repeating: "e", count: 64),
-                    filename: "fulfilled.pdf",
-                    mimeType: "application/pdf",
-                    byteCount: 4321,
-                    sortIndex: 0
-                )
-            ]
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            let attachments = try await KeepTalkingMessagingActuator.saveIncomingAttachments(
+                [
+                    KeepTalkingContextAttachmentDTO(
+                        id: attachmentID,
+                        contextID: config.contextID,
+                        parentMessageID: nil,
+                        sender: sender,
+                        blobID: String(repeating: "e", count: 64),
+                        filename: "fulfilled.pdf",
+                        mimeType: "application/pdf",
+                        byteCount: 4321,
+                        sortIndex: 0
+                    )
+                ]
+            )(kt)
 
-        #expect(attachments.count == 1)
-        #expect(attachments.first?.$parentMessage.id == nil)
-        #expect(attachments.first?.sender == sender)
-        #expect(attachments.first?.$context.id == config.contextID)
+            #expect(attachments.count == 1)
+            #expect(attachments.first?.$parentMessage.id == nil)
+            #expect(attachments.first?.sender == sender)
+            #expect(attachments.first?.$context.id == config.contextID)
 
-        let storedAttachment = try #require(
-            try await KeepTalkingContextAttachment.query(on: localStore.database)
-                .filter(\.$id, .equal, attachmentID)
-                .first()
-        )
-        #expect(storedAttachment.filename == "fulfilled.pdf")
-        #expect(storedAttachment.$parentMessage.id == nil)
+            let storedAttachment = try #require(
+                try await KeepTalkingContextAttachment.query(on: localStore.database)
+                    .filter(\.$id, .equal, attachmentID)
+                    .first()
+            )
+            #expect(storedAttachment.filename == "fulfilled.pdf")
+            #expect(storedAttachment.$parentMessage.id == nil)
 
-        let blobRecord = try #require(
-            try await KeepTalkingBlobRecord.query(on: localStore.database)
-                .filter(\.$id, .equal, attachments[0].blobID)
-                .first()
-        )
-        #expect(blobRecord.availability == .missing)
-        #expect(blobRecord.byteCount == 4321)
+            let blobRecord = try #require(
+                try await KeepTalkingBlobRecord.query(on: localStore.database)
+                    .filter(\.$id, .equal, attachments[0].blobID)
+                    .first()
+            )
+            #expect(blobRecord.availability == .missing)
+            #expect(blobRecord.byteCount == 4321)
+        }
     }
 
     @Test("summary wait resolves when the reply arrives immediately during send")
@@ -953,23 +969,25 @@ struct ContextSyncTransportTests {
             await Task.yield()
         }
 
-        try await client.handleIncomingContextSyncEnvelope(
-            .failureResult(failure)
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(
+                .failureResult(failure)
+            )(kt)
 
-        do {
-            _ = try await response.value
-            Issue.record("Peer failure unexpectedly resolved as a summary.")
-        } catch KeepTalkingClientError.contextSyncRemoteFailure(
-            let receivedRequest,
-            let receivedResponder,
-            let receivedMessage
-        ) {
-            #expect(receivedRequest == failure.request)
-            #expect(receivedResponder == failure.responder)
-            #expect(receivedMessage == failure.message)
-        } catch {
-            Issue.record("Unexpected peer failure error: \(error)")
+            do {
+                _ = try await response.value
+                Issue.record("Peer failure unexpectedly resolved as a summary.")
+            } catch KeepTalkingClientError.contextSyncRemoteFailure(
+                let receivedRequest,
+                let receivedResponder,
+                let receivedMessage
+            ) {
+                #expect(receivedRequest == failure.request)
+                #expect(receivedResponder == failure.responder)
+                #expect(receivedMessage == failure.message)
+            } catch {
+                Issue.record("Unexpected peer failure error: \(error)")
+            }
         }
     }
 
@@ -1151,34 +1169,36 @@ struct ContextSyncTransportTests {
             blobID: recentAttachment.blobID,
             pathExtension: "png"
         )
-        try await client.upsertBlobRecord(
-            blobID: recentAttachment.blobID,
-            relativePath: stored.relativePath,
-            availability: .ready,
-            mimeType: recentAttachment.mimeType,
-            byteCount: recentAttachment.byteCount,
-            receivedBytes: recentAttachment.byteCount
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingTransferActuator.upsertBlobRecord(
+                blobID: recentAttachment.blobID,
+                relativePath: stored.relativePath,
+                availability: .ready,
+                mimeType: recentAttachment.mimeType,
+                byteCount: recentAttachment.byteCount,
+                receivedBytes: recentAttachment.byteCount
+            )(kt)
 
-        try await client.connect()
-        defer { client.disconnect() }
-        let attachment = try #require(multiplexer.current)
-        let wanted = {
-            attachment.envelopes.compactMap { ($0 as? KeepTalkingBlobTransferEnvelope)?.step }
+            try await client.connect()
+            defer { client.disconnect() }
+            let attachment = try #require(multiplexer.current)
+            let wanted = {
+                attachment.envelopes.compactMap { ($0 as? KeepTalkingBlobTransferEnvelope)?.step }
+            }
+
+            try await KeepTalkingTransferActuator.requestRecentMissingAttachmentBlobs(
+                in: config.contextID,
+                since: Date(timeIntervalSince1970: 15)
+            )(kt)
+            #expect(wanted() == [.wanted([.attachment(blobID: missingRecentAttachment.blobID)])])
+
+            // Asked again right away: the room already heard it.
+            try await KeepTalkingTransferActuator.requestRecentMissingAttachmentBlobs(
+                in: config.contextID,
+                since: Date(timeIntervalSince1970: 15)
+            )(kt)
+            #expect(wanted().count == 1)
         }
-
-        try await client.requestRecentMissingAttachmentBlobs(
-            in: config.contextID,
-            since: Date(timeIntervalSince1970: 15)
-        )
-        #expect(wanted() == [.wanted([.attachment(blobID: missingRecentAttachment.blobID)])])
-
-        // Asked again right away: the room already heard it.
-        try await client.requestRecentMissingAttachmentBlobs(
-            in: config.contextID,
-            since: Date(timeIntervalSince1970: 15)
-        )
-        #expect(wanted().count == 1)
     }
 
     private func seededContext(

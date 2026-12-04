@@ -28,16 +28,11 @@ import NIOConcurrencyHelpers
 final class KeepTalkingContextScanQueue: Sendable {
     static let shared = KeepTalkingContextScanQueue()
 
-    /// Rows per page for ``readPaged(id:page:)``.
     static let pageSize = 256
 
     private struct Key: Hashable, Sendable {
-        /// The requester. Its scan closure holds it, so the identifier cannot
-        /// be reused while its job is queued.
         let owner: ObjectIdentifier
         let context: UUID
-        /// The scan's result type, so a joining waiter always gets the type it
-        /// asked for.
         let result: ObjectIdentifier
     }
 

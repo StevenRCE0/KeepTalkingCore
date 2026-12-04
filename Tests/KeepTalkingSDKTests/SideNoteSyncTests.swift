@@ -98,64 +98,73 @@ struct SideNoteSyncTests {
     @Test("an oversized value is refused instead of breaking sync later")
     func oversizedValueIsRefused() async throws {
         let (client, contextID) = try await makeClient()
-        await #expect(throws: KeepTalkingClientError.self) {
-            try await client.upsertSideNote(
-                key: "note",
-                value: String(
-                    repeating: "v",
-                    count: KeepTalkingSideNoteLimits.maximumValueBytes + 1
-                ),
-                in: contextID
-            )
+        try await withKeepTalkingClient(client.context) { kt async throws in
+            await #expect(throws: KeepTalkingClientError.self) {
+                try await KeepTalkingMessagingActuator.upsertSideNote(
+                    key: "note",
+                    value: String(
+                        repeating: "v",
+                        count: KeepTalkingSideNoteLimits.maximumValueBytes + 1
+                    ),
+                    in: contextID
+                )(kt)
+            }
+            #expect(try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt).isEmpty)
         }
-        #expect(try await client.allSideNoteDTOs(in: contextID).isEmpty)
     }
 
     @Test("a new note past the live cap is refused but updates still work")
     func liveNoteCapRefusesNewKeysOnly() async throws {
         let (client, contextID) = try await makeClient()
-        for index in 0..<KeepTalkingSideNoteLimits.maximumLiveNotes {
-            try await client.upsertSideNote(
-                key: "note-\(index)",
-                value: "v",
+        try await withKeepTalkingClient(client.context) { kt in
+            for index in 0..<KeepTalkingSideNoteLimits.maximumLiveNotes {
+                try await KeepTalkingMessagingActuator.upsertSideNote(
+                    key: "note-\(index)",
+                    value: "v",
+                    in: contextID
+                )(kt)
+            }
+
+            await #expect(throws: KeepTalkingClientError.self) {
+                try await KeepTalkingMessagingActuator.upsertSideNote(
+                    key: "one-too-many", value: "v", in: contextID)(kt)
+            }
+
+            // A full context must still be editable — the cap is on how many notes
+            // exist, not on writing to the ones that do.
+            let updated = try await KeepTalkingMessagingActuator.upsertSideNote(
+                key: "note-0",
+                value: "revised",
                 in: contextID
-            )
+            )(kt)
+            #expect(updated.value == "revised")
         }
-
-        await #expect(throws: KeepTalkingClientError.self) {
-            try await client.upsertSideNote(key: "one-too-many", value: "v", in: contextID)
-        }
-
-        // A full context must still be editable — the cap is on how many notes
-        // exist, not on writing to the ones that do.
-        let updated = try await client.upsertSideNote(
-            key: "note-0",
-            value: "revised",
-            in: contextID
-        )
-        #expect(updated.value == "revised")
     }
 
     @Test("tombstones are pruned so the set cannot grow without bound")
     func tombstonesArePruned() async throws {
         let (client, contextID) = try await makeClient()
         let overflow = 5
-        for index in 0..<(KeepTalkingSideNoteLimits.maximumTombstones + overflow) {
-            try await client.upsertSideNote(key: "note-\(index)", value: "v", in: contextID)
-            _ = try await client.archiveSideNote(key: "note-\(index)", in: contextID)
-        }
-
-        let notes = try await client.allSideNoteDTOs(in: contextID)
-        let tombstones = notes.filter(\.isArchived)
-        #expect(tombstones.count == KeepTalkingSideNoteLimits.maximumTombstones)
-        // Newest retained, oldest dropped.
-        #expect(!tombstones.contains { $0.key == "note-0" })
-        #expect(
-            tombstones.contains {
-                $0.key
-                    == "note-\(KeepTalkingSideNoteLimits.maximumTombstones + overflow - 1)"
+        try await withKeepTalkingClient(client.context) { kt in
+            for index in 0..<(KeepTalkingSideNoteLimits.maximumTombstones + overflow) {
+                try await KeepTalkingMessagingActuator.upsertSideNote(
+                    key: "note-\(index)", value: "v", in: contextID)(kt)
+                try await KeepTalkingMessagingActuator.archiveSideNote(
+                    key: "note-\(index)", in: contextID)(kt)
             }
-        )
+
+            let notes = try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt)
+            let tombstones = notes.filter(\.isArchived)
+            #expect(tombstones.count == KeepTalkingSideNoteLimits.maximumTombstones)
+            // Newest retained, oldest dropped.
+            #expect(!tombstones.contains { $0.key == "note-0" })
+            #expect(
+                tombstones.contains {
+                    $0.key
+                        == "note-\(KeepTalkingSideNoteLimits.maximumTombstones + overflow - 1)"
+                }
+            )
+        }
     }
 
     // MARK: - Version and merge rules
@@ -184,41 +193,43 @@ struct SideNoteSyncTests {
     @Test("merge takes strictly greater versions and is idempotent")
     func mergeTakesStrictlyGreaterVersionsOnly() async throws {
         let (client, contextID) = try await makeClient()
-        try await client.upsertSideNote(key: "topic", value: "local", in: contextID)
-        let local = try #require(
-            try await client.allSideNoteDTOs(in: contextID).first
-        )
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingMessagingActuator.upsertSideNote(key: "topic", value: "local", in: contextID)(kt)
+            let local = try #require(
+                try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt).first
+            )
 
-        // Older loses.
-        _ = try await client.mergeSideNotes(
-            [
-                KeepTalkingSideNoteDTO(
-                    key: "topic",
-                    value: "stale",
-                    isArchived: false,
-                    versionCounter: local.versionCounter - 1,
-                    versionWriter: UUID()
-                )
-            ],
-            contextID: contextID
-        )
-        #expect(try await client.allSideNoteDTOs(in: contextID).first?.value == "local")
+            // Older loses.
+            try await KeepTalkingMessagingActuator.mergeSideNotes(
+                [
+                    KeepTalkingSideNoteDTO(
+                        key: "topic",
+                        value: "stale",
+                        isArchived: false,
+                        versionCounter: local.versionCounter - 1,
+                        versionWriter: UUID()
+                    )
+                ],
+                contextID: contextID
+            )(kt)
+            #expect(try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt).first?.value == "local")
 
-        // Newer wins.
-        let newer = KeepTalkingSideNoteDTO(
-            key: "topic",
-            value: "remote",
-            isArchived: false,
-            versionCounter: local.versionCounter + 1,
-            versionWriter: UUID()
-        )
-        #expect(try await client.mergeSideNotes([newer], contextID: contextID))
-        #expect(try await client.allSideNoteDTOs(in: contextID).first?.value == "remote")
+            // Newer wins.
+            let newer = KeepTalkingSideNoteDTO(
+                key: "topic",
+                value: "remote",
+                isArchived: false,
+                versionCounter: local.versionCounter + 1,
+                versionWriter: UUID()
+            )
+            #expect(try await KeepTalkingMessagingActuator.mergeSideNotes([newer], contextID: contextID)(kt))
+            #expect(try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt).first?.value == "remote")
 
-        // Replaying the same delivery changes nothing — the redelivery
-        // guarantee the fire-and-forget push depends on.
-        #expect(try await client.mergeSideNotes([newer], contextID: contextID) == false)
-        #expect(try await client.allSideNoteDTOs(in: contextID).first?.value == "remote")
+            // Replaying the same delivery changes nothing — the redelivery
+            // guarantee the fire-and-forget push depends on.
+            #expect(try await KeepTalkingMessagingActuator.mergeSideNotes([newer], contextID: contextID)(kt) == false)
+            #expect(try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt).first?.value == "remote")
+        }
     }
 
     @Test("the digest covers tombstones and ignores values")
@@ -310,13 +321,15 @@ struct SideNoteSyncTests {
     @Test("keys are normalized on write so one key cannot become two rows")
     func keysAreNormalizedOnWrite() async throws {
         let (client, contextID) = try await makeClient()
-        try await client.upsertSideNote(key: "caf\u{00E9}", value: "one", in: contextID)
-        try await client.upsertSideNote(key: "cafe\u{0301}", value: "two", in: contextID)
+        try await withKeepTalkingClient(client.context) { kt in
+            try await KeepTalkingMessagingActuator.upsertSideNote(key: "caf\u{00E9}", value: "one", in: contextID)(kt)
+            try await KeepTalkingMessagingActuator.upsertSideNote(key: "cafe\u{0301}", value: "two", in: contextID)(kt)
 
-        // One key to Swift must be one row to SQLite, or the merge's
-        // uniquing silently drops one of them.
-        let notes = try await client.allSideNoteDTOs(in: contextID)
-        #expect(notes.count == 1)
-        #expect(notes.first?.value == "two")
+            // One key to Swift must be one row to SQLite, or the merge's
+            // uniquing silently drops one of them.
+            let notes = try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt)
+            #expect(notes.count == 1)
+            #expect(notes.first?.value == "two")
+        }
     }
 }

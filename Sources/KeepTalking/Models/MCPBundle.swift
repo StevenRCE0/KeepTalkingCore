@@ -57,18 +57,8 @@ public struct KeepTalkingMCPBundle: KeepTalkingActionBundle, Equatable {
     public var service: KeepTalkingMCPService
     public var oauthRegistration: KeepTalkingMCPOAuthRegistration?
 
-    /// Cached MCP tool names for this action. Local actions populate this when
-    /// tools are fetched; remote stubs may carry the latest advertised names.
     public var cachedTools: [String]?
 
-    /// Whether this server's OAuth must run through the HTTPS redirect proxy
-    /// rather than the app's custom-scheme callback. Authorization servers that
-    /// reject non-HTTPS `redirect_uri` values (or that only allow a redirect
-    /// registered up front) need it; the app decides *which* proxy from its own
-    /// configuration, this only declares that one is required.
-    ///
-    /// Optional so bundles persisted before the flag existed keep decoding —
-    /// absent reads as "no proxy", the previous behaviour.
     public var requiresRedirectProxy: Bool?
 
     public init(

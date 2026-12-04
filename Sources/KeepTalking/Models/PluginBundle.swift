@@ -14,20 +14,11 @@ import MCP
 /// explicitly-approved proposal, see `KeepTalkingPluginActionProposal`) can.
 public struct KeepTalkingPluginBundle: KeepTalkingActionBundle, Equatable {
     public var id: UUID
-    /// User-editable instance label; defaults to the kind's display name.
     public var name: String
     public var indexDescription: String
     public var catalogID: UUID
-    /// Stable kind key within that catalog.
     public var kindName: String
-    /// The user-configured scope bag, validated against the kind's
-    /// `scopeSchema` at instantiation. The generalized counterpart of
-    /// `KeepTalkingPrimitiveBundle.scope` (which is `[String: [String]]`);
-    /// plugin scopes carry arbitrary JSON so a kind can declare booleans,
-    /// numbers, or nested objects.
     public var scope: [String: Value]?
-    /// Sub-tool of the kind this instance is pinned to, when the kind exposes
-    /// several and the user narrowed to one. `nil` = the whole kind.
     public var tool: String?
     public var blockingAuthorisation: Bool
 
@@ -59,8 +50,6 @@ public struct KeepTalkingPluginBundle: KeepTalkingActionBundle, Equatable {
         return copy
     }
 
-    /// The scope bag as a single `Value`, the form the wire protocol and the
-    /// signed `instanceScopeHash` use.
     public var scopeValue: Value? {
         guard let scope, !scope.isEmpty else { return nil }
         return .object(scope)
@@ -79,16 +68,11 @@ public struct KeepTalkingPluginActionKindSummary: Codable, Sendable, Identifiabl
     public let displayName: String
     public let indexDescription: String
     public let inputSchema: Value?
-    /// JSON-schema fragments per scope key — drives the creation form, exactly
-    /// as `KeepTalkingPrimitiveActionKind.scopeSchema` does for primitives.
     public let scopeSchema: Value?
     public let defaultScope: Value?
     public let subTools: [String]
     public let remoteAuthorisable: Bool
     public let blockingAuthorisation: Bool
-    /// Whether the providing catalog currently has a live session. Kinds stay
-    /// listed while a plugin is offline (instances and grants outlive it), just
-    /// marked unavailable.
     public let isAvailable: Bool
     public let access: KTPPAccessDeclaration?
 
@@ -124,7 +108,6 @@ public struct KeepTalkingPluginActionKindSummary: Codable, Sendable, Identifiabl
         self.access = access
     }
 
-    /// Scope keys in stable display order, for form generation.
     public var scopeKeys: [String] {
         guard case .object(let fields)? = scopeSchema else { return [] }
         return fields.keys.sorted()
@@ -148,7 +131,6 @@ public struct KeepTalkingPluginActionProposal: Sendable, Identifiable {
     public let catalogID: UUID
     public let catalogName: String
     public let kindName: String
-    /// Instance label the plugin suggests; user-editable before approval.
     public let suggestedName: String
     public let reason: String?
     public let suggestedScope: Value?

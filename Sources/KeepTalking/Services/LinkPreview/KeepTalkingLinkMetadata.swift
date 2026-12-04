@@ -9,9 +9,6 @@ import Foundation
 public struct KeepTalkingLinkMetadata: Sendable, Codable, Equatable {
     public struct Image: Sendable, Codable, Equatable {
         public var url: URL
-        /// The declared pixel size (`og:image:width` / `height`). Pages get this
-        /// wrong often enough that a renderer should prefer the size of the
-        /// bytes it actually fetched.
         public var width: Int?
         public var height: Int?
         public var alt: String?
@@ -28,8 +25,6 @@ public struct KeepTalkingLinkMetadata: Sendable, Codable, Equatable {
     public var summary: String?
     public var siteName: String?
     public var image: Image?
-    /// The declared icon closest to preview size. Nil when the page declares
-    /// none — trying `/favicon.ico` is the fetcher's guess, not the page's word.
     public var iconURL: URL?
 
     public init(
@@ -46,14 +41,12 @@ public struct KeepTalkingLinkMetadata: Sendable, Codable, Equatable {
         self.iconURL = iconURL
     }
 
-    /// No title, summary or image: nothing worth drawing a card for.
     public var isEmpty: Bool { title == nil && summary == nil && image == nil }
 }
 
 // MARK: - Parsing
 
 extension KeepTalkingLinkMetadata {
-    /// How much of a page is read when `</head>` doesn't come first.
     static let headByteLimit = 512 * 1024
 
     /// Longest text kept per field; cards clamp further when they render.
@@ -86,8 +79,6 @@ extension KeepTalkingLinkMetadata {
             bytes.removeFirst(3)
             encoding = .utf8
         } else if bytes.starts(with: [0xFE, 0xFF]) || bytes.starts(with: [0xFF, 0xFE]) {
-            // UTF-16 is the one encoding whose markup isn't ASCII bytes, so it
-            // is transcoded up front and scanned like any UTF-8 page.
             let bigEndian = bytes[0] == 0xFE
             let units = bytes.dropFirst(2).prefix((bytes.count - 2) & ~1)
             let text = String(bytes: units, encoding: bigEndian ? .utf16BigEndian : .utf16LittleEndian)
@@ -205,11 +196,7 @@ extension KeepTalkingLinkMetadata {
 
 /// The page's `<meta>` tags keyed the way Open Graph reads them.
 private struct MetaTags {
-    /// The first `content` for each key (`property`, else `name`), lowercased.
     var first: [String: [UInt8]] = [:]
-    /// The first `og:image` (`url`) and the structured `og:image:*` properties
-    /// that belong to it. Open Graph binds those to the image above them, so
-    /// the ones after a second `og:image` describe that one, not this.
     var image: [String: [UInt8]] = [:]
 
     init(_ tags: [HTMLHeadScanner.Tag]) {

@@ -87,4 +87,11 @@ struct NodeStatusOrderingTests {
         let earlier = KeepTalkingNodeStatus.nextRevision(now: Date(timeIntervalSince1970: 1_000_000_000))
         #expect(earlier > later)
     }
+
+    @Test("KeepTalkingNodeStatus carries matching transportContextID")
+    func transportContextID() {
+        let contextID = UUID()
+        let nodeStatus = status(node: UUID(), context: contextID, at: 1)
+        #expect(nodeStatus.transportContextID == contextID)
+    }
 }

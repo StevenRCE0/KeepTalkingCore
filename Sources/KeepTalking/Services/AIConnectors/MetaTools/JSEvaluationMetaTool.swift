@@ -2,8 +2,10 @@ import AIProxy
 import Foundation
 import MCP
 
-extension KeepTalkingClient {
-    func executeEvaluateJSToolCall(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func executeEvaluateJSToolCall(
+        _ kt: KeepTalkingClientContext,
         rawArguments: String
     ) async throws -> String {
         let args = (try? decodeToolArguments(rawArguments)) ?? [:]
@@ -17,8 +19,9 @@ extension KeepTalkingClient {
             ])
         }
 
-        guard let runtime = jsRuntime else {
-            onLog?("[evaluate-js] no runtime configured")
+        guard let runtime = kt.jsRuntime else {
+            kt.onLog?("[evaluate-js] no runtime configured")
+
             return jsonString([
                 "ok": false,
                 "error": KeepTalkingJSRuntimeError.runtimeNotConfigured
@@ -31,9 +34,10 @@ extension KeepTalkingClient {
         do {
             result = try await runtime.evaluate(code, options: options)
         } catch {
-            onLog?(
+            kt.onLog?(
                 "[evaluate-js] runtime threw error=\(error.localizedDescription)"
             )
+
             return jsonString([
                 "ok": false,
                 "error": error.localizedDescription,
@@ -51,6 +55,7 @@ extension KeepTalkingClient {
         if result.truncated {
             payload["truncated"] = true
         }
+
         return jsonString(payload)
     }
 }

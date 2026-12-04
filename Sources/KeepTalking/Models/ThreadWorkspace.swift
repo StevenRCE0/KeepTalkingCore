@@ -18,7 +18,6 @@ public final class KeepTalkingThreadWorkspace: Model, @unchecked Sendable {
     @Parent(key: "thread")
     public var thread: KeepTalkingThread
 
-    /// Absolute, symlink-resolved on-disk path of the workspace directory.
     @Field(key: "path")
     public var path: String
 

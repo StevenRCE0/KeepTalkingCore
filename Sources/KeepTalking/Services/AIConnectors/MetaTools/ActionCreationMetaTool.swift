@@ -3,7 +3,7 @@ import FluentKit
 import Foundation
 import MCP
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
     /// Executes the built-in `kt_create_action` meta tool.
     ///
     /// Without `node_id` (or with this node's ID) the request is served
@@ -11,7 +11,9 @@ extension KeepTalkingClient {
     /// user confirms and curates before anything is created. With a remote
     /// `node_id` the request is dispatched to that peer's `actionCreation`
     /// action, which runs the same confirmation flow on the peer's device.
-    func executeCreateActionToolCall(
+    @KeepTalkingOperation
+    private static func executeCreateActionToolCall(
+        _ kt: KeepTalkingClientContext,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
@@ -43,7 +45,7 @@ extension KeepTalkingClient {
 
         let allCandidates =
             runtimeCatalog.remoteActionCreationActions.map(\.ownerNodeID)
-            + [config.node]
+            + [kt.config.node]
         let targetNodeID: UUID
         switch UUIDFriendlyName.resolve(nodeIDString, among: allCandidates) {
             case .resolved(let id), .corrected(let id, _, _):
@@ -63,26 +65,27 @@ extension KeepTalkingClient {
                 ])
         }
 
-        guard targetNodeID != config.node else {
+        guard targetNodeID != kt.config.node else {
             // Local request: ask this node's own user.
-            guard let actionCreationHandler else {
+            guard let actionCreationHandler = kt.actionCreationHandler else {
                 return jsonString([
                     "ok": false,
                     "error": "Action creation is not available on this node right now.",
                 ])
             }
-            let contextID = context.id ?? config.contextID
+            let contextID = context.id ?? kt.config.contextID
             let createdActionID = await actionCreationHandler(
                 intention,
                 contextID,
-                config.node
+                kt.config.node
             )
             guard let createdActionID else {
                 return jsonString([
                     "ok": false,
-                    "error": Self.actionCreationDeclinedMessage,
+                    "error": actionCreationDeclinedMessage,
                 ])
             }
+
             return jsonString([
                 "ok": true,
                 "status": "created",
@@ -98,6 +101,7 @@ extension KeepTalkingClient {
             let grantedNodes = runtimeCatalog.remoteActionCreationActions.map {
                 $0.ownerNodeID.uuidString.lowercased()
             }
+
             return jsonString([
                 "ok": false,
                 "error":
@@ -114,12 +118,12 @@ extension KeepTalkingClient {
         )
         let result: KeepTalkingActionCallResult
         do {
-            result = try await dispatchActionCall(
+            result = try await KeepTalkingActionsActuator.dispatchActionCall(
                 actionOwner: entry.ownerNodeID,
                 call: call,
                 context: context,
                 agentTurnID: agentTurnID
-            )
+            )(kt)
         } catch {
             return jsonString([
                 "ok": false,
@@ -129,6 +133,7 @@ extension KeepTalkingClient {
 
         let text = result.content.compactMap { content -> String? in
             if case .text(let text, _, _) = content { return text }
+
             return nil
         }.joined(separator: "\n")
 
@@ -140,6 +145,7 @@ extension KeepTalkingClient {
                     : text,
             ])
         }
+
         return text.isEmpty
             ? jsonString(["ok": true, "status": "created"])
             : text
@@ -155,7 +161,9 @@ extension KeepTalkingClient {
     /// local agent, routed through the same gate) asking this host's user to
     /// create a new action. The app-installed handler owns confirmation and
     /// curation; a nil return means the user declined or dismissed the flow.
-    func executeActionCreationActionCall(
+    @KeepTalkingOperation
+    private static func executeActionCreationActionCall(
+        _ kt: KeepTalkingClientContext,
         action: KeepTalkingAction,
         request: KeepTalkingActionCallRequest
     ) async -> (content: [Tool.Content], isError: Bool?) {
@@ -172,7 +180,7 @@ extension KeepTalkingClient {
                 isError: true
             )
         }
-        guard let actionCreationHandler else {
+        guard let actionCreationHandler = kt.actionCreationHandler else {
             return response(
                 "Action creation is not available on this node right now.",
                 isError: true
@@ -192,8 +200,9 @@ extension KeepTalkingClient {
             request.callerNodeID
         )
         guard let createdActionID else {
-            return response(Self.actionCreationDeclinedMessage, isError: true)
+            return response(actionCreationDeclinedMessage, isError: true)
         }
+
         return response(
             jsonString([
                 "ok": true,
@@ -228,7 +237,7 @@ public enum KeepTalkingActionCreationRequestError: LocalizedError, Sendable {
     }
 }
 
-extension KeepTalkingClient {
+extension KeepTalkingOrchestrationActuator {
     /// Asks `nodeID`'s user to build an action for `intention`, through the
     /// peer's granted `.actionCreation` capability.
     ///
@@ -238,12 +247,14 @@ extension KeepTalkingClient {
     /// grants the result back, so the returned id names an action this node
     /// may already call by the time the request resolves.
     @discardableResult
-    public func requestActionCreation(
+    @KeepTalkingOperation(.public)
+    private static func requestActionCreation(
+        _ kt: KeepTalkingClientContext,
         onNodeID nodeID: UUID,
         intention: String,
         in context: KeepTalkingContext
     ) async throws -> UUID? {
-        let catalog = try await resolveActionRuntimeCatalog(in: context)
+        let catalog = try await resolveActionRuntimeCatalog(in: context)(kt)
         guard
             let entry = catalog.remoteActionCreationActions.first(where: {
                 $0.ownerNodeID == nodeID
@@ -252,14 +263,14 @@ extension KeepTalkingClient {
             throw KeepTalkingActionCreationRequestError.notGranted(nodeID)
         }
 
-        let result = try await dispatchActionCall(
+        let result = try await KeepTalkingActionsActuator.dispatchActionCall(
             actionOwner: entry.ownerNodeID,
             call: KeepTalkingActionCall(
                 action: entry.actionID,
                 arguments: ["intention": .string(intention)]
             ),
             context: context
-        )
+        )(kt)
 
         let text = result.content.compactMap { content -> String? in
             if case .text(let text, _, _) = content { return text }
@@ -271,7 +282,6 @@ extension KeepTalkingClient {
                 text.isEmpty
                 ? (result.errorMessage ?? "Action creation failed.")
                 : text
-            // The decline message is the peer's user saying no, not a fault.
             throw message.contains("declined")
                 ? KeepTalkingActionCreationRequestError.declined(message)
                 : KeepTalkingActionCreationRequestError.failed(message)
@@ -283,7 +293,6 @@ extension KeepTalkingClient {
             let fields = object as? [String: Any],
             let raw = fields["action_id"] as? String
         else {
-            // Created, but the peer named no id — the sweep still catches it.
             return nil
         }
         return UUID(uuidString: raw)

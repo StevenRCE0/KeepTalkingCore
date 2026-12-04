@@ -103,9 +103,11 @@ struct ModelStoreTests {
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
             localStore: store
         )
-        let updated = try await client.upsertSideNote(
-            key: "alpha", value: "edited", in: contextID)
-        #expect(updated.versionCounter > 0)
+        try await withKeepTalkingClient(client.context) { kt in
+            let updated = try await KeepTalkingMessagingActuator.upsertSideNote(
+                key: "alpha", value: "edited", in: contextID)(kt)
+            #expect(updated.versionCounter > 0)
+        }
     }
 
     @Test("model store reset recreates an empty schema")
@@ -147,5 +149,18 @@ struct ModelStoreTests {
         #expect(
             try await KeepTalkingNode.query(on: store.database).count() == 1
         )
+    }
+
+    @Test("init throws cleanly when database path is blocked without double manager shutdown")
+    func initThrowsCleanlyWhenPathBlocked() throws {
+        let blockerFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kt-modelstore-blocker-\(UUID().uuidString)")
+        try Data("not-a-dir".utf8).write(to: blockerFile)
+        defer { try? FileManager.default.removeItem(at: blockerFile) }
+
+        let unreachableDBURL = blockerFile.appendingPathComponent("nested/store.sqlite")
+        #expect(throws: Error.self) {
+            _ = try KeepTalkingModelStore(databaseURL: unreachableDBURL)
+        }
     }
 }

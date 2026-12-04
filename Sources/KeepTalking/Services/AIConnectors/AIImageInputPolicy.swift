@@ -13,22 +13,13 @@ import NIOConcurrencyHelpers
 /// JSON body (4/3 of the binary). `headroom` is held back from every limit so
 /// a re-encode that lands a little over its estimate still fits.
 public struct AIImageInputPolicy: Sendable, Hashable {
-    /// Longest side, in pixels. Larger images are downscaled before sending;
-    /// providers resize anything above this server-side anyway.
     public var maxPixelSize: Int
-    /// Hard ceiling on one image's base64 payload.
     public var maxEncodedBytesPerImage: Int
-    /// Hard ceiling on all images' base64 payload in one request.
     public var maxEncodedBytesPerRequest: Int
     public var maxImagesPerRequest: Int
-    /// Fraction of each byte ceiling left unused.
     public var headroom: Double
-    /// The downscaler never shrinks an image's longest side below this to make
-    /// it fit; an image that still doesn't fit is dropped instead.
     public var minPixelSize: Int
-    /// The lowest JPEG quality the downscaler may step down to.
     public var minJPEGQuality: Double
-    /// Image types the endpoint decodes. Anything else is transcoded to JPEG.
     public var acceptedMIMETypes: Set<String>
 
     public init(
@@ -55,8 +46,6 @@ public struct AIImageInputPolicy: Sendable, Hashable {
         "image/jpeg", "image/png", "image/gif", "image/webp",
     ]
 
-    /// Anthropic Messages: 5 MB of base64 per image, 100 images and a 32 MB
-    /// body per request, and a recommended longest side of 1568 px.
     public static let anthropic = AIImageInputPolicy(
         maxPixelSize: 1568,
         maxEncodedBytesPerImage: 5 * 1024 * 1024,
@@ -64,8 +53,6 @@ public struct AIImageInputPolicy: Sendable, Hashable {
         maxImagesPerRequest: 100
     )
 
-    /// OpenAI Chat Completions: 50 MB of image payload per request; high
-    /// detail fits the image into 2048 × 2048 before tiling.
     public static let openAI = AIImageInputPolicy(
         maxPixelSize: 2048,
         maxEncodedBytesPerImage: 20 * 1024 * 1024,
@@ -73,8 +60,6 @@ public struct AIImageInputPolicy: Sendable, Hashable {
         maxImagesPerRequest: 500
     )
 
-    /// An endpoint whose limits are unknown (custom bases, other routed
-    /// vendors). Small enough for every provider KT has met.
     public static let conservative = AIImageInputPolicy(
         maxPixelSize: 1568,
         maxEncodedBytesPerImage: 4 * 1024 * 1024,
@@ -93,18 +78,14 @@ public struct AIImageInputPolicy: Sendable, Hashable {
         }
     }
 
-    /// Per-image base64 budget after headroom.
     public var targetEncodedBytesPerImage: Int {
         Int(Double(maxEncodedBytesPerImage) * (1 - headroom))
     }
 
-    /// Per-request base64 budget after headroom.
     public var targetEncodedBytesPerRequest: Int {
         Int(Double(maxEncodedBytesPerRequest) * (1 - headroom))
     }
 
-    /// What the downscaler aims for: binary bytes whose base64 (plus the data
-    /// URL prefix) stays inside the per-image budget.
     var encodingTarget: KeepTalkingImageEncodingTarget {
         KeepTalkingImageEncodingTarget(
             maxPixelSize: maxPixelSize,

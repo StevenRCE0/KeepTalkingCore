@@ -23,14 +23,7 @@ public struct KeepTalkingActionStub: Sendable {
     public let description: String
     public let supportsWakeAssist: Bool
     public let isCurrentNode: Bool
-    /// The action's declared SVO objects projected PATH-FREE for the main /
-    /// orchestration agent — name, direction, description, isFile, never a
-    /// provider path. This is the device-side half of the two-view split: the
-    /// main agent plans data flow BETWEEN actions from these contracts; the
-    /// provider's ACT agent sees the resolved `KTResourceManifest` (with paths).
     public let objectContracts: [KeepTalkingObjectContract]
-    /// Resources a plugin action declares (its MCP server's guides and
-    /// references), read with the plugin-resources meta tool.
     public let resources: [KeepTalkingActionResourceContract]
     public let isAvailable: Bool
     public let unavailableReason: String?
@@ -117,8 +110,6 @@ public struct KeepTalkingActionToolDefinition: Sendable {
     public let displayName: String?
     public let supportsWakeAssist: Bool
     public let description: String
-    /// JSON Schema for the function parameters, in the AIProxy "JSON value" form.
-    /// Top-level should be an object schema (`["type": "object", "properties": ...]`).
     public let parameters: [String: AIProxyJSONValue]
 
     public init(
@@ -148,8 +139,6 @@ public struct KeepTalkingActionToolDefinition: Sendable {
         actionID: UUID,
         targetName: String? = nil
     ) -> String {
-        // Keep deterministic and compact while still carrying an explicit
-        // action tag so names remain consistent across catalog rebuilds.
         let owner = compactIdentifier(ownerNodeID, prefixLength: 20)
         let action = compactIdentifier(actionID, prefixLength: 20)
         let shortAction = shortActionID(actionID)
@@ -270,8 +259,6 @@ public struct KeepTalkingActionToolDefinition: Sendable {
         return decoded
     }
 
-    /// Default parameters schema for proxy/wrapper tools whose actual argument shape
-    /// is determined by the wrapped MCP/skill tool at call time.
     public static var permissiveObjectParameters: [String: AIProxyJSONValue] {
         [
             "type": .string("object"),

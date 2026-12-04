@@ -72,15 +72,9 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     }
 
     public struct Configuration: Sendable, Hashable {
-        /// Relay URL, e.g. `https://signal.rcex.live/`.
         public var relayURL: String
-        /// SFU endpoint id (hex). Nil looks it up at `<relay>/kt/sfu`.
         public var sfuEndpointID: String?
-        /// QUIC address-discovery port of the relay. Nil takes it from
-        /// `/kt/sfu` (and disables QAD if the SFU id is configured by hand).
         public var relayQUICPort: UInt16?
-        /// The Bluetooth LE endpoint (`iroh-ble-transport`, patched fork;
-        /// AGPL-3.0). One per device: a controller never sees its own adverts.
         public var bluetooth: BluetoothMode
 
         public init(
@@ -145,7 +139,6 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         return key
     }
 
-    /// The SFU session stream: room management (subscribe, announce).
     static let sfuSessionQueue = Data("sfu-session".utf8)
 
     /// One SFU lane.
@@ -155,41 +148,21 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         return key
     }
 
-    /// How long a member stays wanted for a peer link once something (a
-    /// blob transfer) asked for one in a room on the SFU.
     static let linkDemand: Duration = .seconds(120)
-    /// Per-destination outbound budget.
     static let queueBudget = 16 << 20
     static let maxEvents = 300
-    /// Network gate open this long before the host claims Bluetooth…
     static let bluetoothStartAfter: Duration = .seconds(3)
-    /// …and closed this long before it lets go again.
     static let bluetoothStopAfter: Duration = .seconds(30)
-    /// In `whenNetworkFails`, the radio also runs this long…
     static let discoveryWindow: Duration = .seconds(20)
-    /// …this often, to find context nodes the network doesn't reach.
     static let discoveryInterval: Duration = .seconds(120)
-    /// How long a member the SFU doesn't list is kept without any link
-    /// reaching it, so Bluetooth can still find it.
     static let memberRetention: Duration = .seconds(30 * 60)
-    /// An accepted link that hasn't shown a shared context by then is closed.
     static let acceptGrace: Duration = .seconds(30)
-    /// At most one hello per link this often.
     static let helloInterval: Duration = .seconds(1)
-    /// An SFU write making no progress this long means a dead session.
     static let sfuStallTimeout: Duration = .seconds(20)
-    /// Network links ping this often…
     static let pingInterval: Duration = .seconds(2)
-    /// …and one that heard nothing for this long stops carrying, and counts
-    /// as a failing network for the Bluetooth gate. QUIC alone takes 30 s.
     static let silenceAfter: Duration = .seconds(6)
-    /// A Bluetooth dial to a device that isn't advertising never returns, so
-    /// the next attempt starts after this; a connection that turns up later
-    /// is closed.
     static let bluetoothDialTimeout: Duration = .seconds(15)
-    /// Bytes of the key a Bluetooth advert carries.
     static let bluetoothPrefixLength = 12
-    /// A nearby device that served no identity is asked again after this.
     static let identityRetryAfter: Duration = .seconds(30)
 
     public let configuration: Configuration
@@ -317,15 +290,10 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             secret: secret
         )
         assert(blob.count <= KeepTalkingIrohSFUFrame.maxAnnounceLength)
-        // Queue the SFU frames in the critical section that registers the
-        // topic: the SFU loop re-subscribes every registered topic in the one
-        // that publishes its session, so a topic is never missed or doubled.
         let (doorbell, links, joined, supersededSink) = try state.withLockedValue {
             state -> (AsyncStream<Void>.Continuation?, [Data], Bool, KeepTalkingIrohAttachment?) in
             guard !state.isShutDown else { throw HostError.stopped }
             state.membership.attach(topic, nodeID: nodeID, secret: secret)
-            // Taking over a topic already subscribed: the SFU ignores the
-            // repeated SUBSCRIBE, so no snapshot will say we joined.
             let joined = state.membership.contexts[topic.topic]?.joined ?? false
             let previous = state.attachments[topic.topic]
             var attachment = Attachment(sink: sink, topic: topic, nodeID: nodeID, blob: blob)
@@ -579,9 +547,6 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     #if canImport(os)
     static let logger = Logger(subsystem: "KeepTalkingSDK", category: "transport")
     #else
-    /// No unified log off Apple platforms. swift-log prints `info` and up by
-    /// default, so these go out at `debug`, where Apple's `info` sits in
-    /// practice: kept out of the way unless someone asks for them.
     static let logger = Logging.Logger(label: "KeepTalkingSDK.transport")
     #endif
 
@@ -658,28 +623,18 @@ extension KeepTalkingIrohTransportHost {
     struct SFUState {
         var status: SFUStatus = .idle
         var connection: Connection?
-        /// Per queue (session, each lane): rung when it has frames; set while
-        /// a session is up.
         var doorbells: [Data: AsyncStream<Void>.Continuation] = [:]
-        /// Lanes hold their frames until the session's subscriptions are in,
-        /// so the SFU never sees a publish for a topic it hasn't subscribed.
         var lanesOpen = false
         var resolvedID: String?
         var attempts = 0
         var connectLatency: Duration?
         var connectedSince: Date?
-        /// When each pump's current write started; absent while idle.
         var writingSince: [Data: Instant] = [:]
         var skippedFrames = 0
-        /// Below the SFU's 200 frames/s and 4 MiB/s (bursts 400 and 4 MiB),
-        /// across all lanes.
         var framePacer = KeepTalkingIrohPacer(rate: 150, burst: 300)
         var bytePacer = KeepTalkingIrohPacer(rate: 3 * 1024 * 1024, burst: 3 * 1024 * 1024)
-        /// Snapshot chunks received so far, per topic.
         var pendingSnapshots: [Data: [KeepTalkingIrohSFUFrame.Member]] = [:]
-        /// Rung by a network change to end the wait before the next attempt.
         var retryBell: AsyncStream<Void>.Continuation?
-        /// The network changed during an attempt: skip the wait after it.
         var retryNow = false
 
         /// How long to wait before sending `frames` frames of `bytes` bytes.
@@ -689,9 +644,7 @@ extension KeepTalkingIrohTransportHost {
     }
 
     struct BluetoothState {
-        /// The process-wide Bluetooth endpoint id, announced in presence.
         var myID: Data?
-        /// The radio's endpoint while this host holds it.
         var endpoint: Endpoint?
         var starting = false
         var wanted = false
@@ -706,14 +659,8 @@ extension KeepTalkingIrohTransportHost {
             window: KeepTalkingIrohTransportHost.discoveryWindow,
             interval: KeepTalkingIrohTransportHost.discoveryInterval
         )
-        /// The radio is held for a discovery window only: links just to
-        /// devices whose hello we haven't seen and members the network
-        /// doesn't reach.
         var discovering = false
-        /// Bluetooth ids read from nearby devices → their device id.
         var nearby: [Data: String] = [:]
-        /// Nearby ids whose hello opened none of our contexts; forgotten
-        /// when we attach another.
         var strangers: Set<Data> = []
         var probing = false
         var probeRetryAt: [String: Instant] = [:]
@@ -774,19 +721,14 @@ extension KeepTalkingIrohTransportHost {
         var table = KeepTalkingIrohLinkTable()
         var io: [Data: LinkIO] = [:]
         var outbound = KeepTalkingIrohOutbound(budget: KeepTalkingIrohTransportHost.queueBudget)
-        /// Members wanted for a peer link until then, though their rooms are
-        /// on the SFU: something (a blob transfer) needs one.
         var demand: [Data: Instant] = [:]
         var sfu = SFUState()
         var bluetooth = BluetoothState()
         #if canImport(Network)
-        /// Watches the system's network path while the endpoint is bound.
         var pathMonitor: NWPathMonitor?
         #endif
-        /// The last path seen, for the log; nil before the first.
         var path: String?
         var pathSatisfied = true
-        /// Counts network changes, so a burst of them acts once.
         var networkChanges = 0
         var droppedFrames = 0
         var events: [KeepTalkingIrohInstruments.Event] = []
@@ -822,7 +764,6 @@ extension KeepTalkingIrohTransportHost {
             )
         }
 
-        /// Members of rooms on the mesh, which get a peer link each.
         var meshMembers: Set<Data> {
             membership.contexts.reduce(into: Set<Data>()) { result, entry in
                 if route(for: entry.key) == .mesh { result.formUnion(entry.value.members.keys) }
@@ -874,9 +815,6 @@ extension KeepTalkingIrohTransportHost {
             return membership.mains(for: linkID).filter { carrier(of: $0) == linkID }
         }
 
-        /// The network gate's input: why the network counts as failing, or
-        /// nil. No network path, the SFU unusable, or a member that announced
-        /// a Bluetooth id has no working network link.
         var networkFailure: String? {
             if !pathSatisfied { return "no network path" }
             if !sfuUsable { return "SFU unusable" }

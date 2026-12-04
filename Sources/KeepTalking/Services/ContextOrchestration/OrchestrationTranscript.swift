@@ -12,7 +12,6 @@ struct OrchestrationTurn: Sendable {
     let userMessage: AIMessage
     let promptMessageID: UUID?
     let agentTurnID: UUID
-    /// A resumed turn: its own rows are already in the checkpoint.
     let resumingCheckpoint: Bool
     let tools: [KeepTalkingActionToolDefinition]
     let turnConfiguration: AITurnConfiguration
@@ -32,33 +31,15 @@ struct OrchestrationTurn: Sendable {
 struct OrchestrationTranscript: Sendable {
     let messages: [AIMessage]
     let turnConfiguration: AITurnConfiguration
-    /// The telemetry role of the loop's calls: `.collector` once consult
-    /// findings are stitched in.
     let role: AITurnTelemetry.Role
-    /// How the loop's `kt_search_threads` hands back what it finds.
     let search: ThreadSearchHandOver
 }
 
 // MARK: - The build
 
-extension KeepTalkingClient {
-    /// Builds this turn's transcript and hands it to `body`, which runs the
-    /// main loop. That is the one boundary: nothing here looks inside the
-    /// loop, and the loop's own searches come back as its tool results (and,
-    /// next turn, through the first pass).
-    ///
-    /// 1. **First pass**, additive: the context's rows — messages, the threads
-    ///    earlier searches revealed, turning-point and chitter-chatter marks —
-    ///    and its side notes, into a ledger.
-    /// 2. **Chunking**: the strategy, sized to the model's window, cuts stored
-    ///    history into chunks; the newest are consulted, threads older than
-    ///    that go to the index by name, and revealed threads that fit are kept.
-    /// 3. **Fan-out**: one task group consumes the chunks, a consult each.
-    /// 4. **Stitching**: findings, cited rows and revealed threads into the
-    ///    turn context; then `body`.
-    ///
-    /// No strategy builds `.legacy`.
-    func withOrchestrationTranscript<Result>(
+extension KeepTalkingOrchestrationActuator {
+    static func withOrchestrationTranscript<Result>(
+        _ kt: KeepTalkingClientContext,
         _ context: KeepTalkingContext,
         providerProfile: AIModelProfile?,
         alternativeStrategy: KeepTalkingOrchestrationStrategy? = nil,
@@ -73,30 +54,46 @@ extension KeepTalkingClient {
             revealedCeilingTokens: strategy.presentedTokens(for: providerProfile),
             aliasLookup: turn.aliasLookup,
             excludingAgentTurnID: turn.excludedAgentTurnID
-        )
+        )(kt)
         let plan = OrchestrationPlan(ledger, strategy: strategy, profile: providerProfile)
         let consultant = ThreadConsultant(
-            strategy: strategy, profile: providerProfile, main: turn.agent.main, contextID: ledger.contextID,
+            strategy: strategy,
+            profile: providerProfile,
+            main: turn.agent.main,
+            contextID: ledger.contextID,
             agentTurnID: turn.agentTurnID
         )
-        async let threadConsults = fanOut(plan, consultant: consultant, turn: turn)
+        async let threadConsults = fanOut(plan, consultant: consultant, turn: turn)(kt)
         async let workspaceConsults = consultWorkspaces(
-            turn.workspaces, strategy: strategy, brief: workspaceBrief(plan, turn: turn), with: consultant)
+            turn.workspaces,
+            strategy: strategy,
+            brief: workspaceBrief(plan, turn: turn)(kt),
+            with: consultant
+        )(kt)
         let resolution = await threadConsults
         let workspaces = await workspaceConsults
         let search = ThreadSearchHandOver(
-            strategy: strategy, profile: providerProfile, consultant: consultant, userPrompt: turn.prompt)
+            strategy: strategy,
+            profile: providerProfile,
+            consultant: consultant,
+            userPrompt: turn.prompt
+        )
         let transcript = try await stitch(
-            plan, resolution, workspaces: workspaces, search: search, context: context, turn: turn)
+            plan,
+            resolution,
+            workspaces: workspaces,
+            search: search,
+            context: context,
+            turn: turn
+        )(kt)
+
         return try await body(transcript)
     }
 
-    /// A per-conversation prompt-cache key: OpenAI's `prompt_cache_key`, and
-    /// on OpenRouter the session that keeps a conversation on one upstream
-    /// (sticky routing) so its cache stays warm. A hash, so the context id
-    /// itself never leaves the node.
     static func promptCacheKey(for contextID: UUID) -> String {
-        let digest = SHA256.hash(data: Data("keeptalking.context.\(contextID.uuidString.lowercased())".utf8))
+        let digest = SHA256.hash(
+            data: Data("keeptalking.context.\(contextID.uuidString.lowercased())".utf8)
+        )
         return "kt-" + digest.prefix(12).map { String(format: "%02x", $0) }.joined()
     }
 }
@@ -108,28 +105,19 @@ extension KeepTalkingClient {
 /// store, not this.
 struct OrchestrationLedger: Sendable {
     let contextID: UUID
-    /// Threads oldest first, marks applied; one synthetic live thread when no
-    /// mark resolved. Empty for `.legacy`, which reads its own history window.
     let threads: [OrchestratedThread]
-    /// The context's live side notes.
     let sideNotes: [KeepTalkingSideNoteDTO]
-    /// Threads earlier searches revealed, newest first, read here.
     let revealed: [RetrievedThread]
 
     var live: OrchestratedThread? { threads.last { $0.state == .contextMain } }
 }
 
-extension KeepTalkingClient {
-    /// Rows the legacy layout scans for search Output rows: it reads no
-    /// further back than its own history window.
+extension KeepTalkingOrchestrationActuator {
     static let revealScanRows = 512
 
-    /// The additive first pass: each kind of row adds what it carries —
-    /// `.message` rows the transcript, turning-point and chitter-chatter marks
-    /// the thread bounds and noise flags (through the thread records they
-    /// keep), search Output rows the threads they revealed — then the side
-    /// notes.
-    func orchestrationLedger(
+    @KeepTalkingOperation
+    private static func orchestrationLedger(
+        _ kt: KeepTalkingClientContext,
         contextID: UUID,
         layout: KeepTalkingOrchestrationStrategy.Layout,
         revealedThreadsKept: Int,
@@ -137,7 +125,7 @@ extension KeepTalkingClient {
         aliasLookup: KeepTalkingAliasLookup,
         excludingAgentTurnID: UUID?
     ) async throws -> OrchestrationLedger {
-        let database = localStore.database
+        let database = kt.localStore.database
         let messages: [KeepTalkingContextMessage]
         let threads: [OrchestratedThread]
         switch layout {
@@ -146,21 +134,34 @@ extension KeepTalkingClient {
                     .filter(\.$context.$id, .equal, contextID)
                     .all()
                     .sortedForSync()
-                threads = try await orchestratedThreads(messages, contextID: contextID, aliasLookup: aliasLookup)
+                threads = try await orchestratedThreads(
+                    kt,
+                    messages,
+                    contextID: contextID,
+                    aliasLookup: aliasLookup
+                )
             case .legacy:
-                messages = try await Self.messagePage(
-                    in: contextID, direction: .backward, limit: Self.revealScanRows, attachments: .none, on: database
-                ).messages
+                messages = try await KeepTalkingMessagingActuator.messagePage(
+                    in: contextID,
+                    direction: .backward,
+                    limit: revealScanRows,
+                    attachments: .none
+                )(database).messages
                 threads = []
         }
 
         var revealed: [RetrievedThread] = []
         for threadID in await revealedThreadIDs(
-            in: messages, excludingAgentTurnID: excludingAgentTurnID, limit: revealedThreadsKept)
-        {
+            in: messages,
+            excludingAgentTurnID: excludingAgentTurnID,
+            limit: revealedThreadsKept
+        )(kt) {
             if let thread = try? await retrievedThread(
-                threadID, score: 0, aliasLookup: aliasLookup, ceilingTokens: revealedCeilingTokens)
-            {
+                threadID,
+                score: 0,
+                aliasLookup: aliasLookup,
+                ceilingTokens: revealedCeilingTokens
+            )(kt) {
                 revealed.append(thread)
             }
         }
@@ -172,21 +173,28 @@ extension KeepTalkingClient {
             .all()
             .map(KeepTalkingSideNoteDTO.init)
             .sorted { $0.key < $1.key }
-        return OrchestrationLedger(contextID: contextID, threads: threads, sideNotes: sideNotes, revealed: revealed)
+
+        return OrchestrationLedger(
+            contextID: contextID,
+            threads: threads,
+            sideNotes: sideNotes,
+            revealed: revealed
+        )
     }
 
-    /// The thread records laid over the rows, oldest first. Rows no thread
-    /// covers after the last stored one are the live thread.
-    private func orchestratedThreads(
+    private static func orchestratedThreads(
+        _ kt: KeepTalkingClientContext,
         _ allMessages: [KeepTalkingContextMessage],
         contextID: UUID,
         aliasLookup: KeepTalkingAliasLookup
     ) async throws -> [OrchestratedThread] {
-        let threadRows = try await KeepTalkingThread.query(on: localStore.database)
+        let threadRows = try await KeepTalkingThread.query(on: kt.localStore.database)
             .filter(\.$context.$id, .equal, contextID)
             .all()
 
-        func rows(_ slice: ArraySlice<KeepTalkingContextMessage>, chitter: Set<UUID>) -> [OrchestratedRow] {
+        func rows(_ slice: ArraySlice<KeepTalkingContextMessage>, chitter: Set<UUID>)
+            -> [OrchestratedRow]
+        {
             slice.compactMap { message in
                 guard let id = message.id, case .message = message.type else { return nil }
                 return OrchestratedRow(
@@ -213,7 +221,11 @@ extension KeepTalkingClient {
                     threadID: threadID,
                     state: thread.state,
                     startMessageID: thread.$startMessage.id ?? allMessages[range.lowerBound].id,
-                    name: threadTopicName(for: thread, messages: Array(allMessages[range]), aliasLookup: aliasLookup),
+                    name: threadTopicName(
+                        for: thread,
+                        messages: Array(allMessages[range]),
+                        aliasLookup: aliasLookup
+                    ),
                     rows: rows(allMessages[range], chitter: Set(thread.chitterChatter))
                 )
             }
@@ -247,14 +259,8 @@ struct OrchestrationPlan: Sendable {
     let strategy: KeepTalkingOrchestrationStrategy
     let profile: AIModelProfile?
     let ledger: OrchestrationLedger
-    /// The newest chunks of stored history — whole threads, oldest first —
-    /// one consult each before the reply.
     let consultChunks: [ConsultChunk]
-    /// Stored threads no consult reads (older than the consult window, or
-    /// archived), listed by name for `kt_search_threads`.
     let index: [OrchestratedThread]
-    /// Revealed threads the turn context carries again, within the presented
-    /// budget (the live thread is already verbatim).
     let revealed: [RetrievedThread]
 
     init(_ ledger: OrchestrationLedger, strategy: KeepTalkingOrchestrationStrategy, profile: AIModelProfile?) {
@@ -262,9 +268,7 @@ struct OrchestrationPlan: Sendable {
         self.profile = profile
         self.ledger = ledger
 
-        // Chunks are packed oldest first and never change once full, so the
-        // window drops a whole chunk into the index at a time.
-        let chunks = KeepTalkingClient.consultChunks(
+        let chunks = KeepTalkingOrchestrationActuator.consultChunks(
             storedIn: ledger.threads, targetTokens: strategy.chunkTokens(for: profile))
         let window =
             strategy.layout == .orchestrated && strategy.consultsStoredThreads
@@ -288,18 +292,22 @@ struct OrchestrationPlan: Sendable {
 
 // MARK: - 3. Fan-out
 
-extension KeepTalkingClient {
-    /// One consult per chunk, all in one task group, each asked the user's
-    /// message over its chunk of stored history.
-    func fanOut(
-        _ plan: OrchestrationPlan, consultant: ThreadConsultant, turn: OrchestrationTurn
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func fanOut(
+        _ kt: KeepTalkingClientContext,
+        _ plan: OrchestrationPlan,
+        consultant: ThreadConsultant,
+        turn: OrchestrationTurn
     ) async -> ThreadConsultResolution? {
         guard !plan.consultChunks.isEmpty else { return nil }
+
         let strategy = plan.strategy
+
         return await consult(
             plan.consultChunks,
             brief: .turn(
-                userMessage: Self.speakerTagged(turn.userMessage, node: config.node),
+                userMessage: speakerTagged(turn.userMessage, node: kt.config.node),
                 liveTail: (plan.ledger.live?.rows ?? [])
                     .filter { $0.id != turn.promptMessageID }
                     .suffix(strategy.consultLiveTailRows)
@@ -307,13 +315,20 @@ extension KeepTalkingClient {
             ),
             with: consultant,
             presentedLastTurn: strategy.claimsMarkTurningPoints
-                ? contextOrchestrationMemory[plan.ledger.contextID]?.presentedThreadStarts ?? [] : []
-        )
+                ? kt.contextOrchestrationMemory[plan.ledger.contextID]?.presentedThreadStarts
+                    ?? [] : []
+        )(kt)
     }
 
-    func workspaceBrief(_ plan: OrchestrationPlan, turn: OrchestrationTurn) -> ThreadConsultBrief {
-        .workspace(
-            userMessage: Self.speakerTagged(turn.userMessage, node: config.node),
+    @KeepTalkingOperation
+    private static func workspaceBrief(
+        _ kt: KeepTalkingClientContext,
+        _ plan: OrchestrationPlan,
+        turn: OrchestrationTurn
+    ) -> ThreadConsultBrief {
+        let node = kt.config.node
+        return .workspace(
+            userMessage: speakerTagged(turn.userMessage, node: node),
             liveTail: (plan.ledger.live?.rows ?? [])
                 .filter { $0.id != turn.promptMessageID }
                 .suffix(plan.strategy.consultLiveTailRows)
@@ -324,8 +339,10 @@ extension KeepTalkingClient {
 
 // MARK: - 4. Stitching
 
-extension KeepTalkingClient {
-    func stitch(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func stitch(
+        _ kt: KeepTalkingClientContext,
         _ plan: OrchestrationPlan,
         _ resolution: ThreadConsultResolution?,
         workspaces: [WorkspaceConsultFinding],
@@ -334,37 +351,53 @@ extension KeepTalkingClient {
         turn: OrchestrationTurn
     ) async throws -> OrchestrationTranscript {
         switch plan.strategy.layout {
-            case .legacy: return try await stitchLegacy(plan, search: search, context: context, turn: turn)
+            case .legacy:
+                return try await stitchLegacy(
+                    kt,
+                    plan,
+                    search: search,
+                    context: context,
+                    turn: turn
+                )
             case .orchestrated:
                 return try await stitchOrchestrated(
-                    plan, resolution, workspaces: workspaces, search: search, context: context, turn: turn)
+                    kt,
+                    plan,
+                    resolution,
+                    workspaces: workspaces,
+                    search: search,
+                    context: context,
+                    turn: turn
+                )
         }
     }
 
     static func revealedSection(_ threads: [RetrievedThread]) -> String? {
         guard !threads.isEmpty else { return nil }
-        return "Threads your earlier searches revealed (verbatim, oldest first):\n" + verbatimTranscript(threads)
+        return "Threads your earlier searches revealed (verbatim, oldest first):\n"
+            + verbatimTranscript(threads)
     }
 
-    /// Today's layout: one system prompt carrying everything that changes,
-    /// the decay-selected history fitted to the window, then `user_n`.
-    /// Threads earlier searches revealed ride in a system row after it.
-    private func stitchLegacy(
-        _ plan: OrchestrationPlan, search: ThreadSearchHandOver, context: KeepTalkingContext, turn: OrchestrationTurn
+    private static func stitchLegacy(
+        _ kt: KeepTalkingClientContext,
+        _ plan: OrchestrationPlan,
+        search: ThreadSearchHandOver,
+        context: KeepTalkingContext,
+        turn: OrchestrationTurn
     ) async throws -> OrchestrationTranscript {
         let contextTranscript = try await agentContextTranscript(
             context,
             actionStubs: turn.actionStubs,
             remoteActionCreationEntries: turn.remoteActionCreationActions
-        )
+        )(kt)
         var contextMessages = try await agentContextMessages(
             context,
             excludingMessageID: turn.promptMessageID,
             excludingAgentTurnID: turn.excludedAgentTurnID
-        )
+        )(kt)
         let systemPrompt = OpenAIConnector.keepTalkingSystemPrompt(
             OrchestrationPromptFactor.groupChat(
-                tools: Self.promptToolNames,
+                tools: promptToolNames,
                 currentPromptIncludesAttachments: turn.hasCurrentPromptAttachments,
                 currentPromptShouldAvoidAutomaticToolUse: turn.hasCurrentPromptAttachments
                     && !turn.allowAutomaticToolUse,
@@ -377,11 +410,7 @@ extension KeepTalkingClient {
                 modelProfile: plan.profile
             )
         )
-        let revealed = Self.revealedSection(plan.revealed).map { AIMessage.system($0) }
-        // Fit the decay-selected history into the model's window: whatever the
-        // system prompt and this turn's message leave over, minus a fifth of
-        // the input budget held back for tool rounds within the run. The
-        // decay caps still bound a large window; this only ever trims.
+        let revealed = revealedSection(plan.revealed).map { AIMessage.system($0) }
         if let inputBudget = plan.profile?.inputTokenBudget {
             let fixedCost =
                 AIMessage.system(systemPrompt).approximateTokenCount
@@ -390,25 +419,23 @@ extension KeepTalkingClient {
             let historyBudget = max(0, inputBudget - fixedCost - inputBudget / 5)
             let trimmed = contextMessages.trimmedToTokenBudget(historyBudget)
             if trimmed.droppedCount > 0 {
-                onLog?(
+                kt.onLog?(
                     "[ai] trimmed \(trimmed.droppedCount) of \(contextMessages.count) history message(s) to fit \(inputBudget)-token input budget"
                 )
             }
             contextMessages = trimmed.messages
         }
         return OrchestrationTranscript(
-            messages: [AIMessage.system(systemPrompt)] + (revealed.map { [$0] } ?? []) + contextMessages
-                + [turn.userMessage],
+            messages: [AIMessage.system(systemPrompt)] + (revealed.map { [$0] } ?? [])
+                + contextMessages + [turn.userMessage],
             turnConfiguration: turn.turnConfiguration,
             role: .main,
             search: search
         )
     }
 
-    /// The orchestrated layout: act on a consult claim, render the stable
-    /// prefix, and put the consults' findings, cited rows and the revealed
-    /// threads into the turn context.
-    private func stitchOrchestrated(
+    private static func stitchOrchestrated(
+        _ kt: KeepTalkingClientContext,
         _ plan: OrchestrationPlan,
         _ resolution: ThreadConsultResolution?,
         workspaces: [WorkspaceConsultFinding],
@@ -419,26 +446,24 @@ extension KeepTalkingClient {
         let strategy = plan.strategy
         let ledger = plan.ledger
         let contextID = ledger.contextID
-        let memory = contextOrchestrationMemory[contextID]
+        let memory = kt.contextOrchestrationMemory[contextID]
         var turnConfiguration = turn.turnConfiguration
-        turnConfiguration.promptCacheKey = Self.promptCacheKey(for: contextID)
+        turnConfiguration.promptCacheKey = promptCacheKey(for: contextID)
         turnConfiguration.toolsCacheBoundary = .durable
 
-        // A claim marks a turning point only when the strategy says so.
         var claimMarked = false
         if strategy.claimsMarkTurningPoints, let answering = resolution?.answering,
             let promptMessageID = turn.promptMessageID
         {
             claimMarked =
-                (try? await markTurningPoint(
+                (try? await KeepTalkingMessagingActuator.markTurningPoint(
                     at: promptMessageID,
                     previousTopicName: ledger.live?.name,
                     currentTopicName: answering.thread.name,
                     in: contextID
-                )) ?? false
+                )(kt.context)) ?? false
         }
 
-        // The stable prefix.
         let nodeIDs = Set(
             ledger.threads.flatMap(\.rows).compactMap { row -> UUID? in
                 if case .node(let nodeID) = row.sender { return nodeID }
@@ -449,12 +474,12 @@ extension KeepTalkingClient {
             context,
             actionStubs: turn.actionStubs,
             remoteActionCreationEntries: turn.remoteActionCreationActions,
-            threadMap: Self.orchestratedThreadMap(ledger.threads),
+            threadMap: orchestratedThreadMap(ledger.threads),
             nodeIDs: nodeIDs
-        )
+        )(kt)
         let systemPrompt = OpenAIConnector.keepTalkingSystemPrompt(
             OrchestrationPromptFactor.groupChat(
-                tools: Self.promptToolNames,
+                tools: promptToolNames,
                 contextTranscript: parts.stable,
                 currentDate: turn.currentDate,
                 platform: turn.platform,
@@ -466,8 +491,8 @@ extension KeepTalkingClient {
         let currentPromptGuidance =
             turn.hasCurrentPromptAttachments
             ? OrchestrationPromptFactor.currentPromptAttachments(
-                attachmentListing: Self.promptToolNames[.attachmentListing],
-                attachmentReader: Self.promptToolNames[.attachmentReader],
+                attachmentListing: promptToolNames[.attachmentListing],
+                attachmentReader: promptToolNames[.attachmentReader],
                 avoidAutomaticToolUse: !turn.allowAutomaticToolUse
             ).rendered
             : ""
@@ -477,12 +502,10 @@ extension KeepTalkingClient {
             sideNotes: ledger.sideNotes,
             perTurnTranscript: parts.perTurn
         )
-        // user_n carries the speaker tag its row will carry next turn, so the
-        // next request's prefix runs on through it (§10 incrementality).
-        let userMessage = Self.speakerTagged(turn.userMessage, node: config.node)
+        let userMessage = speakerTagged(turn.userMessage, node: kt.config.node)
         var excluded: Set<UUID> = turn.promptMessageID.map { [$0] } ?? []
         func render() -> OrchestratedPrompt {
-            Self.renderOrchestratedPrompt(
+            renderOrchestratedPrompt(
                 systemPrompt: systemPrompt,
                 index: plan.index,
                 live: ledger.live,
@@ -493,9 +516,6 @@ extension KeepTalkingClient {
             )
         }
         var rendered = render()
-        // Last resort when even the verbatim live thread overflows the window:
-        // drop its oldest rows in 32-row steps, so the cached start of the
-        // live thread moves once per 32 rows rather than every turn.
         if let inputBudget = plan.profile?.inputTokenBudget {
             let limit = inputBudget - strategy.outputReserveTokens
             let liveIDs = ledger.live?.rows.map(\.id) ?? []
@@ -506,25 +526,27 @@ extension KeepTalkingClient {
                 rendered = render()
             }
             if dropped > 0 {
-                onLog?(
+                kt.onLog?(
                     "[orchestration] live thread over the \(inputBudget)-token input budget: dropped its oldest \(dropped) row(s)"
                 )
             }
         }
 
         var sections: [String] = workspaces.map {
-            Self.workspaceSection(
-                $0, snapshotTool: Self.promptToolNames[.workspaceSnapshot],
-                mutateTool: Self.promptToolNames[.workspaceMutate]
+            workspaceSection(
+                $0,
+                snapshotTool: promptToolNames[.workspaceSnapshot],
+                mutateTool: promptToolNames[.workspaceMutate]
             )
         }
         let consultedWorkspaces = workspaces.filter(\.consulted)
         if !consultedWorkspaces.isEmpty {
-            onLog?(
+            kt.onLog?(
                 "[orchestration] workspace consults "
                     + consultedWorkspaces.map {
                         "\"\($0.section.manifest.title)\"="
-                            + ($0.failure.map { "failed: \($0)" } ?? "\($0.relevant ? $0.facts.count : 0)f")
+                            + ($0.failure.map { "failed: \($0)" }
+                                ?? "\($0.relevant ? $0.facts.count : 0)f")
                     }.joined(separator: ", ")
             )
         }
@@ -537,40 +559,51 @@ extension KeepTalkingClient {
                     window - rendered.prefixTokens - turnContext.row().approximateTokenCount
                     - strategy.outputReserveTokens
                 transcripts = PresentedTranscripts.window(
-                    cited, budget: budget, cap: strategy.presentedTokens(for: plan.profile))
+                    cited,
+                    budget: budget,
+                    cap: strategy.presentedTokens(for: plan.profile)
+                )
             }
-            sections += Self.collectorSections(
-                resolution: resolution, transcripts: transcripts, claimMarked: claimMarked)
+            sections += collectorSections(
+                resolution: resolution,
+                transcripts: transcripts,
+                claimMarked: claimMarked
+            )
         }
-        if let revealed = Self.revealedSection(plan.revealed) { sections.append(revealed) }
+        if let revealed = revealedSection(plan.revealed) { sections.append(revealed) }
         if !sections.isEmpty {
             rendered.messages[rendered.trailingRowIndex] = turnContext.row(extraSections: sections)
         }
 
-        // What the next run compares against.
         let liveExtends =
-            memory.map { Array(rendered.liveRowIDs.prefix($0.liveRowIDs.count)) == $0.liveRowIDs } ?? false
-        let prefixDirty = memory?.durablePrefixDigest != rendered.durablePrefixDigest || !liveExtends
-        onLog?(
+            memory.map { Array(rendered.liveRowIDs.prefix($0.liveRowIDs.count)) == $0.liveRowIDs }
+            ?? false
+        let prefixDirty =
+            memory?.durablePrefixDigest != rendered.durablePrefixDigest || !liveExtends
+        kt.onLog?(
             "[orchestration] live=\"\(ledger.live?.name ?? "-")\" (\(rendered.liveRowIDs.count) rows) consulted=\(Set(plan.consultChunks.flatMap { $0.parts.map(\.threadLabel) }).count) index=\(plan.index.count) prefix≈\(rendered.prefixTokens) tok dirty=\(prefixDirty) revealed=\(plan.revealed.count)"
         )
         if let resolution {
             let failures = resolution.failures
-            onLog?(
+            kt.onLog?(
                 "[orchestration] consults \(plan.consultChunks.count) chunk(s) (\(plan.consultChunks.map { "\($0.threadCount)t/\($0.tokens)tok" }.joined(separator: ", "))) → \(resolution.findings.count) relevant thread(s): \(resolution.findings.map { "\"\($0.thread.name)\"=\($0.verdict.rawValue) \($0.facts.count)f/\($0.citedRows.count)r" }.joined(separator: ", "))"
-                    + (resolution.answering.map { " resumes=\"\($0.thread.name)\"\(claimMarked ? " (marked)" : "")" }
-                        ?? "")
-                    + (transcripts.map { " cited≈\($0.tokens) tok\($0.truncationNote == nil ? "" : " (truncated)")" }
-                        ?? "")
+                    + (resolution.answering.map {
+                        " resumes=\"\($0.thread.name)\"\(claimMarked ? " (marked)" : "")"
+                    } ?? "")
+                    + (transcripts.map {
+                        " cited≈\($0.tokens) tok\($0.truncationNote == nil ? "" : " (truncated)")"
+                    } ?? "")
                     + (failures.isEmpty ? "" : " failures=[\(failures.joined(separator: "; "))]")
             )
         }
-        contextOrchestrationMemory.update(contextID) { memory in
+        kt.contextOrchestrationMemory.update(contextID) { memory in
             memory.durablePrefixDigest = rendered.durablePrefixDigest
             memory.liveRowIDs = rendered.liveRowIDs
             if let resolution {
                 memory.presentedThreadStarts = Set(
-                    resolution.findings.filter { $0.verdict == .present }.compactMap(\.thread.startMessageID)
+                    resolution.findings.filter { $0.verdict == .present }.compactMap(
+                        \.thread.startMessageID
+                    )
                 )
             }
         }

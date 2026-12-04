@@ -37,7 +37,6 @@ public enum TrustHandshakeCrypto {
         }
     }
 
-    /// Domain separator embedded in every transcript hash.
     public static let domain: String = "kt.trust.v1"
 
     public struct Ephemeral {

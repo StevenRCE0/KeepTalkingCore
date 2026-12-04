@@ -18,8 +18,6 @@ public struct KeepTalkingAgentConfiguration: Sendable {
     public struct Role: Sendable {
         public let connector: any AIConnector
         public let model: String
-        /// `nil` keeps the loop's default assumptions (tools, attachments,
-        /// fixed history budgets, any effort).
         public let profile: AIModelProfile?
 
         public init(connector: any AIConnector, model: String, profile: AIModelProfile? = nil) {
@@ -29,20 +27,10 @@ public struct KeepTalkingAgentConfiguration: Sendable {
         }
     }
 
-    /// Drives the conversation loop.
     public var main: Role
-    /// Drives the ACT sub-agent (`kt_run_action`), skill execution for
-    /// incoming action calls, plugin ACT turns, and planners' ACT agents.
     public var act: Role
-    /// Requested reasoning effort for the main loop. Snapped onto what the
-    /// main model accepts before it is sent.
     public var reasoningEffort: AIReasoning.Effort?
-    /// How each turn's transcript is built (`withOrchestrationTranscript`):
-    /// layout, tiers, consults, and the search hand-over, sized to the main
-    /// model's window. `nil` builds `.legacy`, the decay-selected layout.
     public var orchestrationStrategy: KeepTalkingOrchestrationStrategy?
-    /// Preferred natural-language output languages. Empty means infer from
-    /// the user.
     public var responseLanguages: [String]
 
     public init(
@@ -91,21 +79,18 @@ public struct KeepTalkingAgentConfigurationRequest: Sendable, Equatable {
     }
 }
 
-extension KeepTalkingClient {
-    /// Resolves the configuration for work the node runs without one handed
-    /// in. Returning `nil` means AI is not configured for that context, and
-    /// the work fails with `KeepTalkingClientError.aiNotConfigured`.
-    public typealias AgentConfigurationProvider =
-        @Sendable (KeepTalkingAgentConfigurationRequest) async -> KeepTalkingAgentConfiguration?
-
-    func resolveAgentConfiguration(
+extension KeepTalkingOrchestrationActuator {
+    @KeepTalkingOperation
+    private static func resolveAgentConfiguration(
+        _ kt: KeepTalkingClientContext,
         _ request: KeepTalkingAgentConfigurationRequest
     ) async throws -> KeepTalkingAgentConfiguration {
-        guard let provider = agentConfigurationProvider,
+        guard let provider = kt.agentConfigurationProvider,
             let configuration = await provider(request)
         else {
             throw KeepTalkingClientError.aiNotConfigured
         }
+
         return configuration
     }
 }

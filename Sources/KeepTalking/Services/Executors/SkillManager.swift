@@ -60,8 +60,6 @@ public actor SkillManager {
     static let listFilesToolName = "kt_skill_list_files"
     static let shellToolName = "kt_shell"
 
-    /// Set only for the standalone planner manager (`init(aiConnector:)`);
-    /// node runtimes pass a connector per `callAction`.
     public nonisolated let aiConnector: (any AIConnector)?
     let scriptExecutor: (any SkillScriptExecuting)?
     let scriptTimeoutSeconds: TimeInterval
@@ -238,11 +236,6 @@ public actor SkillManager {
             )
         }
 
-        // If a script actually ran, return its structured result block as
-        // the final tool content. The outer chat's Output parser splits
-        // `command:\n…\nexit_code: N\nstdout:\n…\nstderr:\n…` into the
-        // collapsible parameter rows so the user sees real terminal
-        // output instead of just the inner agent's prose summary.
         let summary = latestAssistantText ?? "Skill execution completed."
         let finalText: String
         if let block = scriptTrace.lastResultBlock() {

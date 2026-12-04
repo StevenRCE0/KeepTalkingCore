@@ -22,8 +22,6 @@ public struct KTResourceManifest: Sendable {
         case otb = "OTB"
         case fs = "FS"
 
-        /// The lowercased family tag surfaced to the agent in `AgentResource.kind`
-        /// (the env-var token, `rawValue`, stays uppercase).
         public var agentFamily: String { rawValue.lowercased() }
     }
 
@@ -55,17 +53,10 @@ public struct KTResourceManifest: Sendable {
     public struct Candidate: Sendable {
         public let kind: Kind
         public let id: UUID
-        /// Local absolute path the env var resolves to, or `nil` when the resource
-        /// is reached through filesystem operations (e.g. a remote fs root).
         public let path: URL?
         public let direction: Direction
         public let displayName: String
         public let isDirectory: Bool
-        /// The declared SVO object name this resource binds to (e.g. "source",
-        /// "result"). When present it drives the env-key token (`KT_<NAME>_<H8>`)
-        /// so the agent references resources by their declared role rather than an
-        /// opaque family tag. `nil` for catch-all context attachments that map to
-        /// no declared object — those fall back to `KT_<KIND>_<H8>`.
         public let objectName: String?
 
         public init(
@@ -97,15 +88,10 @@ public struct KTResourceManifest: Sendable {
         public let direction: Direction
         public let displayName: String
         public let isDirectory: Bool
-        /// The declared object name, carried through from `Candidate` so the
-        /// provider can correlate a harvested output file back to its declared
-        /// `.output` slot.
         public let objectName: String?
     }
 
     public let entries: [Entry]
-    /// The umbrella staging dir exposed as `$KT_ATTACHMENTS` (kept alongside the
-    /// per-resource keys for scripts that read the whole dir).
     public let umbrellaAttachmentsDir: URL?
 
     public init(entries: [Entry], umbrellaAttachmentsDir: URL?) {
@@ -232,7 +218,6 @@ public struct KTResourceManifest: Sendable {
             if matches.count == 1 { return .resolved(matches[0]) }
             if matches.count > 1 { return .ambiguous(matches) }
         }
-        // Friendly name — bare, or the payload of a `KT_<KIND>_` handle.
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let friendlyToken =
             splitHandlePrefix(raw)
@@ -245,7 +230,6 @@ public struct KTResourceManifest: Sendable {
             case .ambiguous(let ids): return .ambiguous(ids)
             case .unknown: break
         }
-        // Legacy fuzzy hex matching (32-char near-miss).
         let typed = normalizedHandleHex(raw)
         if typed.count >= 30 {
             var matches: [UUID] = []
@@ -279,12 +263,6 @@ public struct KTResourceManifest: Sendable {
 
     // MARK: - Resource URI
 
-    /// The URI scheme for a KeepTalking resource, everywhere one is named
-    /// outside a path: tool-call IO (an argument naming one of the call's
-    /// resources, a result naming a produced file) and resources embedded in
-    /// chat. `kt-resource://<handle>[/<child>]` — the handle is the canonical
-    /// `KT_<KIND>_<WORDS>` token or the exact legacy `KT_<KIND>_<32-hex>`
-    /// form; `child` names a file inside a directory resource.
     public static let uriScheme = "kt-resource"
 
     /// The exact handle for a known id — `KT_<FAMILY>_<32-hex>`, resolvable
@@ -462,25 +440,14 @@ extension KTResourceManifest {
     /// canonical. This replaces the former standalone `KTAgentResource` so the
     /// manifest is the single source of the handle vocabulary.
     public struct AgentResource: Codable, Sendable, Equatable {
-        /// `KT_<KIND>_<6HEX>` — the canonical handle the agent references downstream.
         public var handle: String
-        /// Resource family: "attachment" (durable, synced), "otb" (private,
-        /// ephemeral), or "fs" (reached via filesystem operations).
         public var kind: String
-        /// Mono data flow as the agent sees it: "read" (consumable) or "write".
         public var direction: String
-        /// Filename / logical name.
         public var name: String
         public var mimeType: String?
         public var byteCount: Int?
-        /// Short human description (attachment text preview / image description).
         public var summary: String?
-        /// "context" (already present in the context) or "produced" (created by this call).
         public var origin: String
-        /// The concrete UUID this resource represents. Present when the resource
-        /// was built by the system (the `init(kind:id:…)` path); nil when
-        /// deserialized from a wire payload where only the handle is available.
-        /// Callers that need the UUID should prefer this over parsing the handle.
         public var resourceID: UUID?
 
         public init(
@@ -568,9 +535,6 @@ extension KTResourceManifest {
                 byteCount: ref.byteCount)
         }
 
-        /// The resource's friendly name — `"amber-swift-koala"` — extracted
-        /// from the handle. The handle IS the friendly name (uppercased,
-        /// underscored for env-var compatibility).
         public var friendlyName: String? {
             KTResourceManifest.parseAgentHandleCode(handle)?.code.token
         }

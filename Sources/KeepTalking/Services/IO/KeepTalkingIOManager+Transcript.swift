@@ -4,11 +4,14 @@ import Foundation
 
 extension KeepTalkingIOManager {
     private func clipped(_ text: String, maxCharacters: Int) -> String {
-        client.clipped(text, maxCharacters: maxCharacters)
+        KeepTalkingOrchestrationActuator.clipped(text, maxCharacters: maxCharacters)
     }
 
     private func tool(_ fields: [String: Any], _ toolCallID: String) -> AIMessage {
-        client.toolMessage(payload: client.jsonString(fields), toolCallID: toolCallID)
+        KeepTalkingOrchestrationActuator.toolMessage(
+            payload: KeepTalkingOrchestrationActuator.jsonString(fields),
+            toolCallID: toolCallID
+        )
     }
 
     private func toolResult(_ fields: [String: Any], _ toolCallID: String) -> [AIMessage] {
@@ -57,7 +60,7 @@ extension KeepTalkingIOManager {
         leadText: String
     ) -> AIMessage {
         .user(
-            parts: client.attachmentContentParts(
+            parts: KeepTalkingOrchestrationActuator.attachmentContentParts(
                 filename: filename,
                 mimeType: mimeType,
                 data: data,
@@ -120,7 +123,11 @@ extension KeepTalkingIOManager {
                     toolCallID: toolCallID)
         }
 
-        guard let attachment = try await client.contextAttachment(handle, in: contextID)
+        guard
+            let attachment = try await KeepTalkingOrchestrationActuator.contextAttachment(
+                handle,
+                in: contextID
+            )(client.localStore.database)
         else {
             if let transcriptResult = try await voiceTranscriptReadResult(
                 sessionID: handle,
@@ -151,7 +158,7 @@ extension KeepTalkingIOManager {
         let blobRecord = try await KeepTalkingBlobRecord.query(on: client.localStore.database)
             .filter(\.$id, .equal, attachment.blobID)
             .first()
-        let aliasLookup = try await client.aliasLookup()
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(client.localStore.database)
         let attachmentJSON = KTResourceManifest.contextAttachmentJSONObject(
             attachment,
             blobRecord: blobRecord,
@@ -212,7 +219,7 @@ extension KeepTalkingIOManager {
                                 "Attachment bytes exist in metadata but are not ready locally.",
                         ])
                 }
-                let maxSourceBytes = KeepTalkingClient.maxAINativeSourceBytes(
+                let maxSourceBytes = KeepTalkingOrchestrationActuator.maxAINativeSourceBytes(
                     forMIMEType: attachment.mimeType)
                 guard attachment.byteCount <= maxSourceBytes else {
                     return failedToolResult(
@@ -273,10 +280,12 @@ extension KeepTalkingIOManager {
         toolCallID: String,
         functionName: String
     ) async throws -> [AIMessage]? {
-        let aliasLookup = try await client.aliasLookup()
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(client.localStore.database)
         guard
-            let summary = try await client.voiceTranscriptSessionSummaries(in: contextID)
-                .first(where: { $0.sessionID == sessionID })
+            let summary = try await KeepTalkingVoiceActuator.voiceTranscriptSessionSummaries(
+                in: contextID
+            )(client.localStore.database)
+            .first(where: { $0.sessionID == sessionID })
         else { return nil }
 
         let attachmentJSON = KTResourceManifest.voiceTranscriptVirtualAttachmentJSON(
@@ -292,12 +301,12 @@ extension KeepTalkingIOManager {
 
             case .previewText:
                 let text =
-                    (try await client.renderVoiceTranscript(
+                    (try await KeepTalkingVoiceActuator.renderVoiceTranscript(
                         forSession: sessionID,
                         in: contextID,
                         aliasLookup: aliasLookup,
                         maxCharacters: maxCharacters
-                    )) ?? ""
+                    )(client.localStore.database)) ?? ""
                 return readToolResult(
                     functionName: functionName, mode: mode, toolCallID: toolCallID,
                     fields: [
@@ -309,12 +318,12 @@ extension KeepTalkingIOManager {
 
             case .native:
                 let full =
-                    (try await client.renderVoiceTranscript(
+                    (try await KeepTalkingVoiceActuator.renderVoiceTranscript(
                         forSession: sessionID,
                         in: contextID,
                         aliasLookup: aliasLookup,
                         maxCharacters: 24_000
-                    )) ?? ""
+                    )(client.localStore.database)) ?? ""
                 let lead =
                     "Voice call transcript you requested (session \(sessionID.uuidString.prefix(8))) — included below. Use it directly."
                 return [
@@ -358,8 +367,6 @@ extension KeepTalkingIOManager {
                         + "durable context attachment instead.",
                 ])
         }
-        // A well-formed attachment handle, or a bare UUID: it named something,
-        // there is just nothing here under it.
         let trimmed = handleText.trimmingCharacters(in: .whitespacesAndNewlines)
         if kind != nil || UUID(uuidString: trimmed) != nil {
             return failedToolResult(
@@ -491,7 +498,7 @@ extension KeepTalkingIOManager {
         for resource in producedResources(from: executions) {
             if let byteCount = resource.byteCount,
                 byteCount
-                    > KeepTalkingClient.maxAINativeSourceBytes(
+                    > KeepTalkingOrchestrationActuator.maxAINativeSourceBytes(
                         forMIMEType: resource.mimeType ?? "")
             {
                 client.debug(
@@ -527,12 +534,6 @@ extension KeepTalkingIOManager {
         for resource: KTResourceManifest.AgentResource,
         contextID: UUID
     ) async -> AIMessage? {
-        // `jsonObject()` does not carry resourceID, so a resource parsed back out
-        // of a tool payload (`init(jsonObject:)`) arrives with ONLY its word-code
-        // handle — which the candidate-less resolver is documented to refuse.
-        // Resolving against the live candidate set is what makes a produced OTB
-        // injectable at all; without it every one was logged "unreadable" while
-        // its bytes sat staged on disk.
         var resolved = resource.resourceID
         if resolved == nil {
             resolved = await resolveResourceHandle(
@@ -544,7 +545,11 @@ extension KeepTalkingIOManager {
 
         switch resource.kind {
             case "attachment":
-                guard let attachment = try? await client.contextAttachment(handle, in: contextID),
+                guard
+                    let attachment = try? await KeepTalkingOrchestrationActuator.contextAttachment(
+                        handle,
+                        in: contextID
+                    )(client.localStore.database),
                     let blobRecord = try? await KeepTalkingBlobRecord.query(
                         on: client.localStore.database
                     )

@@ -19,8 +19,6 @@ public struct KeepTalkingEnvelopeDelivery: Sendable, Hashable {
     }
 
     public let lane: Lane
-    /// Safe to deliver more than once — after a resync, or over a second
-    /// route. Kinds that aren't must be sent exactly once.
     public let isIdempotent: Bool
 }
 

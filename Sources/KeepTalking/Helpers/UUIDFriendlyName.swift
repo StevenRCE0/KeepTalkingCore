@@ -2,48 +2,14 @@ import Crypto
 import Foundation
 
 extension UUID {
-    /// A deterministic, human-friendly name for this UUID — `"Amber Swift Koala"`.
-    ///
-    /// This is the ONE name a UUID has. It is what the UI shows when a node,
-    /// context, or thread has no user-chosen alias, and it is what an agent
-    /// types back to reference an action. Both uses want the same thing: a
-    /// short handle a human or a model can copy without corrupting it.
-    ///
-    /// Three words, not two. As a label, two would do; as an identifier it
-    /// would not — 256² is 65,536, which at a few hundred objects gives a real
-    /// chance of two sharing a name, and a collision in something an agent
-    /// dispatches on is a correctness bug rather than a cosmetic one. Three
-    /// words is 256³ ≈ 16.7M.
-    ///
-    /// Words rather than hex because hex has no redundancy: one wrong nibble in
-    /// a UUID yields a well-formed id that simply does not exist, and the
-    /// failure is indistinguishable from the object being gone. That happened —
-    /// an agent turned `946e` into `946b`, got `unknown_action_id`, and
-    /// reported that the host had crashed. Every word here is at least two
-    /// edits from every other in its list, so a mistyped word is recognisably
-    /// wrong AND repairable to exactly one candidate.
-    ///
-    /// Stable forever: a pure function of the id, with no storage and no
-    /// migration.
     public var friendlyName: String {
         UUIDFriendlyName.name(for: friendlyNameCode)
     }
 
-    /// `friendlyName` reduced to its matching form, `"amber-swift-koala"` —
-    /// lowercase and hyphenated. Compare against this rather than the display
-    /// string so case and separator differences never matter.
     public var friendlyNameToken: String {
         UUIDFriendlyName.token(for: friendlyNameCode)
     }
 
-    /// The 24-bit code this UUID's name encodes.
-    ///
-    /// This is the lossy step, and the only one: 128 bits do not fit in 24, so
-    /// two UUIDs can in principle share a code (see `UUIDFriendlyName.Code` for
-    /// the odds). Everything downstream of it is exact — a code and a name are
-    /// the same value in two spellings. Two objects share a name **iff** they
-    /// share a code, which makes this the thing to store, index, or compare on
-    /// when you care about name identity.
     public var friendlyNameCode: UUIDFriendlyName.Code {
         UUIDFriendlyName.code(for: self)
     }
@@ -61,10 +27,8 @@ public enum UUIDFriendlyName {
     /// Only `code(for: UUID)` discards information, which is unavoidable: it is
     /// the hash.
     public struct Code: Hashable, Sendable, CustomStringConvertible {
-        /// Number of distinct names — 256³.
         public static let space = 256 * 256 * 256
 
-        /// `0 ..< space`.
         public let rawValue: Int
 
         /// Fails for a value outside `0 ..< space`.
@@ -106,10 +70,8 @@ public enum UUIDFriendlyName {
             ((rawValue >> 16) & 0xFF, (rawValue >> 8) & 0xFF, rawValue & 0xFF)
         }
 
-        /// The display spelling, `"Amber Swift Koala"`.
         public var name: String { UUIDFriendlyName.name(for: self) }
 
-        /// The matching spelling, `"amber-swift-koala"`.
         public var token: String { UUIDFriendlyName.token(for: self) }
 
         public var description: String { name }
@@ -177,7 +139,6 @@ public enum UUIDFriendlyName {
             return .unknown
         }
 
-        // Not a decodable name: repair each word, then decode again.
         let spoken = normalized.split(separator: "-").map(String.init)
         guard spoken.count == 3 else { return .unknown }
         let repaired = [
@@ -239,15 +200,11 @@ public enum UUIDFriendlyName {
 
     // MARK: Word lists
 
-    /// Word → index, for decoding a name back to its code in constant time.
     static let adjectiveIndex: [String: Int] = Dictionary(
         uniqueKeysWithValues: adjectives.enumerated().map { ($1, $0) })
     static let nounIndex: [String: Int] = Dictionary(
         uniqueKeysWithValues: nouns.enumerated().map { ($1, $0) })
 
-    /// 256 adjectives, each ≥2 edits from every other in this list.
-    /// `friendlyNameWordListsAreWellFormed` enforces that — do not add a word
-    /// without running it.
     public static let adjectives: [String] = [
         "amber", "ancient", "arctic", "ardent", "ashen", "astral", "atomic", "azure",
         "blazing", "blissful", "bold", "brave", "bright", "brisk", "bronze", "calm",
@@ -283,7 +240,6 @@ public enum UUIDFriendlyName {
         "amberish", "balmy", "citrine", "downy", "elder", "fernlike", "gossamer", "hallowed",
     ]
 
-    /// 256 nouns, each ≥2 edits from every other in this list.
     public static let nouns: [String] = [
         "otter", "koala", "raven", "tiger", "walrus", "gecko", "heron", "beaver",
         "mantis", "badger", "falcon", "marmot", "ocelot", "puffin", "salmon", "weasel",

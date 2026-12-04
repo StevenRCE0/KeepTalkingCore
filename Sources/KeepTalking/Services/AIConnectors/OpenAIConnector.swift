@@ -50,12 +50,8 @@ public actor OpenAIConnector: AIConnector {
         supportsThinking: true
     )
 
-    /// Default request timeout in seconds. Maps to `URLRequest.timeoutInterval`
-    /// — an IDLE timer, reset by every received byte.
     private static let defaultTimeoutSeconds: UInt = 60
 
-    /// Absolute per-request ceiling for one completion turn; see
-    /// `awaitTurnRequest` for why the idle timer alone is not enough.
     private static let wallClockTimeoutSeconds: UInt = 480
 
     /// Construct a connector for the given backend.
@@ -212,10 +208,6 @@ public actor OpenAIConnector: AIConnector {
             )
         }
 
-        // The request runs as a task-group child so parent cancellation
-        // propagates to AIProxy's URLSession data task, and a wall-clock
-        // watchdog bounds it — `secondsToWait` is only an idle timer, which a
-        // slow-dripping response outlives forever (see `awaitTurnRequest`).
         let response = try await awaitTurnRequest(
             wallClockSeconds: Self.wallClockTimeoutSeconds
         ) { [service] in
@@ -407,7 +399,6 @@ public actor OpenAIConnector: AIConnector {
                             )
                         )
                     }
-                // Assistant messages don't take multimodal content; collapse to text.
                 let content: OpenAIChatCompletionRequestBody.Message.MessageContent<String, [String]>? =
                     message.content.map { .text($0.text) }
                 let audioRef: OpenAIChatCompletionRequestBody.AudioReference? =
