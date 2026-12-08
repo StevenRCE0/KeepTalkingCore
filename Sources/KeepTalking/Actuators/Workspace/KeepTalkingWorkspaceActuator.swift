@@ -30,7 +30,9 @@ public enum KeepTalkingWorkspaceActuator {
         let (providers, cached) = kt.workspaceStore.providersAndUncachedLifts()
         guard !providers.isEmpty || !cached.isEmpty else { return [] }
         let budget = policy.perProviderBudget(providerCount: providers.count + cached.count)
+
         var sections: [KeepTalkingWorkspaceSection] = []
+
         for provider in providers {
             let manifest = provider.manifest
             var chosen: KeepTalkingWorkspaceSnapshot?
@@ -47,6 +49,7 @@ public enum KeepTalkingWorkspaceActuator {
             }
             sections.append(KeepTalkingWorkspaceSection(manifest: manifest, snapshot: chosen))
         }
+
         sections += cached.values.sorted { $0.manifest.schema < $1.manifest.schema }
 
         return sections

@@ -12,6 +12,11 @@
 #if os(macOS) || os(Linux)
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import MCP
 import UUIDV7
 
@@ -246,22 +251,20 @@ public actor KeepTalkingCompanionLink {
     }
 
     private func run() async {
-        guard let client = try? KTPPWireClient(socketPath: socketPath) else {
-            emitLog("cannot dial the companion at \(socketPath)")
-            tasks.forEach { $0.cancel() }
-            tasks = []
-            return
-        }
-        let connections = Task { try? await client.runConnections() }
-        defer {
-            client.beginGracefulShutdown()
-            connections.cancel()
-        }
         let hello = KTPPWire.AppHello(
             app: Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
             version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev",
             instance: UUID().uuidString.lowercased())
         while !Task.isCancelled {
+            await waitForSocket()
+            guard !Task.isCancelled else { break }
+            guard let client = try? KTPPWireClient(socketPath: socketPath) else {
+                emitLog("cannot dial the companion at \(socketPath)")
+                tasks.forEach { $0.cancel() }
+                tasks = []
+                return
+            }
+            let connections = Task { try? await client.runConnections() }
             let (queued, outbox) = AsyncStream.makeStream(of: KTPPWire.AppMessage.self)
             self.outbox = outbox
             do {
@@ -281,9 +284,66 @@ public actor KeepTalkingCompanionLink {
             } catch {
                 if !Task.isCancelled { emitLog("companion attachment ended: \(error.localizedDescription)") }
             }
+            client.beginGracefulShutdown()
+            connections.cancel()
+            _ = await connections.value
             await detached()
             try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    /// Probes the Unix domain socket before starting `GRPCClient` so idle runs
+    /// without the companion never spin `HTTP2ClientTransport.Posix` reconnect
+    /// loops (which leak `ClientConnectionHandler` timers on failed dials).
+    private func waitForSocket() async {
+        let delays: [Duration] = [
+            .milliseconds(200),
+            .milliseconds(500),
+            .seconds(1),
+            .seconds(2),
+        ]
+        var attempt = 0
+        while !Task.isCancelled {
+            if Self.isSocketListening(at: socketPath) {
+                return
+            }
+            let delay = delays[min(attempt, delays.count - 1)]
+            attempt += 1
+            try? await Task.sleep(for: delay)
+        }
+    }
+
+    nonisolated private static func isSocketListening(at path: String) -> Bool {
+        var addr = sockaddr_un()
+        let pathBytes = Array(path.utf8)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard !pathBytes.isEmpty, pathBytes.count < maxLen else { return false }
+
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen) { buf in
+                for (index, byte) in pathBytes.enumerated() {
+                    buf[index] = byte
+                }
+                buf[pathBytes.count] = 0
+            }
+        }
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        let result = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        return result == 0 || errno == EINPROGRESS
     }
 
     private func detached() async {

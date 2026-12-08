@@ -132,7 +132,8 @@ private struct Launcher: MCPStdioTransportLaunching {
 
         stderrPipe.fileHandleForReading.readabilityHandler = { handle in
             do {
-                guard let data = try handle.read(upToCount: 65536), !data.isEmpty else {
+                guard let data = try handle.readAvailable(upToCount: 65536) else { return }
+                guard !data.isEmpty else {
                     handle.readabilityHandler = nil
                     return
                 }
@@ -222,9 +223,10 @@ private actor MCPPipeTransport: Transport {
         guard shouldStart else { return }
 
         inputHandle.readabilityHandler = { [readState, continuation = messageContinuation] handle in
-            let chunk: Data?
+            let chunk: Data
             do {
-                chunk = try handle.read(upToCount: 65536)
+                guard let available = try handle.readAvailable(upToCount: 65536) else { return }
+                chunk = available
             } catch {
                 handle.readabilityHandler = nil
                 let shouldFinish = readState.withLockedValue { state -> Bool in
@@ -239,7 +241,7 @@ private actor MCPPipeTransport: Transport {
                 return
             }
 
-            guard let data = chunk, !data.isEmpty else {
+            guard !chunk.isEmpty else {
                 handle.readabilityHandler = nil
                 let shouldFinish = readState.withLockedValue { state -> Bool in
                     guard state.isConnected else { return false }
@@ -255,7 +257,7 @@ private actor MCPPipeTransport: Transport {
 
             let messages = readState.withLockedValue { state -> [Data] in
                 guard state.isConnected else { return [] }
-                state.pendingData.append(data)
+                state.pendingData.append(chunk)
                 return DefaultMCPStdioTransportLauncher.extractMessages(from: &state.pendingData)
             }
             for message in messages {

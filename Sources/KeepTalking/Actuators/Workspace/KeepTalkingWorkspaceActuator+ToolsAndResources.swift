@@ -57,7 +57,9 @@ extension KeepTalkingWorkspaceActuator {
         let existing = try await allWorkspaceResourceRecords()(kt).first {
             $0.schema == schema && $0.resourceID == attachmentID
         }
+
         if let existing, !existing.isRemoved { return existing }
+
         guard
             let attachment = try await KeepTalkingOrchestrationActuator.contextAttachment(
                 attachmentID,
@@ -66,6 +68,7 @@ extension KeepTalkingWorkspaceActuator {
         else {
             throw KeepTalkingWorkspaceError.resourceNotFound(attachmentID.uuidString.lowercased())
         }
+
         let record = KeepTalkingWorkspaceResourceRecord(
             schema: schema,
             resourceID: attachmentID,
@@ -74,6 +77,7 @@ extension KeepTalkingWorkspaceActuator {
             filename: attachment.filename,
             addedBy: kt.config.node
         )
+
         try await mergeWorkspaceResources([record])(kt)
         await publishWorkspaceResources()(kt)
 
