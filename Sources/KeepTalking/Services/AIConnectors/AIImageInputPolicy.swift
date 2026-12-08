@@ -60,6 +60,13 @@ public struct AIImageInputPolicy: Sendable, Hashable {
         maxImagesPerRequest: 500
     )
 
+    public static let gemini = AIImageInputPolicy(
+        maxPixelSize: 2048,
+        maxEncodedBytesPerImage: 20 * 1024 * 1024,
+        maxEncodedBytesPerRequest: 20 * 1024 * 1024,
+        maxImagesPerRequest: 500
+    )
+
     public static let conservative = AIImageInputPolicy(
         maxPixelSize: 1568,
         maxEncodedBytesPerImage: 4 * 1024 * 1024,

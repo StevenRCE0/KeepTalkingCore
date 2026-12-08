@@ -13,6 +13,7 @@ struct CLIProviderProfile: Codable, Sendable, Equatable {
         case openrouter
         case openai
         case anthropic
+        case gemini
         /// Any OpenAI-compatible Chat Completions server; needs `endpoint`.
         case custom
 
@@ -21,6 +22,7 @@ struct CLIProviderProfile: Codable, Sendable, Equatable {
                 case .openrouter: return "OPENROUTER_API_KEY"
                 case .openai, .custom: return "OPENAI_API_KEY"
                 case .anthropic: return "ANTHROPIC_API_KEY"
+                case .gemini: return "GEMINI_API_KEY"
             }
         }
 
@@ -30,6 +32,7 @@ struct CLIProviderProfile: Codable, Sendable, Equatable {
                 case .openrouter: return "openrouter"
                 case .openai: return "openai"
                 case .anthropic: return "anthropic"
+                case .gemini: return "google"
                 case .custom: return nil
             }
         }
@@ -89,6 +92,8 @@ struct CLIProviderProfile: Codable, Sendable, Equatable {
                 return try OpenAIConnector(apiKey: key, endpoint: endpoint, backend: .custom(baseURL: endpoint))
             case .anthropic:
                 return try AnthropicConnector(apiKey: key, endpoint: endpoint)
+            case .gemini:
+                return try GeminiConnector(apiKey: key, endpoint: endpoint)
         }
     }
 
