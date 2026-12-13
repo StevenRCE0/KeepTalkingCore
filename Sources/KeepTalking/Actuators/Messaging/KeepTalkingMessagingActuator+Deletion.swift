@@ -383,8 +383,35 @@ extension KeepTalkingMessagingActuator {
         _ kt: KeepTalkingClientContext,
         in contextID: UUID
     ) async throws -> Data {
-        KeepTalkingMessageDeletionDigest.digest(
-            of: try await messageTombstones(in: contextID)(kt.database)
+        try await messageDeletionSet(kt, in: contextID).localDigest()
+    }
+
+    static func messageDeletionSet(
+        _ kt: KeepTalkingClientContext,
+        in contextID: UUID
+    ) -> KeepTalkingSyncSet<KeepTalkingMessageTombstone, KeepTalkingContextSyncPageKey> {
+        KeepTalkingSyncSet(
+            items: { try await messageTombstones(in: contextID)(kt.database) },
+            cursor: { $0.pageKey },
+            digest: { KeepTalkingMessageDeletionDigest.digest(of: $0) },
+            merge: { _ = try await mergeMessageDeletions($0, contextID: contextID)(kt) },
+            send: { tombstones in
+                do {
+                    try KeepTalkingTransferActuator.sendEnvelope(
+                        KeepTalkingContextSyncEnvelope.messageDeletionsPush(
+                            KeepTalkingContextSyncMessageDeletionsPush(
+                                context: contextID,
+                                origin: kt.config.node,
+                                tombstones: tombstones
+                            )
+                        )
+                    )(kt)
+                } catch {
+                    kt.onLog?(
+                        "[delete] push failed context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
+                    )
+                }
+            }
         )
     }
 
@@ -396,28 +423,6 @@ extension KeepTalkingMessagingActuator {
         _ tombstones: [KeepTalkingMessageTombstone],
         in contextID: UUID
     ) {
-        var remaining = tombstones.sorted { $0.pageKey < $1.pageKey }
-        while !remaining.isEmpty {
-            let page = KeepTalkingContextSyncPage.page(remaining).items
-            guard !page.isEmpty else { break }
-            remaining.removeFirst(page.count)
-            do {
-                try KeepTalkingTransferActuator.sendEnvelope(
-                    KeepTalkingContextSyncEnvelope.messageDeletionsPush(
-                        KeepTalkingContextSyncMessageDeletionsPush(
-                            context: contextID,
-                            origin: kt.config.node,
-                            tombstones: page
-                        )
-                    )
-                )(kt)
-            } catch {
-                kt.onLog?(
-                    "[delete] push failed context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
-                )
-
-                return
-            }
-        }
+        messageDeletionSet(kt, in: contextID).publish(tombstones)
     }
 }

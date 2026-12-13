@@ -29,11 +29,6 @@ public enum KeepTalkingTransferActuator {
         _ kt: KeepTalkingClientContext,
         _ envelope: any KeepTalkingEnvelope
     ) async {
-        if envelope.kind.isTrustHandshake {
-            await KeepTalkingTrustActuator.handleIncomingTrustEnvelope(envelope)(kt)
-
-            return
-        }
         do {
             try await handleIncomingEnvelope(envelope)(kt)
         } catch {
@@ -51,10 +46,10 @@ public enum KeepTalkingTransferActuator {
         handlers.registerNodeHandlers(for: client)
         handlers.registerContextSyncHandlers(for: client)
         handlers.registerActionCallHandlers(for: client)
-        handlers.registerActionCatalogHandlers(for: client)
         handlers.registerVoiceCallHandlers(for: client)
         handlers.registerBlobTransferHandlers(for: client)
         handlers.registerWorkspaceHandlers(for: client)
+        handlers.registerPeerInviteHandlers(for: client)
 
         return handlers
     }

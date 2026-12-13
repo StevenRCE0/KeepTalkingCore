@@ -65,7 +65,12 @@ final class AgentSurface {
                 contextID: try context.requireID(),
                 node: try node.requireID()
             ),
-            primitiveRegistry: primitiveRegistry,
+            runtime: KeepTalkingActionRuntime(
+                node: try node.requireID(),
+                localStore: store,
+                keychain: KeepTalkingInMemoryKeychainStore(),
+                primitiveRegistry: primitiveRegistry
+            ),
             localStore: store
         )
         if let aiConnector {

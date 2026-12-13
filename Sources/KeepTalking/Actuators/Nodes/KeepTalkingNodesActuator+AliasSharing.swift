@@ -233,6 +233,21 @@ extension KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation
+    private static func ownedGlobalAlias(
+        _ database: any Database,
+        localNodeID: UUID,
+        revision: UInt64
+    ) async throws -> KeepTalkingSharedAlias {
+        let row = try await liveAliasRow(database, for: .node(localNodeID), scopeContextID: nil)
+        return KeepTalkingSharedAlias(
+            contextID: nil,
+            name: row?.value,
+            appearance: row?.appearance,
+            revision: revision
+        )
+    }
+
+    @KeepTalkingOperation
     private static func outgoingGlobalAlias(
         _ database: any Database,
         in contextID: UUID,

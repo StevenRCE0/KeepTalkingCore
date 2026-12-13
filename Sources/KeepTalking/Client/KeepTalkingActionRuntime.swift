@@ -1,0 +1,90 @@
+import Foundation
+import NIOConcurrencyHelpers
+
+public final class KeepTalkingActionRuntime: Sendable {
+    let mcpCredentialStore: KeepTalkingMCPCredentialStore
+    let acpCredentialStore: KeepTalkingACPCredentialStore
+    let mcpManager: MCPManager
+    let skillManager: SkillManager
+    let primitiveRegistry: KeepTalkingPrimitiveRegistry?
+    let primitiveActionManager: PrimitiveActionManager
+    let semanticRetrievalActionManager: SemanticRetrievalActionManager
+    let filesystemActionManager: FilesystemActionManager
+    #if os(macOS)
+    let scopeManager: ScopeManager
+    let acpManager: ACPManager
+    let companionLink: KeepTalkingCompanionLink
+    #endif
+    let oneTimeBlobOutbox = KeepTalkingOneTimeBlobOutbox()
+    let oneTimeBlobAssembler = KeepTalkingOneTimeBlobAssembler()
+    let stagedFileStore = KeepTalkingStagingIOStore()
+    let actionCallCoordinator = ActionCallStateCoordinator()
+    private let directSlot = NIOLockedValueBox(DirectSlot())
+
+    private struct DirectSlot {
+        weak var channel: (any KeepTalkingDirectChannel)?
+    }
+
+    public init(
+        node: UUID,
+        localStore: any KeepTalkingLocalStore,
+        keychain: any KeepTalkingKeychainStore,
+        stdioTransportLauncher: (any MCPStdioTransportLaunching)? = DefaultMCPStdioTransportLauncher.current,
+        skillScriptExecutor: (any SkillScriptExecuting)? = DefaultSkillScriptExecutor.current,
+        primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
+        onLog: (@Sendable (String) -> Void)? = nil
+    ) {
+        let config = KeepTalkingConfig(node: node)
+        mcpCredentialStore = KeepTalkingMCPCredentialStore(keychain: keychain)
+        acpCredentialStore = KeepTalkingACPCredentialStore(keychain: keychain)
+        mcpManager = MCPManager(
+            nodeConfig: config,
+            stdioTransportLauncher: stdioTransportLauncher,
+            credentialStore: mcpCredentialStore
+        )
+        #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
+        KeepTalkingLoginShellEnvironment.prewarm()
+        #endif
+        skillManager = SkillManager(nodeConfig: config, scriptExecutor: skillScriptExecutor)
+        self.primitiveRegistry = primitiveRegistry
+        primitiveActionManager = PrimitiveActionManager(registry: primitiveRegistry)
+        semanticRetrievalActionManager = SemanticRetrievalActionManager(database: localStore.database)
+        filesystemActionManager = FilesystemActionManager()
+        #if os(macOS)
+        scopeManager = ScopeManager(sandbox: SeatbeltSandbox())
+        companionLink = KeepTalkingCompanionLink.shared
+        acpManager = ACPManager(
+            nodeConfig: config,
+            stdioTransportLauncher: stdioTransportLauncher,
+            credentialStore: acpCredentialStore
+        )
+        #endif
+        if let onLog {
+            Task { [skillManager, mcpManager] in
+                await skillManager.setLogHandler(onLog)
+                await mcpManager.setLogHandler(onLog)
+            }
+        }
+    }
+
+    var direct: (any KeepTalkingDirectChannel)? {
+        directSlot.withLockedValue { $0.channel }
+    }
+
+    func requireDirect() throws -> any KeepTalkingDirectChannel {
+        guard let direct else { throw KeepTalkingClientError.directChannelUnavailable }
+
+        return direct
+    }
+
+    func attach(_ channel: any KeepTalkingDirectChannel) {
+        directSlot.withLockedValue { $0.channel = channel }
+    }
+
+    func detach(_ channel: any KeepTalkingDirectChannel) {
+        directSlot.withLockedValue { slot in
+            guard slot.channel === channel else { return }
+            slot.channel = nil
+        }
+    }
+}

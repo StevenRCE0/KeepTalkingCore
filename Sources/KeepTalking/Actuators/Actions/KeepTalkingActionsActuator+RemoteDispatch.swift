@@ -28,7 +28,7 @@ extension KeepTalkingActionsActuator {
             "[action-call/request] dispatching remote request=\(requestID) action=\(actionID) owner=\(actionOwner.uuidString.lowercased()) target=\(deliveryNodeID.uuidString.lowercased()) context=\(request.contextID.uuidString.lowercased())"
         )
 
-        try await sendRemoteActionCallRequest(request, deliveryDescription: "room")(kt)
+        try await sendRemoteActionCallRequest(request, deliveryDescription: "direct")(kt)
 
         return try await withTaskCancellationHandler {
             try await waitForActionCallResult(
@@ -149,10 +149,7 @@ extension KeepTalkingActionsActuator {
             kt.onLog?(
                 "[action-call/request] sending request=\(requestID) action=\(actionID) attempt=\(attempt) delivery=\(deliveryDescription)"
             )
-            try await KeepTalkingTransferActuator.sendTrustedEnvelope(
-                request,
-                cryptorSource: KeepTalkingCryptoActuator.trustedEnvelopeCryptorSource()(kt)
-            )(kt)
+            try kt.runtime.requireDirect().send(request, to: request.targetNodeID)
 
             let acknowledgement = try await waitForActionCallAcknowledgement(
                 requestID: request.id,
@@ -245,10 +242,7 @@ extension KeepTalkingActionsActuator {
             pollSeconds: actionCallResultPollSeconds,
             log: kt.onLog,
             isAlive: { [weak client = kt.client] in
-                guard let client else { return false }
-                if targetNodeID == client.config.node { return true }
-
-                return client.isNodeOnline(targetNodeID)
+                client?.isNodeReachable(targetNodeID) == true
             },
             onDeath: {
                 KeepTalkingClientError.actionCallTargetOffline(

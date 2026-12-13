@@ -17,9 +17,14 @@ struct ExecutorRegistrationSignalTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            primitiveRegistry: KeepTalkingPrimitiveRegistry(
-                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
-                callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "done") }
+            runtime: KeepTalkingActionRuntime(
+                node: nodeID,
+                localStore: store,
+                keychain: KeepTalkingInMemoryKeychainStore(),
+                primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                    toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                    callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "done") }
+                )
             ),
             localStore: store
         )

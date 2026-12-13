@@ -94,10 +94,8 @@ struct KeepTalkingGrantTransactionTests {
             try await KeepTalkingNodeRelationActionRelation.query(
                 on: store.database
             ).count() == 0)
-        // The invitation the grant raised is gone too, so the undo leaves no
-        // standing auto-accept behind.
         #expect(
-            try await KeepTalkingTrustInvitation.query(on: store.database)
+            try await KeepTalkingPeerIntent.query(on: store.database)
                 .count() == 0)
     }
 
@@ -144,14 +142,10 @@ struct KeepTalkingGrantTransactionTests {
                 on: store.database
             ).count() == 0)
 
-        // The grant was the only thing the pre-trusted relation existed for, so
-        // revoking it retires the relation (and the invitation it raised)
-        // rather than leaving the peer parked in "trust pending".
         #expect(
-            try await KeepTalkingNodeRelation.query(on: store.database)
-                .count() == 0)
+            try await KeepTalkingNodeRelation.query(on: store.database).all().map(\.relationship) == [.pending])
         #expect(
-            try await KeepTalkingTrustInvitation.query(on: store.database)
+            try await KeepTalkingPeerIntent.query(on: store.database)
                 .count() == 0)
 
         let relation = try KeepTalkingNodeRelation(

@@ -302,7 +302,7 @@ extension KeepTalkingActionsActuator {
     }
 
     @KeepTalkingOperation(.public)
-    private static func stageActionPermissionWithTrustInvitation(
+    private static func stageActionPermission(
         _ kt: KeepTalkingClientContext,
         contextID: UUID,
         actionID: UUID,
@@ -312,7 +312,7 @@ extension KeepTalkingActionsActuator {
     ) async throws {
         let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
 
-        try await KeepTalkingActionsActuator.stageActionPermissionWithTrustInvitation(
+        try await KeepTalkingActionsActuator.stageActionPermission(
             contextID: contextID,
             actionID: actionID,
             toNodeID: toNodeID,
@@ -471,7 +471,7 @@ extension KeepTalkingActionsActuator {
         let relationID = row.$relation.id
         let grantee = try await row.$relation.get(on: db).$to.id
         try await row.delete(on: db)
-        try await KeepTalkingActionsActuator.reconcilePendingTrustInvitations(
+        try await KeepTalkingActionsActuator.reconcilePeerIntents(
             forRelation: relationID,
             in: revokedContexts
         )(db)
@@ -503,7 +503,7 @@ extension KeepTalkingActionsActuator {
         guard case .contexts(let contexts) = row.approvingContext else {
             let relationID = row.$relation.id
             try await row.delete(on: db)
-            try await KeepTalkingActionsActuator.reconcilePendingTrustInvitations(
+            try await KeepTalkingActionsActuator.reconcilePeerIntents(
                 forRelation: relationID,
                 in: nil
             )(db)
@@ -529,7 +529,7 @@ extension KeepTalkingActionsActuator {
             row.approvingContext = .contexts(remaining)
             try await row.save(on: db)
         }
-        try await KeepTalkingActionsActuator.reconcilePendingTrustInvitations(
+        try await KeepTalkingActionsActuator.reconcilePeerIntents(
             forRelation: row.$relation.id,
             in: [KeepTalkingContext(id: contextID)]
         )(db)

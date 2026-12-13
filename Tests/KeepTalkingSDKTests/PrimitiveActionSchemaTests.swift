@@ -24,16 +24,22 @@ struct PrimitiveActionSchemaTests {
             "additionalProperties": .bool(false),
         ]
 
+        let store = try await KeepTalkingInMemoryStore.make()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(
                 contextID: UUID(),
                 node: UUID()
             ),
-            primitiveRegistry: KeepTalkingPrimitiveRegistry(
-                toolParameters: { _ in askForFileParameters },
-                callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "") }
+            runtime: KeepTalkingActionRuntime(
+                node: UUID(),
+                localStore: store,
+                keychain: KeepTalkingInMemoryKeychainStore(),
+                primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                    toolParameters: { _ in askForFileParameters },
+                    callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "") }
+                )
             ),
-            localStore: try await KeepTalkingInMemoryStore.make()
+            localStore: store
         )
         try withKeepTalkingClient(client.context) { kt in
             let definition = KeepTalkingOrchestrationActuator.makePrimitiveActionProxyDefinition(

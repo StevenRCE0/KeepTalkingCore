@@ -30,7 +30,7 @@ Two primitives carry everything:
   and no mirror property in a view model.
 
 Handlers that *return a decision* — ``KeepTalkingClient/setActionApprovalHandler(_:)``,
-``KeepTalkingClient/setIncomingTrustHandler(_:)``, ``KeepTalkingClient/setActionCreationHandler(_:)``,
+``KeepTalkingClient/setActionCreationHandler(_:)``,
 the MCP and ACP auth handlers, ``KeepTalkingClient/setSemanticSearchCallback(_:)`` — are
 request/response seams, not events, and remain closures.
 
@@ -272,7 +272,7 @@ lifecycle only reports what it sees. See <doc:Transport>.
 ``KeepTalkingClientSignals/presence`` is a state signal of ``KeepTalkingClientPresence``: the
 set of reachable remote peers and the ``KeepTalkingClientPresence/change`` that
 produced it. `online` follows the client's reachability edge immediately — the first
-presence heartbeat, envelope, link, or blob stream from a peer after a gap; `offline`
+presence heartbeat, envelope, or link from a peer after a gap; `offline`
 comes from a sweep that runs every ten seconds while connected and diffs the liveness
 window, so a peer that stopped announcing is reported within the 40-second window plus
 one sweep. Teardown publishes `reset` with an empty set.
@@ -338,10 +338,8 @@ source of truth.
 - ``KeepTalkingClientSignals/grantCommits`` — one `[KeepTalkingGrantCommit]` batch per
   committed grant mutation, after the database work returned, one commit per peer
   whose access changed. Never emits when the mutation throws.
-- ``KeepTalkingClientSignals/trustEstablishments`` — fires on both sides of a completed
-  trust handshake with the peer and the context. At that instant the local relation
-  is `.trusted`, so a grant issued from the handler rides the next node-status
-  broadcast.
+- ``KeepTalkingClientSignals/peerInvites`` — a member of this context invited this
+  node to connect directly; accept it with ``KeepTalkingPeerClient/acceptInvite(_:scope:in:)``.
 
 ## Transport and peers
 
@@ -411,8 +409,8 @@ handed the same sink at init, so nothing has to be forwarded by hand.
 
 - ``KeepTalkingClientSignals/actionCallActivities``
 - ``KeepTalkingClientSignals/grantCommits``
-- ``KeepTalkingClientSignals/trustEstablishments``
-- ``KeepTalkingTrustEstablishment``
+- ``KeepTalkingClientSignals/peerInvites``
+- ``KeepTalkingPeerInviteReceived``
 
 ### Transport and peers
 

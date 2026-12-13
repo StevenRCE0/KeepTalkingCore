@@ -48,12 +48,17 @@ struct ActionCallActivityTests {
         let executions = ActionExecutionCounter()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            primitiveRegistry: KeepTalkingPrimitiveRegistry(
-                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
-                callAction: { _, _, _, _ in
-                    await executions.record()
-                    return KeepTalkingPrimitiveActionResponse(text: "done")
-                }
+            runtime: KeepTalkingActionRuntime(
+                node: node.id!,
+                localStore: store,
+                keychain: KeepTalkingInMemoryKeychainStore(),
+                primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                    toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                    callAction: { _, _, _, _ in
+                        await executions.record()
+                        return KeepTalkingPrimitiveActionResponse(text: "done")
+                    }
+                )
             ),
             localStore: store
         )
@@ -114,14 +119,19 @@ struct ActionCallActivityTests {
                 contextID: try #require(context.id),
                 node: try #require(node.id)
             ),
-            primitiveRegistry: KeepTalkingPrimitiveRegistry(
-                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
-                callAction: { _, call, _, _ in
-                    if case .bool(true) = call.arguments["wait"] {
-                        try await Task.sleep(for: .seconds(30))
+            runtime: KeepTalkingActionRuntime(
+                node: node.id!,
+                localStore: store,
+                keychain: KeepTalkingInMemoryKeychainStore(),
+                primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                    toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                    callAction: { _, call, _, _ in
+                        if case .bool(true) = call.arguments["wait"] {
+                            try await Task.sleep(for: .seconds(30))
+                        }
+                        return KeepTalkingPrimitiveActionResponse(text: "done")
                     }
-                    return KeepTalkingPrimitiveActionResponse(text: "done")
-                }
+                )
             ),
             localStore: store
         )

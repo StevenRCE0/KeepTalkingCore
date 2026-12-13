@@ -175,18 +175,18 @@ struct SideNoteSyncTests {
         let higher = UUID(uuidString: "FFFFFFFF-0000-0000-0000-000000000001")!
 
         #expect(
-            KeepTalkingSideNoteVersion(counter: 1, writer: lower)
-                < KeepTalkingSideNoteVersion(counter: 2, writer: lower)
+            KeepTalkingRegisterVersion(counter: 1, writer: lower)
+                < KeepTalkingRegisterVersion(counter: 2, writer: lower)
         )
         // Same counter on both sides of a partition: the writer decides, and
         // both nodes compare the same pair, so both reach the same answer.
         #expect(
-            KeepTalkingSideNoteVersion(counter: 2, writer: lower)
-                < KeepTalkingSideNoteVersion(counter: 2, writer: higher)
+            KeepTalkingRegisterVersion(counter: 2, writer: lower)
+                < KeepTalkingRegisterVersion(counter: 2, writer: higher)
         )
         #expect(
-            !(KeepTalkingSideNoteVersion(counter: 2, writer: higher)
-                < KeepTalkingSideNoteVersion(counter: 2, writer: lower))
+            !(KeepTalkingRegisterVersion(counter: 2, writer: higher)
+                < KeepTalkingRegisterVersion(counter: 2, writer: lower))
         )
     }
 

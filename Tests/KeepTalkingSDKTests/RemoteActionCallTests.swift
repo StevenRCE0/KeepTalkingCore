@@ -951,8 +951,8 @@ struct RemoteActionCallTests {
         }
     }
 
-    @Test("staged action grant on pre-trusted relation activates after trust")
-    func stagedActionGrantOnPreTrustedRelationActivatesAfterTrust() async throws {
+    @Test("a staged action grant on a pending relation activates once trusted")
+    func stagedActionGrantOnPendingRelationActivatesOnceTrusted() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let ownerNode = KeepTalkingNode(id: UUID())
         let targetNode = KeepTalkingNode(id: UUID())
@@ -978,7 +978,7 @@ struct RemoteActionCallTests {
         let ownerNodeID = try #require(ownerNode.id)
         let targetNodeID = try #require(targetNode.id)
 
-        try await KeepTalkingActionsActuator.stageActionPermissionWithTrustInvitation(
+        try await KeepTalkingActionsActuator.stageActionPermission(
             contextID: contextID,
             actionID: actionID,
             toNodeID: targetNodeID,
@@ -991,11 +991,11 @@ struct RemoteActionCallTests {
                 .filter(\.$to.$id, .equal, targetNodeID)
                 .first()
         )
-        guard case .preTrusted(let contexts) = relation.relationship else {
-            Issue.record("Expected pre-trusted relation")
-            return
-        }
-        #expect(contexts.contains(context))
+        #expect(relation.relationship == .pending)
+        #expect(
+            try await KeepTalkingNodesActuator.peerIntents(in: contextID)(store.database).map(\.nodeID)
+                == [targetNodeID]
+        )
 
         let relationID = try #require(relation.id)
         let approval = try #require(
@@ -1118,9 +1118,14 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: selfNodeID
             ),
-            primitiveRegistry: KeepTalkingPrimitiveRegistry(
-                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
-                callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
+            runtime: KeepTalkingActionRuntime(
+                node: selfNodeID,
+                localStore: localStore,
+                keychain: KeepTalkingInMemoryKeychainStore(),
+                primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                    toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                    callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
+                )
             ),
             localStore: localStore
         )

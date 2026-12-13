@@ -1,0 +1,13 @@
+import Foundation
+
+protocol KeepTalkingDirectChannel: AnyObject, Sendable {
+    func send(_ envelope: any KeepTalkingEnvelope, to nodeID: UUID) throws
+    func isLinked(to nodeID: UUID) -> Bool
+    func localStateChanged()
+    func requestActionCatalog(
+        from nodeID: UUID,
+        queries: [KeepTalkingActionCatalogQuery],
+        contextID: UUID?,
+        timeout: Duration
+    ) async throws -> KeepTalkingActionCatalogResult
+}

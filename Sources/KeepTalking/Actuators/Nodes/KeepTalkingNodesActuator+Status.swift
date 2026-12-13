@@ -60,7 +60,10 @@ extension KeepTalkingNodesActuator {
             }
         }
 
-        let recipientNodeIDs = Set(outgoingRelations.map(\.$to.id)).subtracting([kt.config.node])
+        let ownedNodeIDs = Set(outgoingRelations.filter { $0.relationship == .owner }.map(\.$to.id))
+        let recipientNodeIDs = Set(outgoingRelations.map(\.$to.id))
+            .subtracting([kt.config.node])
+            .subtracting(ownedNodeIDs)
         var statusesByRecipient: [UUID: KeepTalkingNodeStatus] = [:]
         statusesByRecipient.reserveCapacity(recipientNodeIDs.count)
 
@@ -176,15 +179,6 @@ extension KeepTalkingNodesActuator {
         recipient: KeepTalkingNode? = nil,
         context: KeepTalkingContext? = nil
     ) async -> KeepTalkingAdvertisedAction? {
-        let payload = action.payload
-        guard let actionID = action.id else {
-            return nil
-        }
-
-        if case .skill(let bundle) = payload, !bundle.toolsAnalysed {
-            return nil
-        }
-
         let grantScope: KeepTalkingActionScope?
         if let recipient,
             let resolved = try? await KeepTalkingActionsActuator.allowedActionScope(
@@ -196,6 +190,24 @@ extension KeepTalkingNodesActuator {
             grantScope = resolved.isUnrestricted ? nil : resolved
         } else {
             grantScope = nil
+        }
+
+        return await advertisedAction(kt, from: action, appearance: appearance, grantScope: grantScope)
+    }
+
+    static func advertisedAction(
+        _ kt: KeepTalkingClientContext,
+        from action: KeepTalkingAction,
+        appearance: KeepTalkingMappingAppearance?,
+        grantScope: KeepTalkingActionScope?
+    ) async -> KeepTalkingAdvertisedAction? {
+        let payload = action.payload
+        guard let actionID = action.id else {
+            return nil
+        }
+
+        if case .skill(let bundle) = payload, !bundle.toolsAnalysed {
+            return nil
         }
 
         let payloadSummary: KeepTalkingAdvertisedAction.PayloadSummary
@@ -262,17 +274,9 @@ extension KeepTalkingNodesActuator {
                     switch health {
                         case .connected(let tools):
                             availability = .available
-                            if recipient != nil {
-                                if let allowed = grantScope?.allowedNames(
-                                    classWildcard: .callTool
-                                ) {
-                                    let allowedSet = Set(allowed)
-                                    advertisedTools = tools.filter {
-                                        allowedSet.contains($0)
-                                    }
-                                } else {
-                                    advertisedTools = tools
-                                }
+                            if let allowed = grantScope?.allowedNames(classWildcard: .callTool) {
+                                let allowedSet = Set(allowed)
+                                advertisedTools = tools.filter { allowedSet.contains($0) }
                             } else {
                                 advertisedTools = tools
                             }
@@ -323,6 +327,7 @@ extension KeepTalkingNodesActuator {
         _ kt: KeepTalkingClientContext,
         reason: String
     ) async {
+        kt.runtime.direct?.localStateChanged()
         do {
             let currentContext = try await KeepTalkingContextActuator.requireContext(
                 kt.config.contextID

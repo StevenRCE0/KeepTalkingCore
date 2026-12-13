@@ -7,9 +7,11 @@ public enum KeepTalkingContextActuator {
     private static func createContext(
         _ database: any Database,
         contextID: UUID,
-        named name: String? = nil
+        named name: String? = nil,
+        updatedAt: Date? = nil
     ) async throws -> KeepTalkingContext {
-        let context = KeepTalkingContext(id: contextID)
+        let now = Date.now
+        let context = KeepTalkingContext(id: contextID, updatedAt: min(updatedAt ?? now, now))
         do {
             try await context.create(on: database)
         } catch {

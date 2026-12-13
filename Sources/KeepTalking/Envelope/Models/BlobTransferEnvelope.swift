@@ -1,36 +1,34 @@
 import Foundation
 
-/// Blob negotiation. Bytes never ride an envelope: they travel on a blob
-/// stream of their own, point to point, opened by the holder only when the
-/// node that needs them pulls.
+/// Blob negotiation. Bytes are never pushed: the holder sends them, as
+/// ``KeepTalkingBlobChunkEnvelope``s to the puller alone, only when asked.
 ///
 /// Attachments, and the avatars shared aliases name:
 /// 1. `wanted` — a node missing attachment blobs broadcasts their ids.
 /// 2. `offer` — each member holding some of them tells the asker.
-/// 3. `pull` — the asker picks one holder per blob and asks it to stream
-///    from an offset (whatever it already has).
-/// 4. The holder opens a blob stream to the puller, or answers
-///    `unavailable` if it can't after all.
-///
-/// One-time blobs skip 1–2: the request or result carrying the reference
-/// came from the holder, so the recipient pulls from it as soon as the
-/// reference arrives, before anything asks for the file.
+/// 3. `pull` — the asker picks one holder per blob and asks it for `count`
+///    chunks from an offset (whatever it already has), then for the next
+///    window as they land.
+/// 4. The holder sends those chunks, or answers `unavailable` if it can't
+///    after all.
 public struct KeepTalkingBlobTransferEnvelope: Codable, Sendable, Equatable {
     public enum Item: Codable, Hashable, Sendable {
         /// A content-addressed blob, by its hash: a context attachment's, or
         /// the avatar a shared alias names.
         case attachment(blobID: String)
-        /// A one-time blob, by transfer id. Only its recipient may pull it.
-        case oneTimeBlob(transferID: UUID)
     }
 
     public struct Offered: Codable, Hashable, Sendable {
         public let item: Item
         public let byteCount: Int
+        public let mimeType: String?
+        public let pathExtension: String?
 
-        public init(item: Item, byteCount: Int) {
+        public init(item: Item, byteCount: Int, mimeType: String? = nil, pathExtension: String? = nil) {
             self.item = item
             self.byteCount = byteCount
+            self.mimeType = mimeType
+            self.pathExtension = pathExtension
         }
     }
 
@@ -39,7 +37,7 @@ public struct KeepTalkingBlobTransferEnvelope: Codable, Sendable, Equatable {
     public enum Step: Codable, Sendable, Equatable {
         case wanted([Item])
         case offer([Offered])
-        case pull(Item, offset: Int)
+        case pull(Item, offset: Int, count: Int)
         case unavailable(Item)
     }
 
@@ -62,13 +60,20 @@ extension KeepTalkingBlobTransferEnvelope: KeepTalkingEnvelope {
     public var transportContextID: UUID? { context }
 }
 
-/// The first frame of a blob stream: what follows, from where.
-struct KeepTalkingBlobStreamHeader: Codable, Sendable, Equatable {
-    let item: KeepTalkingBlobTransferEnvelope.Item
-    let offset: Int
-    let byteCount: Int
-    let mimeType: String?
-    let pathExtension: String?
+/// One chunk of a blob, sent to the node pulling it at `offset`.
+public struct KeepTalkingBlobChunkEnvelope: Codable, Sendable, Equatable {
+    public let context: UUID
+    public let sender: UUID
+    public let recipient: UUID
+    public let item: KeepTalkingBlobTransferEnvelope.Item
+    public let offset: Int
+    public let data: Data
+}
+
+extension KeepTalkingBlobChunkEnvelope: KeepTalkingEnvelope {
+    public static var kind: KeepTalkingEnvelopeKind { .blobChunk }
+    public var targetPeerNodeID: UUID? { recipient }
+    public var transportContextID: UUID? { context }
 }
 
 extension KeepTalkingEnvelopeAsyncHandlers {
@@ -76,6 +81,10 @@ extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerBlobTransferHandlers(for client: KeepTalkingClient) {
         registerReportingApplied(KeepTalkingBlobTransferEnvelope.self) { kt, envelope -> Bool in
             await KeepTalkingTransferActuator.handleBlobTransferEnvelope(envelope)(kt)
+            return false
+        }
+        registerReportingApplied(KeepTalkingBlobChunkEnvelope.self) { kt, envelope -> Bool in
+            await KeepTalkingTransferActuator.handleBlobChunk(envelope)(kt)
             return false
         }
     }

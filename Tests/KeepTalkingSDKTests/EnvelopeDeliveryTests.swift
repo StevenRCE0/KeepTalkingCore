@@ -6,18 +6,18 @@ import Testing
 /// Which lane each kind rides, which may be redelivered, and how blob
 /// negotiation travels.
 struct EnvelopeDeliveryTests {
-    @Test("Trust requests are the one kind never delivered twice")
+    @Test("Every kind may be delivered twice")
     func idempotence() {
-        #expect(!KeepTalkingEnvelopeKind.trustRequest.delivery.isIdempotent)
-        for kind in [KeepTalkingEnvelopeKind.message, .attachment, .contextSync, .p2pPresence, .blobTransfer] {
+        for kind in [
+            KeepTalkingEnvelopeKind.message, .attachment, .contextSync, .p2pPresence, .blobTransfer, .peerInvite,
+        ] {
             #expect(kind.delivery.isIdempotent)
         }
     }
 
-    @Test("Presence, trust, call state and blob negotiation ride control; sync and node state ride bulk")
+    @Test("Presence, peer invites, call state and blob negotiation ride control; sync and node state ride bulk")
     func lanes() {
-        for kind in [KeepTalkingEnvelopeKind.p2pPresence, .trustRequest, .voiceCallStarted, .blobTransfer, .requestAck]
-        {
+        for kind in [KeepTalkingEnvelopeKind.p2pPresence, .peerInvite, .voiceCallStarted, .blobTransfer, .requestAck] {
             #expect(kind.delivery.lane == .control)
         }
         for kind in [KeepTalkingEnvelopeKind.message, .attachment, .actionCallRequest, .voiceCallTranscriptLine] {
@@ -28,14 +28,6 @@ struct EnvelopeDeliveryTests {
         }
     }
 
-    @Test("Only the four trust kinds are handshake kinds")
-    func trustHandshake() {
-        let trustKinds: [KeepTalkingEnvelopeKind] = [.trustRequest, .trustAccept, .trustComplete, .trustReject]
-        let allHandshake = trustKinds.allSatisfy { $0.isTrustHandshake }
-        #expect(allHandshake)
-        #expect(!KeepTalkingEnvelopeKind.message.isTrustHandshake)
-    }
-
     @Test("A blob negotiation survives the envelope packet and names its recipient")
     func blobTransferPacket() throws {
         let holder = UUID()
@@ -43,7 +35,7 @@ struct EnvelopeDeliveryTests {
             context: UUID(),
             sender: UUID(),
             recipient: holder,
-            step: .pull(.oneTimeBlob(transferID: UUID()), offset: 3)
+            step: .pull(.attachment(blobID: "ab"), offset: 3, count: 4)
         )
         let decoded = try JSONDecoder().decode(
             KeepTalkingEnvelopePacket.self,
@@ -58,6 +50,45 @@ struct EnvelopeDeliveryTests {
             context: UUID(), sender: UUID(), recipient: nil, step: .wanted([.attachment(blobID: "ab")])
         )
         #expect(wanted.targetPeerNodeID == nil)
+    }
+
+    @Test("A blob chunk survives the envelope packet, goes to its puller alone and rides the bulk lane")
+    func blobChunkPacket() throws {
+        let puller = UUID()
+        let chunk = KeepTalkingBlobChunkEnvelope(
+            context: UUID(),
+            sender: UUID(),
+            recipient: puller,
+            item: .attachment(blobID: "ab"),
+            offset: 131_072,
+            data: Data([7, 8, 9])
+        )
+        let decoded = try JSONDecoder().decode(
+            KeepTalkingEnvelopePacket.self,
+            from: JSONEncoder().encode(KeepTalkingEnvelopePacket(chunk))
+        ).envelope
+        #expect(decoded as? KeepTalkingBlobChunkEnvelope == chunk)
+        #expect(chunk.targetPeerNodeID == puller)
+        #expect(chunk.kind.delivery.lane == .bulk)
+        #expect(chunk.kind.directPeerGate == nil)
+    }
+
+    @Test("One-time blob pulls and chunks survive the envelope packet; chunks ride the bulk lane")
+    func oneTimeBlobPacket() throws {
+        let pull = KeepTalkingOneTimeBlobEnvelope.pull(transferID: UUID(), fromChunk: 3, count: 4)
+        let chunk = KeepTalkingOneTimeBlobChunk(transferID: UUID(), index: 2, data: Data([1, 2, 3]))
+        func roundTrip(_ envelope: any KeepTalkingEnvelope) throws -> any KeepTalkingEnvelope {
+            try JSONDecoder().decode(
+                KeepTalkingEnvelopePacket.self,
+                from: JSONEncoder().encode(KeepTalkingEnvelopePacket(envelope))
+            ).envelope
+        }
+        #expect(try roundTrip(pull) as? KeepTalkingOneTimeBlobEnvelope == pull)
+        #expect(try roundTrip(chunk) as? KeepTalkingOneTimeBlobChunk == chunk)
+        #expect(pull.kind.delivery.lane == .control)
+        #expect(chunk.kind.delivery.lane == .bulk)
+        #expect(pull.kind.directPeerGate == .anyTrusted)
+        #expect(chunk.kind.directPeerGate == .anyTrusted)
     }
 }
 

@@ -2,16 +2,11 @@ import Foundation
 
 /// Frames on a peer link (ALPN `keeptalking/peer/2`).
 ///
-/// Every unidirectional stream starts with one byte saying what it carries:
-///
-/// - a **lane** (`KeepTalkingEnvelopeDelivery.Lane`): control and interactive
-///   are long-lived, one per direction; a bulk stream carries one frame and
-///   ends, so a large page never blocks anything. Frames on a lane are
-///   `[u32 BE length][kind][topic(32)][payload]`.
-/// - a **blob transfer** (`blobStream`), followed by its topic: one transfer
-///   per stream, `[u32 BE length][sealed]` frames, the first being the
-///   header; finishing the stream completes the transfer, resetting it
-///   cancels.
+/// Every unidirectional stream starts with one byte naming its lane
+/// (`KeepTalkingEnvelopeDelivery.Lane`): control and interactive are
+/// long-lived, one per direction; a bulk stream carries one frame and ends,
+/// so a large page or blob chunk never blocks anything. Frames on a lane are
+/// `[u32 BE length][kind][topic(32)][payload]`.
 ///
 /// Envelopes are sealed with the topic's key, so only members produce
 /// anything that opens. A hello carries no topic (all zeros):
@@ -36,24 +31,15 @@ enum KeepTalkingIrohPeerFrame {
     /// What a stream carries, from its first byte.
     enum StreamType: Equatable, Sendable {
         case lane(Lane)
-        case blob
-
-        static let blobPreamble: UInt8 = 0x10
 
         init?(preamble: UInt8) {
-            if preamble == Self.blobPreamble {
-                self = .blob
-            } else if let lane = Lane(rawValue: preamble) {
-                self = .lane(lane)
-            } else {
-                return nil
-            }
+            guard let lane = Lane(rawValue: preamble) else { return nil }
+            self = .lane(lane)
         }
 
         var preamble: UInt8 {
             switch self {
                 case .lane(let lane): return lane.rawValue
-                case .blob: return Self.blobPreamble
             }
         }
     }
@@ -64,7 +50,6 @@ enum KeepTalkingIrohPeerFrame {
             case .lane(.control): return 3
             case .lane(.interactive): return 2
             case .lane(.bulk): return 1
-            case .blob: return 0
         }
     }
 

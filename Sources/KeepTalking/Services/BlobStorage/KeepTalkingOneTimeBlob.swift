@@ -36,6 +36,10 @@ public struct KeepTalkingOneTimeBlobRef: Codable, Sendable {
 enum KeepTalkingOneTimeBlobCrypto {
     static let plaintextChunkSize = 128 * 1024
 
+    static func chunkCount(byteCount: Int) -> Int {
+        byteCount <= 0 ? 0 : (byteCount + plaintextChunkSize - 1) / plaintextChunkSize
+    }
+
     static func generateKey() -> SymmetricKey {
         SymmetricKey(size: .bits256)
     }

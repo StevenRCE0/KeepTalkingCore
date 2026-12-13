@@ -3,7 +3,7 @@ import Foundation
 
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation(.public)
-    private static func stageAliasPermissionWithTrustInvitation(
+    private static func stageAliasPermission(
         _ database: any Database,
         contextID: UUID,
         aliasID: UUID,
@@ -31,12 +31,10 @@ extension KeepTalkingNodesActuator {
             )(database) != nil
 
         if !alreadyTrusted {
-            try await KeepTalkingTrustActuator.upsertTrustInvitation(
-                contextID: contextID,
-                inviterNodeID: hostNodeID,
-                recipientNodeID: toNodeID,
-                direction: .outgoing,
-                status: .pending
+            try await KeepTalkingNodesActuator.stagePeerIntent(
+                node: toNodeID,
+                host: hostNodeID,
+                in: contextID
             )(database)
         }
 
@@ -87,7 +85,7 @@ extension KeepTalkingNodesActuator {
             try await revoke(database, grant, in: context)
         }
 
-        try await KeepTalkingTrustActuator.reconcilePendingTrustInvitations(
+        try await KeepTalkingNodesActuator.reconcilePeerIntents(
             from: hostNodeID,
             to: fromNodeID,
             in: context
@@ -339,7 +337,7 @@ extension KeepTalkingNodeRelationApprovingContext {
                         return .all
                     case .trusted(let contexts):
                         return contexts.isEmpty ? nil : .contexts(contexts)
-                    case .pending, .preTrusted:
+                    case .pending:
                         return nil
                 }
             case .contexts(let contexts):

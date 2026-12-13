@@ -73,15 +73,12 @@ extension KeepTalkingIrohTransportHost {
         }
     }
 
-    /// Dials members of rooms on the mesh, and members something demanded a
-    /// link to, that have none yet; forgets expired demands. Rooms move
+    /// Dials members of rooms on the mesh that have no link yet. Rooms move
     /// between the mesh and the SFU as they grow, shrink, or the SFU comes
     /// and goes, so this runs every pass rather than only on learning.
     func keepMeshLinks(now: Instant) {
         let targets = state.withLockedValue { state -> [(Data, LinkKind)] in
-            state.demand = state.demand.filter { $0.value > now }
-            let mains = state.meshMembers.union(state.demand.keys)
-            return mains.flatMap { main -> [(Data, LinkKind)] in
+            state.meshMembers.flatMap { main -> [(Data, LinkKind)] in
                 var targets: [(Data, LinkKind)] = []
                 if state.table.links[main] == nil { targets.append((main, .network)) }
                 if let bluetooth = state.membership.bluetoothID(of: main), state.table.links[bluetooth] == nil {

@@ -94,7 +94,7 @@ enum KeepTalkingSyncReconcileError: LocalizedError {
 /// A request for one bounded page, continued by cursor.
 ///
 /// `Cursor` is whatever totally orders the stream: `KeepTalkingContextSyncPageKey`
-/// for messages, transcript lines, tombstones and the thread projection;
+/// for messages, transcript lines and tombstones;
 /// `KeepTalkingSideNotePageKey` for side notes, which have no timestamp/id pair.
 protocol KeepTalkingSyncPageRequest {
     associatedtype Cursor: Comparable
@@ -237,16 +237,16 @@ where
 
 /// Reassembles a whole set that a responder paged out.
 ///
-/// Whole-set exchanges (side notes, message tombstones, the thread projection)
-/// ride the summary result, but transport never fragments an envelope — so a
-/// set that outgrows one is split with the same pager messages use. The summary
+/// Whole-set exchanges (side notes, message tombstones) ride the summary
+/// result, but transport never fragments an envelope — so a set that outgrows
+/// one is split with the same pager messages use. The summary
 /// result carries the first page; this pulls the rest through
 /// `continueSyncPage`, keeping its strictly-decreasing-cursor guard.
 ///
 /// Returns the set in canonical (oldest-first) order: pages arrive newest-first
 /// while each page's contents stay in canonical order, so every later page is
-/// prepended. Callers merge the complete set once — tombstone pruning and the
-/// thread projection's all-or-nothing apply both need the whole thing.
+/// prepended. Callers merge the complete set once, since the push-back of what
+/// the responder lacks needs the whole thing.
 func collectSyncSetPages<Request, Result>(
     firstPage: [Result.Item],
     nextBefore: Request.Cursor?,

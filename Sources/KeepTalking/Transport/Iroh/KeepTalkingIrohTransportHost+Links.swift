@@ -4,16 +4,15 @@ import IrohLib
 import NIOConcurrencyHelpers
 
 /// Peer links (`keeptalking/peer/2`): dialling, accepting, a pump per lane
-/// that drains member queues, reading lane and blob streams, hellos, blob
-/// transfers, and what happens when a link closes or loses its paths.
+/// that drains member queues, reading lane streams, hellos, and what happens
+/// when a link closes or loses its paths.
 extension KeepTalkingIrohTransportHost {
     typealias LinkKind = KeepTalkingIrohLinkTable.Kind
 
     // MARK: - Dialling
 
-    /// Dials `endpointID` when a link is wanted (its room is on the mesh, or
-    /// something demands one), it's our turn and backoff allows; the other
-    /// side waits for us.
+    /// Dials `endpointID` when a link is wanted (its room is on the mesh), it's
+    /// our turn and backoff allows; the other side waits for us.
     func ensureLink(to endpointID: Data, kind: LinkKind) {
         let now = clock.now
         let token = state.withLockedValue { state -> UInt64? in
@@ -179,7 +178,7 @@ extension KeepTalkingIrohTransportHost {
         }
         if let replaced = outcome.replaced { Self.tearDown(replaced, reason: "superseded") }
 
-        // Two long-lived lanes plus bulk and blob streams in flight.
+        // Two long-lived lanes plus a stream per bulk frame in flight.
         try? connection.setMaxConcurrentUniStreams(count: 64)
         let watcher = LinkPathWatcher(host: self, endpointID: endpointID, stableID: stableID)
         let watch = connection.watchPathEvents(callback: watcher)
@@ -291,7 +290,7 @@ extension KeepTalkingIrohTransportHost {
             else { throw HostError.malformedFrame }
             switch type {
                 case .lane(let lane):
-                    while let prefix = try await Self.readPrefixOrEnd(recv) {
+                    while let prefix = try await KeepTalkingIrohFraming.readPrefixOrEnd(recv) {
                         let proven = state.withLockedValue { $0.membership.isMember(endpointID) }
                         guard
                             let length = KeepTalkingIrohPeerFrame.bodyLength(fromPrefix: prefix, proven: proven)
@@ -300,20 +299,6 @@ extension KeepTalkingIrohTransportHost {
                         handlePeerFrame(body, from: endpointID)
                         if lane == .bulk { return }
                     }
-                case .blob:
-                    let topic = try await recv.readExact(size: UInt32(KeepTalkingIrohSFUFrame.topicLength))
-                    let route = state.withLockedValue { state -> (KeepTalkingIrohAttachment, UUID)? in
-                        guard let sink = state.attachments[topic]?.sink,
-                            let nodeID = state.membership.nodeID(for: endpointID, in: topic)
-                        else { return nil }
-                        return (sink, nodeID)
-                    }
-                    // Only members of the topic may hand us blob bytes.
-                    guard let route else {
-                        try? await recv.stop(errorCode: 1)
-                        return
-                    }
-                    route.0.deliverBlobStream(KeepTalkingIrohBlobStream.Reader(recv), from: route.1)
             }
         } catch {
             // A broken long-lived lane leaves the peer's writes going nowhere:
@@ -324,15 +309,6 @@ extension KeepTalkingIrohTransportHost {
                 try? connection.close(errorCode: 1, reason: Data("read failed".utf8))
             }
         }
-    }
-
-    /// The next 4-byte length prefix, or nil when the stream ended cleanly
-    /// between frames.
-    static func readPrefixOrEnd(_ recv: RecvStream) async throws -> Data? {
-        let first = try await recv.read(sizeLimit: 4)
-        if first.isEmpty { return nil }
-        if first.count == 4 { return first }
-        return first + (try await recv.readExact(size: UInt32(4 - first.count)))
     }
 
     private func datagramLoop(_ endpointID: Data, connection: Connection) async {

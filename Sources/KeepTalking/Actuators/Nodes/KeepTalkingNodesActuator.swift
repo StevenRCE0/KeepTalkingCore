@@ -108,13 +108,13 @@ public enum KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation(.public)
-    private static func lure(
+    private static func adoptPeerKey(
         _ kt: KeepTalkingClientContext,
         node sourceNodeID: UUID,
         publicKey: String,
         overwrite: Bool = false
     ) async throws {
-        try await KeepTalkingNodesActuator.lure(
+        try await KeepTalkingNodesActuator.adoptPeerKey(
             node: sourceNodeID,
             publicKey: publicKey,
             localNodeID: kt.config.node,
@@ -307,6 +307,7 @@ public enum KeepTalkingNodesActuator {
         in context: KeepTalkingContext,
         to nodes: [KeepTalkingNode]? = nil
     ) async throws {
+        kt.runtime.direct?.localStateChanged()
         let statusesByRecipient = try await qualifiedNodeStatuses(
             kt,
             in: context,
@@ -363,6 +364,11 @@ public enum KeepTalkingNodesActuator {
         _ status: KeepTalkingNodeStatus,
         sealed: Bool = false
     ) async throws {
+        if let sender = status.node.id,
+            try await isOwnedDevice(sender, localNodeID: kt.config.node, on: kt.localStore.database)
+        {
+            return
+        }
         guard kt.nodeStatusWatermarks.admit(status) else {
             kt.client.debug(
                 "dropped stale node status node=\(status.node.id?.uuidString.lowercased() ?? "unknown")"
@@ -454,7 +460,7 @@ public enum KeepTalkingNodesActuator {
 
         if !grantsForLocal.isEmpty {
             switch incomingRelation.relationship {
-                case .pending, .preTrusted:
+                case .pending:
                     incomingRelation.relationship = .trusted([statusContext])
                     try await incomingRelation.save(on: database)
                 case .trusted(let existingContexts):

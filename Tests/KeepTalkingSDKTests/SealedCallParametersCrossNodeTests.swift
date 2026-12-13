@@ -51,10 +51,10 @@ struct SealedCallParametersCrossNodeTests {
         let bPub = try await KeepTalkingNodesActuator.trust(
             node: a.id, localNode: b.node, keychain: b.keychain
         )(b.store.database)
-        try await KeepTalkingNodesActuator.lure(
+        try await KeepTalkingNodesActuator.adoptPeerKey(
             node: b.id, publicKey: bPub, localNodeID: a.id, overwrite: true
         )(a.store.database)
-        try await KeepTalkingNodesActuator.lure(
+        try await KeepTalkingNodesActuator.adoptPeerKey(
             node: a.id, publicKey: aPub, localNodeID: b.id, overwrite: true
         )(b.store.database)
     }
@@ -114,7 +114,7 @@ struct SealedCallParametersCrossNodeTests {
         let callerPub = try await KeepTalkingNodesActuator.trust(
             node: hostID, localNode: caller.node, keychain: caller.keychain
         )(caller.store.database)
-        try await KeepTalkingNodesActuator.lure(
+        try await KeepTalkingNodesActuator.adoptPeerKey(
             node: callerID, publicKey: callerPub, localNodeID: hostID,
             overwrite: true
         )(host.store.database)
@@ -142,7 +142,7 @@ struct SealedCallParametersCrossNodeTests {
         _ = try await mintHostRelation(createdAt: Date(timeIntervalSince1970: 2000))
 
         // The caller only knows the host's OLDER public key, so it seals against it.
-        try await KeepTalkingNodesActuator.lure(
+        try await KeepTalkingNodesActuator.adoptPeerKey(
             node: hostID, publicKey: hostPubOld, localNodeID: callerID,
             overwrite: true
         )(caller.store.database)

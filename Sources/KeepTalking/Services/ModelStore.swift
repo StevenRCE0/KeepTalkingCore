@@ -271,6 +271,11 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             CreateKeepTalkingWorkspaceResourcesMigration(),
             CreateKeepTalkingWorkspaceStagesMigration(),
             CreateKeepTalkingBlobClaimsMigration(),
+            CreateKeepTalkingDirectTransactionsMigration(),
+            RetireDirectPeerInterimMigration(),
+            DeleteOrphanTranscriptLinesMigration(),
+            CreateKeepTalkingPeerIntentsMigration(),
+            RetireTrustInvitationsMigration(),
             to: databaseID
         )
     }

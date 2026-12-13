@@ -25,8 +25,7 @@ import Logging
 /// - **Mesh** — iroh connections (`keeptalking/peer/2`), one per remote
 ///   endpoint however many topics we share. They start on the relay and go
 ///   direct when hole punching works; the lower id dials. Rooms on the mesh
-///   dial every member; rooms on the SFU open peer links only on demand
-///   (blob transfers).
+///   dial every member; rooms on the SFU open no peer links.
 /// - **Bluetooth** — optional, on the process-wide Bluetooth-only endpoint
 ///   (`KeepTalkingIrohBluetoothRadio`), lent to one host at a time. Its
 ///   handshakes must run over Bluetooth, so it can't share the relay
@@ -148,7 +147,6 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         return key
     }
 
-    static let linkDemand: Duration = .seconds(120)
     static let queueBudget = 16 << 20
     static let maxEvents = 300
     static let bluetoothStartAfter: Duration = .seconds(3)
@@ -276,7 +274,8 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         _ sink: KeepTalkingIrohAttachment,
         topic: KeepTalkingIrohTopic,
         nodeID: UUID,
-        secret: Data
+        secret: Data,
+        policy: DeliveryPolicy? = nil
     ) throws {
         let (myID, bluetoothID) = try state.withLockedValue { state -> (Data, Data?) in
             guard !state.isShutDown, let myID = state.myEndpointID else { throw HostError.stopped }
@@ -297,6 +296,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             let joined = state.membership.contexts[topic.topic]?.joined ?? false
             let previous = state.attachments[topic.topic]
             var attachment = Attachment(sink: sink, topic: topic, nodeID: nodeID, blob: blob)
+            attachment.policy = policy
             if let previous { attachment.inheritCounters(from: previous) }
             state.attachments[topic.topic] = attachment
             state.bluetooth.strangers = []
@@ -671,6 +671,7 @@ extension KeepTalkingIrohTransportHost {
         let topic: KeepTalkingIrohTopic
         let nodeID: UUID
         let blob: Data
+        var policy: DeliveryPolicy?
         var meshPublished = 0
         var sfuPublished = 0
         var meshReceived = 0
@@ -721,7 +722,6 @@ extension KeepTalkingIrohTransportHost {
         var table = KeepTalkingIrohLinkTable()
         var io: [Data: LinkIO] = [:]
         var outbound = KeepTalkingIrohOutbound(budget: KeepTalkingIrohTransportHost.queueBudget)
-        var demand: [Data: Instant] = [:]
         var sfu = SFUState()
         var bluetooth = BluetoothState()
         #if canImport(Network)
@@ -758,7 +758,7 @@ extension KeepTalkingIrohTransportHost {
         /// Where `topic`'s traffic goes now.
         func route(for topic: Data) -> Route? {
             KeepTalkingIrohDelivery.route(
-                policy,
+                attachments[topic]?.policy ?? policy,
                 sfuUsable: sfuUsable(for: topic),
                 members: membership.contexts[topic]?.members.count ?? 0
             )
@@ -771,8 +771,8 @@ extension KeepTalkingIrohTransportHost {
         }
 
         /// Whether to dial `endpointID` (a member's network or Bluetooth id,
-        /// or a nearby device): its room is on the mesh, something demands a
-        /// link, or it's a nearby device whose hello we haven't seen.
+        /// or a nearby device): its room is on the mesh, or it's a nearby
+        /// device whose hello we haven't seen.
         func wantsDial(_ endpointID: Data, now: Instant) -> Bool {
             guard isWanted(endpointID) else { return false }
             let mains = membership.mains(for: endpointID)
@@ -782,7 +782,6 @@ extension KeepTalkingIrohTransportHost {
                 return false
             }
             if bluetooth.nearby[endpointID] != nil, !bluetooth.strangers.contains(endpointID) { return true }
-            if mains.contains(where: { (demand[$0] ?? now) > now }) { return true }
             return !mains.isDisjoint(with: meshMembers)
         }
 
@@ -903,6 +902,26 @@ extension KeepTalkingIrohTransportHost: KeepTalkingTransportMultiplexer {
             try await start()
             let attachment = KeepTalkingIrohAttachment(host: self, room: room, events: events)
             try attach(attachment, topic: attachment.topic, nodeID: room.nodeID, secret: room.secret)
+            return attachment
+        } catch HostError.stopped {
+            throw KeepTalkingTransportError.unavailable
+        }
+    }
+
+    func attachPair(
+        _ room: KeepTalkingTransportPairRoom,
+        events: @escaping KeepTalkingTransportPairEventHandler
+    ) async throws -> any KeepTalkingTransportPairAttachment {
+        do {
+            try await start()
+            let attachment = KeepTalkingIrohAttachment(host: self, pairRoom: room, events: events)
+            try attach(
+                attachment,
+                topic: attachment.topic,
+                nodeID: room.localNodeID,
+                secret: attachment.room.secret,
+                policy: .preferSFU
+            )
             return attachment
         } catch HostError.stopped {
             throw KeepTalkingTransportError.unavailable

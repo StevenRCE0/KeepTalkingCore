@@ -110,7 +110,7 @@ One check runs *before* the row exists: content larger than `KeepTalkingMessageL
 
 ### Tearing down
 
-``KeepTalkingClient/disconnect()`` is synchronous and cheap, because it only detaches this context's room: the shared transport, and every other context on it, stays up. It fails pending action calls, catalog requests, and context-sync requests with `KeepTalkingClientError.clientDisconnected`, cancels the connection's tasks, and detaches. By the time it returns the `lifecycle` signal reads `idle`, so a following ``KeepTalkingClient/connect()`` can start at once. Calling it on an idle client does nothing.
+``KeepTalkingClient/disconnect()`` is synchronous and cheap, because it only detaches this context's room: the shared transport, and every other context on it, stays up. It fails pending context-sync requests with `KeepTalkingClientError.clientDisconnected`, cancels the connection's tasks, and detaches. Action calls and catalog requests don't ride the room, so they carry on: they fail only when the identity's ``KeepTalkingPeerClient`` stops. By the time it returns the `lifecycle` signal reads `idle`, so a following ``KeepTalkingClient/connect()`` can start at once. Calling it on an idle client does nothing.
 
 The transport is torn down separately, by whoever owns it. Call ``KeepTalkingIrohTransportHost/shutdown()`` once the process no longer needs the network, after disconnecting the clients on it: shutting the host down under an attached client leaves that client unable to send.
 

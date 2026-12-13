@@ -3,7 +3,7 @@ import Foundation
 
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation(.public)
-    private static func stageAliasPermissionWithTrustInvitation(
+    private static func stageAliasPermission(
         _ kt: KeepTalkingClientContext,
         contextID: UUID,
         aliasID: UUID,
@@ -13,7 +13,7 @@ extension KeepTalkingNodesActuator {
     ) async throws {
         let selfNode = try await requireNode(kt.config.node)(kt)
 
-        try await KeepTalkingNodesActuator.stageAliasPermissionWithTrustInvitation(
+        try await KeepTalkingNodesActuator.stageAliasPermission(
             contextID: contextID,
             aliasID: aliasID,
             toNodeID: toNodeID,

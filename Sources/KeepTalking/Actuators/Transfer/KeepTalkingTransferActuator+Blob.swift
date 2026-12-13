@@ -3,7 +3,8 @@ import FluentKit
 import Foundation
 
 extension KeepTalkingTransferActuator {
-    static let blobStreamChunkSize = 128 * 1024
+    static let maxBlobChunksPerPull = 16
+    static let blobStallCheck: Duration = .seconds(2)
 
     @KeepTalkingOperation
     private static func upsertBlobRecord(
@@ -229,13 +230,14 @@ extension KeepTalkingTransferActuator {
                     from: envelope.sender,
                     in: envelope.context
                 )
-            case .pull(let item, let offset):
+            case .pull(let item, let offset, let count):
                 kt.client.trackBackgroundTask { [weak client = kt.client] in
                     guard !Task.isCancelled, let client else { return }
                     await servePull(
                         client.context,
                         item,
                         offset: offset,
+                        count: count,
                         to: envelope.sender,
                         in: envelope.context
                     )
@@ -245,17 +247,6 @@ extension KeepTalkingTransferActuator {
                     return
                 }
                 await kt.blobPulls.finish(blobID)
-            case .unavailable(.oneTimeBlob(let transferID)):
-                guard
-                    await kt.oneTimeBlobAssembler.isPulling(
-                        transferID,
-                        from: envelope.sender
-                    )
-                else { return }
-                await kt.oneTimeBlobAssembler.pullFailed(
-                    transferID,
-                    error: KeepTalkingOneTimeBlobError.unavailable(transferID)
-                )
         }
     }
 
@@ -270,7 +261,14 @@ extension KeepTalkingTransferActuator {
             guard (try? await isBlobReady(blobID: blobID)(kt)) == true,
                 let record = try? await blobRecord(for: blobID)(kt)
             else { continue }
-            offered.append(.init(item: .attachment(blobID: blobID), byteCount: record.byteCount))
+            offered.append(
+                .init(
+                    item: .attachment(blobID: blobID),
+                    byteCount: record.byteCount,
+                    mimeType: record.mimeType,
+                    pathExtension: blobPathExtension(from: record.relativePath)
+                )
+            )
         }
         guard !offered.isEmpty else { return }
         try? sendEnvelope(
@@ -291,27 +289,67 @@ extension KeepTalkingTransferActuator {
     ) async {
         for offer in offered {
             guard case .attachment(let blobID) = offer.item,
-                (try? await isBlobReady(blobID: blobID)(kt)) == false,
-                await kt.blobPulls.claim(blobID, from: holder)
+                (try? await isBlobReady(blobID: blobID)(kt)) == false
             else { continue }
-            kt.connection.expectBlobStream(from: holder)
-            do {
-                try sendEnvelope(
-                    KeepTalkingBlobTransferEnvelope(
-                        context: contextID,
-                        sender: kt.config.node,
-                        recipient: holder,
-                        step: .pull(
-                            offer.item,
-                            offset: partialByteCount(kt, blobID: blobID)
-                        )
-                    )
-                )(kt)
-            } catch {
-                await kt.blobPulls.finish(blobID)
-                kt.client.debug(
-                    "blob pull failed blob=\(blobID) error=\(error.localizedDescription)"
+            guard offer.byteCount > 0 else {
+                do {
+                    try await storeReceivedBlob(kt, blobID, offer: offer)
+                } catch {
+                    kt.client.debug("blob store failed blob=\(blobID) error=\(error.localizedDescription)")
+                }
+                continue
+            }
+            let partial = partialByteCount(kt, blobID: blobID)
+            let offset = partial < offer.byteCount ? partial : 0
+            guard let window = await kt.blobPulls.begin(blobID, offer: offer, from: holder, offset: offset) else {
+                continue
+            }
+            if offset == 0 { try? kt.blobStore.removePartial(blobID: blobID) }
+            requestBlobWindow(kt, offer.item, window, from: holder, in: contextID)
+            watchBlobPull(kt, blobID, item: offer.item, from: holder, in: contextID)
+        }
+    }
+
+    private static func requestBlobWindow(
+        _ kt: KeepTalkingClientContext,
+        _ item: KeepTalkingBlobTransferEnvelope.Item,
+        _ window: KeepTalkingBlobPullTracker.Window,
+        from holder: UUID,
+        in contextID: UUID
+    ) {
+        do {
+            try sendEnvelope(
+                KeepTalkingBlobTransferEnvelope(
+                    context: contextID,
+                    sender: kt.config.node,
+                    recipient: holder,
+                    step: .pull(item, offset: window.offset, count: window.count)
                 )
+            )(kt)
+        } catch {
+            kt.client.debug("blob pull failed item=\(item) error=\(error.localizedDescription)")
+        }
+    }
+
+    private static func watchBlobPull(
+        _ kt: KeepTalkingClientContext,
+        _ blobID: String,
+        item: KeepTalkingBlobTransferEnvelope.Item,
+        from holder: UUID,
+        in contextID: UUID
+    ) {
+        kt.client.trackBackgroundTask { [weak client = kt.client] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: blobStallCheck)
+                guard let kt = client?.context else { return }
+                switch await kt.blobPulls.checkStall(blobID, from: holder) {
+                    case nil, .gaveUp?:
+                        return
+                    case .moving?:
+                        continue
+                    case .retry(let window)?:
+                        requestBlobWindow(kt, item, window, from: holder, in: contextID)
+                }
             }
         }
     }
@@ -328,47 +366,15 @@ extension KeepTalkingTransferActuator {
         _ kt: KeepTalkingClientContext,
         _ item: KeepTalkingBlobTransferEnvelope.Item,
         offset: Int,
+        count: Int,
         to requester: UUID,
         in contextID: UUID
     ) async {
-        do {
-            switch item {
-                case .attachment(let blobID):
-                    guard (try? await isBlobReady(blobID: blobID)(kt)) == true,
-                        let record = try await blobRecord(for: blobID)(kt),
-                        let relativePath = record.relativePath
-                    else { throw KeepTalkingBlobStoreError.blobNotFound(blobID) }
-                    try await streamAttachmentBlob(
-                        kt,
-                        kt.blobStore.fileURL(forRelativePath: relativePath),
-                        header: KeepTalkingBlobStreamHeader(
-                            item: item,
-                            offset: offset,
-                            byteCount: record.byteCount,
-                            mimeType: record.mimeType,
-                            pathExtension: blobPathExtension(from: relativePath)
-                        ),
-                        to: requester
-                    )
-                case .oneTimeBlob(let transferID):
-                    guard
-                        let entry = await kt.oneTimeBlobOutbox.entry(
-                            for: transferID,
-                            requester: requester
-                        )
-                    else {
-                        throw KeepTalkingOneTimeBlobError.unavailable(transferID)
-                    }
-                    try await streamOneTimeBlob(
-                        entry,
-                        transferID: transferID,
-                        fromChunk: offset
-                    )(kt)
-            }
-        } catch {
-            kt.client.debug(
-                "blob serve failed item=\(item) to=\(requester.uuidString.prefix(8)) error=\(error.localizedDescription)"
-            )
+        guard case .attachment(let blobID) = item else { return }
+        guard (try? await isBlobReady(blobID: blobID)(kt)) == true,
+            let record = try? await blobRecord(for: blobID)(kt),
+            let relativePath = record.relativePath
+        else {
             try? sendEnvelope(
                 KeepTalkingBlobTransferEnvelope(
                     context: contextID,
@@ -377,65 +383,80 @@ extension KeepTalkingTransferActuator {
                     step: .unavailable(item)
                 )
             )(kt)
+            return
         }
-    }
-
-    private static func streamAttachmentBlob(
-        _ kt: KeepTalkingClientContext,
-        _ fileURL: URL,
-        header: KeepTalkingBlobStreamHeader,
-        to requester: UUID
-    ) async throws {
-        let handle = try FileHandle(forReadingFrom: fileURL)
-        defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(max(header.offset, 0)))
-        let writer = try await kt.connection.openBlobStream(
-            to: requester,
-            header: try JSONEncoder().encode(header)
-        )
         do {
-            while let chunk = try handle.read(upToCount: blobStreamChunkSize), !chunk.isEmpty {
-                try await writer.write(chunk)
+            let handle = try FileHandle(forReadingFrom: kt.blobStore.fileURL(forRelativePath: relativePath))
+            defer { try? handle.close() }
+            let first = max(offset, 0)
+            try handle.seek(toOffset: UInt64(first))
+            for index in 0..<min(max(count, 0), maxBlobChunksPerPull) {
+                guard let data = try handle.read(upToCount: KeepTalkingBlobPullTracker.chunkSize), !data.isEmpty
+                else { return }
+                try sendEnvelope(
+                    KeepTalkingBlobChunkEnvelope(
+                        context: contextID,
+                        sender: kt.config.node,
+                        recipient: requester,
+                        item: item,
+                        offset: first + index * KeepTalkingBlobPullTracker.chunkSize,
+                        data: data
+                    )
+                )(kt)
             }
-            try await writer.finish()
         } catch {
-            writer.cancel()
-            throw error
+            kt.client.debug(
+                "blob serve failed item=\(item) to=\(requester.uuidString.prefix(8)) error=\(error.localizedDescription)"
+            )
         }
     }
 
     @KeepTalkingOperation
-    private static func handleIncomingBlobStream(
+    private static func handleBlobChunk(
         _ kt: KeepTalkingClientContext,
-        _ reader: any KeepTalkingBlobStreamReader,
-        from holder: UUID
+        _ chunk: KeepTalkingBlobChunkEnvelope
     ) async {
-        guard
-            let header = try? JSONDecoder().decode(
-                KeepTalkingBlobStreamHeader.self,
-                from: reader.header
-            )
-        else {
-            reader.cancel()
-
+        guard chunk.sender != kt.config.node, chunk.recipient == kt.config.node,
+            case .attachment(let blobID) = chunk.item
+        else { return }
+        let store = kt.blobStore
+        let receipt: KeepTalkingBlobPullTracker.Receipt?
+        do {
+            receipt = try await kt.blobPulls.receive(
+                blobID,
+                offset: chunk.offset,
+                data: chunk.data,
+                from: chunk.sender
+            ) { data in
+                try store.appendPartial(data: data, blobID: blobID)
+            }
+        } catch {
+            kt.client.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
             return
         }
-        switch header.item {
-            case .attachment(let blobID):
-                await receiveAttachmentBlob(
-                    kt,
-                    blobID,
-                    header: header,
-                    reader: reader,
-                    from: holder
-                )
-            case .oneTimeBlob(let transferID):
-                await receiveOneTimeBlob(
-                    transferID,
-                    header: header,
-                    reader: reader,
-                    from: holder
-                )(kt)
+        guard let receipt else { return }
+        do {
+            guard !receipt.isComplete else {
+                try await storeReceivedBlob(kt, blobID, offer: receipt.offer)
+                return
+            }
+            try await upsertBlobRecord(
+                blobID: blobID,
+                relativePath: nil,
+                availability: .partial,
+                mimeType: receipt.offer.mimeType ?? "application/octet-stream",
+                byteCount: receipt.offer.byteCount,
+                receivedBytes: receipt.received
+            )(kt)
+            let step = max(KeepTalkingBlobPullTracker.chunkSize, receipt.offer.byteCount / 100)
+            if receipt.previous == 0 || receipt.received / step != receipt.previous / step {
+                kt.client.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
+            }
+            if let next = receipt.next {
+                requestBlobWindow(kt, chunk.item, next, from: chunk.sender, in: chunk.context)
+            }
+        } catch {
+            kt.client.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
         }
     }
 }

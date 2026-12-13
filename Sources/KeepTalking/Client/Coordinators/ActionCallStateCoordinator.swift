@@ -1,8 +1,8 @@
 import Foundation
 import NIOConcurrencyHelpers
 
-/// Coordinates pending and in-flight action calls, action-call acknowledgements,
-/// remote action-catalog queries (including early-arrival buffering), and cancellations.
+/// Coordinates pending and in-flight action calls, action-call acknowledgements
+/// (including early-arrival buffering), and cancellations.
 final class ActionCallStateCoordinator: Sendable {
     enum IncomingDecision: Sendable {
         case cancelledBeforeArrival
@@ -26,9 +26,6 @@ final class ActionCallStateCoordinator: Sendable {
         var completedIncoming = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
         var incomingCallers: [UUID: UUID] = [:]
         var cancelledBeforeArrival = BoundedMap<UUID, UUID>(capacity: 256)
-
-        var pendingCatalogResults: [UUID: CheckedContinuation<KeepTalkingActionCatalogResult, Error>] = [:]
-        var receivedCatalogResults = BoundedMap<UUID, KeepTalkingActionCatalogResult>(capacity: 32)
     }
 
     private let state = NIOLockedValueBox(State())
@@ -209,84 +206,23 @@ final class ActionCallStateCoordinator: Sendable {
         }
     }
 
-    // MARK: - Action catalog queries
-
-    func registerCatalogWaiter(
-        requestID: UUID,
-        continuation: CheckedContinuation<KeepTalkingActionCatalogResult, Error>
-    ) {
-        let outcome = state.withLockedValue {
-            state -> WaiterRegistration<KeepTalkingActionCatalogResult> in
-            if let cached = state.receivedCatalogResults.removeValue(forKey: requestID) {
-                return .cached(cached)
-            }
-            if Task.isCancelled {
-                return .cancelled
-            }
-            state.pendingCatalogResults[requestID] = continuation
-            return .pending
-        }
-        switch outcome {
-            case .cached(let cached):
-                continuation.resume(returning: cached)
-            case .cancelled:
-                continuation.resume(throwing: CancellationError())
-            case .pending:
-                break
-        }
-    }
-
-    func resolveCatalogResult(_ result: KeepTalkingActionCatalogResult) -> Bool {
-        let continuation = state.withLockedValue {
-            state -> CheckedContinuation<KeepTalkingActionCatalogResult, Error>? in
-            if let continuation = state.pendingCatalogResults.removeValue(forKey: result.requestID) {
-                return continuation
-            }
-            state.receivedCatalogResults.set(result, forKey: result.requestID)
-            return nil
-        }
-        guard let continuation else {
-            return false
-        }
-        continuation.resume(returning: result)
-        return true
-    }
-
-    func failCatalogRequest(requestID: UUID, error: Error) {
-        let continuation = state.withLockedValue {
-            $0.pendingCatalogResults.removeValue(forKey: requestID)
-        }
-        continuation?.resume(throwing: error)
-    }
-
     // MARK: - Disconnect cleanup
 
     func failAllPending(error: Error) {
-        let (
-            pendingResults,
-            pendingAcknowledgements,
-            pendingCatalogResults,
-            inFlightTasks
-        ) = state.withLockedValue { state in
+        let (pendingResults, pendingAcknowledgements, inFlightTasks) = state.withLockedValue { state in
             let results = Array(state.pendingResults.values)
             let acks = Array(state.pendingAcknowledgements.values)
-            let catalogResults = Array(state.pendingCatalogResults.values)
             let tasks = Array(state.inFlightIncoming.values)
             state.pendingResults.removeAll()
             state.pendingAcknowledgements.removeAll()
             state.receivedResults.removeAll()
             state.receivedAcknowledgements.removeAll()
-            state.pendingCatalogResults.removeAll()
-            state.receivedCatalogResults.removeAll()
-            return (results, acks, catalogResults, tasks)
+            return (results, acks, tasks)
         }
         for continuation in pendingResults {
             continuation.resume(throwing: error)
         }
         for continuation in pendingAcknowledgements {
-            continuation.resume(throwing: error)
-        }
-        for continuation in pendingCatalogResults {
             continuation.resume(throwing: error)
         }
         for task in inFlightTasks {

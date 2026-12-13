@@ -115,14 +115,6 @@ final class KeepTalkingClientConnection: Sendable {
         try attachment().sendDatagram(datagram)
     }
 
-    func openBlobStream(to node: UUID, header: Data) async throws -> any KeepTalkingBlobStreamWriter {
-        try await attachment().openBlobStream(to: node, header: header)
-    }
-
-    func expectBlobStream(from node: UUID) {
-        try? attachment().expectBlobStream(from: node)
-    }
-
     /// The room's status now; `.offline` when not attached.
     func transportStatus() -> KeepTalkingTransportStatus {
         (try? attachment().status()) ?? .offline
@@ -168,10 +160,7 @@ final class KeepTalkingClientConnection: Sendable {
     /// Events from one attachment, tagged with the generation that attached
     /// it: anything from a superseded attachment is dropped.
     private func handle(_ event: KeepTalkingTransportEvent, generation: UInt64) {
-        guard isConnectionLifecycleActive(generation) else {
-            if case .blobStream(let reader, _) = event { reader.cancel() }
-            return
-        }
+        guard isConnectionLifecycleActive(generation) else { return }
         switch event {
             case .envelope(let envelope, let from):
                 if let from { noteReachable(from, generation: generation) }
@@ -184,14 +173,6 @@ final class KeepTalkingClientConnection: Sendable {
             case .datagram(let datagram):
                 guard let client = currentClient else { return }
                 _ = client.activeVoiceSession?.receiveDatagram(datagram)
-            case .blobStream(let reader, let from):
-                noteReachable(from, generation: generation)
-                let scheduled = trackEventTask(generation: generation, onDrop: { reader.cancel() }) { kt in
-                    await KeepTalkingTransferActuator.handleIncomingBlobStream(reader, from: from)(kt)
-                }
-                if scheduled == nil {
-                    reader.cancel()
-                }
             case .peerConnected(let node):
                 noteReachable(node, generation: generation)
             case .peerRerouted(let node):

@@ -10,7 +10,6 @@ import Foundation
 
 public enum KeepTalkingRelationship: Codable, Sendable, Equatable {
     case pending
-    case preTrusted([KeepTalkingContext])
     case owner
     case trusted([KeepTalkingContext])
     case trustedInAllContext
@@ -19,7 +18,7 @@ public enum KeepTalkingRelationship: Codable, Sendable, Equatable {
         switch self {
             case .owner, .trusted, .trustedInAllContext:
                 return true
-            case .pending, .preTrusted:
+            case .pending:
                 return false
         }
     }
@@ -31,7 +30,7 @@ public enum KeepTalkingRelationship: Codable, Sendable, Equatable {
             case .trusted(let contexts):
                 guard let context else { return false }
                 return contexts.contains(context)
-            case .pending, .preTrusted:
+            case .pending:
                 return false
         }
     }
@@ -40,17 +39,8 @@ public enum KeepTalkingRelationship: Codable, Sendable, Equatable {
         switch self {
             case .owner, .trustedInAllContext:
                 return true
-            case .trusted:
-                // Trusted elsewhere: the pending invitation can't be folded
-                // into a trusted relation the way `.preTrusted` folds it, so
-                // any context stages. The grant stays inert until the
-                // handshake extends trust here — execution asks `allows`.
+            case .trusted, .pending:
                 return context != nil
-            case .preTrusted(let contexts):
-                guard let context else { return false }
-                return contexts.contains(context)
-            case .pending:
-                return false
         }
     }
 }
@@ -115,7 +105,6 @@ extension KeepTalkingRelationship {
             case .owner: 4
             case .trustedInAllContext: 3
             case .trusted: 2
-            case .preTrusted: 1
             case .pending: 0
         }
     }

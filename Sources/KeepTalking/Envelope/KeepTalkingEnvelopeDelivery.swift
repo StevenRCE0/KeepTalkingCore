@@ -26,41 +26,38 @@ extension KeepTalkingEnvelopeKind {
     public var delivery: KeepTalkingEnvelopeDelivery {
         switch self {
             case .p2pPresence,
-                .trustAccept,
-                .trustComplete,
-                .trustReject,
                 .voiceCallStarted,
                 .voiceCallEnded,
                 .requestAck,
-                .encryptedRequestAck,
                 .blobTransfer,
                 .workspaceStage,
                 .workspaceViewport,
                 .workspaceCatalog,
-                .workspaceResources:
+                .workspaceResources,
+                .peerInvite,
+                .oneTimeBlob:
                 return .init(lane: .control, isIdempotent: true)
-            case .trustRequest:
-                // A second trust request mints a fresh ephemeral key and
-                // strands the handshake.
-                return .init(lane: .control, isIdempotent: false)
             case .message,
                 .attachment,
                 .voiceCallTranscriptLine,
                 .actionCallRequest,
                 .actionCallResult,
-                .encryptedActionCallRequest,
-                .encryptedActionCallResult,
                 .actionCatalogRequest,
                 .actionCatalogResult,
-                .encryptedActionCatalogRequest,
-                .encryptedActionCatalogResult,
                 .encryptedAgentTurnContinuationResponse,
-                .workspaceDelta:
+                .workspaceDelta,
+                .ownedContextJoinRequest,
+                .ownedContextJoinBundle,
+                .directTransactionSync,
+                .ownedDeviceManage:
                 return .init(lane: .interactive, isIdempotent: true)
             case .node,
                 .nodeStatus,
+                .ownedDeviceState,
                 .encryptedNodeStatus,
-                .contextSync:
+                .contextSync,
+                .oneTimeBlobChunk,
+                .blobChunk:
                 return .init(lane: .bulk, isIdempotent: true)
         }
     }

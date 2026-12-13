@@ -6,7 +6,7 @@ import NIOConcurrencyHelpers
 /// detach: what a client sends through and hears from.
 ///
 /// Every payload is sealed with the room's topic key (`KeepTalkingIrohTopic`):
-/// envelopes as a `KeepTalkingEnvelopePacket`, blob streams chunk by chunk.
+/// envelopes as a `KeepTalkingEnvelopePacket`, blob chunks included.
 /// No context or node id travels in the clear. Inbound frames arrive through
 /// the SFU or a peer link and count only if they open.
 ///
@@ -15,11 +15,18 @@ import NIOConcurrencyHelpers
 /// - links coming up or changing carrier;
 /// - the room's status;
 /// - the room becoming able to take sends.
-final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecked Sendable {
+final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalkingTransportPairAttachment,
+    @unchecked Sendable
+{
     let host: KeepTalkingIrohTransportHost
     let room: KeepTalkingTransportRoom
     let topic: KeepTalkingIrohTopic
-    private let events: KeepTalkingTransportEventHandler
+    private let output: Output
+
+    private enum Output {
+        case context(KeepTalkingTransportEventHandler)
+        case pair(KeepTalkingTransportPairEventHandler)
+    }
 
     private struct State {
         var isAttached = true
@@ -39,7 +46,23 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         self.host = host
         self.room = room
         self.topic = KeepTalkingIrohTopic(contextID: room.contextID, secret: room.secret)
-        self.events = events
+        self.output = .context(events)
+    }
+
+    init(
+        host: KeepTalkingIrohTransportHost,
+        pairRoom: KeepTalkingTransportPairRoom,
+        events: @escaping KeepTalkingTransportPairEventHandler
+    ) {
+        let room = KeepTalkingTransportRoom(
+            contextID: pairRoom.contextID,
+            nodeID: pairRoom.localNodeID,
+            secret: pairRoom.secret
+        )
+        self.host = host
+        self.room = room
+        self.topic = KeepTalkingIrohTopic(contextID: room.contextID, secret: room.secret)
+        self.output = .pair(events)
     }
 
     private var isAttached: Bool {
@@ -54,7 +77,17 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
     /// A detached attachment is silent.
     private func emit(_ event: KeepTalkingTransportEvent) {
         guard isAttached else { return }
-        events(event)
+        switch output {
+            case .context(let events):
+                events(event)
+            case .pair(let events):
+                switch event {
+                    case .readyToSend: events(.readyToSend)
+                    case .statusChanged(let status): events(.statusChanged(status))
+                    case .log(let line): events(.log(line))
+                    case .envelope, .datagram, .peerConnected, .peerRerouted: break
+                }
+        }
     }
 
     private func log(_ message: String) {
@@ -91,6 +124,16 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         state.withLockedValue { $0.envelopesSent += 1 }
     }
 
+    func send(_ frame: Data, lane: KeepTalkingEnvelopeDelivery.Lane) throws {
+        guard isAttached else { throw KeepTalkingTransportError.notAttached }
+        do {
+            try host.publish(.envelope, topic: topic.topic, payload: try topic.seal(frame), to: nil, lane: lane)
+        } catch let error as KeepTalkingIrohTransportHost.HostError {
+            throw Self.transportError(error)
+        }
+        state.withLockedValue { $0.envelopesSent += 1 }
+    }
+
     func sendDatagram(_ datagram: Data) throws {
         guard isAttached else { throw KeepTalkingTransportError.notAttached }
         do {
@@ -99,31 +142,6 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
             throw Self.transportError(error)
         }
         state.withLockedValue { $0.datagramsSent += 1 }
-    }
-
-    /// Opens a blob transfer to `node` on a stream of its own, point to
-    /// point. The header and every chunk are sealed with the topic's key.
-    func openBlobStream(to node: UUID, header: Data) async throws -> any KeepTalkingBlobStreamWriter {
-        guard isAttached else { throw KeepTalkingTransportError.notAttached }
-        let raw: KeepTalkingIrohBlobStream.Writer
-        do {
-            raw = try await host.openBlobStream(topic: topic.topic, to: node)
-        } catch KeepTalkingIrohTransportHost.HostError.noRoute, KeepTalkingIrohTransportHost.HostError.notMember {
-            throw KeepTalkingBlobStreamError.unreachable(node)
-        }
-        let writer = SealedBlobWriter(raw: raw, topic: topic)
-        do {
-            try await writer.write(header)
-        } catch {
-            writer.cancel()
-            throw error
-        }
-        return writer
-    }
-
-    func expectBlobStream(from node: UUID) {
-        guard isAttached else { return }
-        host.expectBlobStream(topic: topic.topic, from: node)
     }
 
     func status() -> KeepTalkingTransportStatus {
@@ -208,6 +226,11 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
             log("unopenable envelope via \(route.rawValue)")
             return
         }
+        if case .pair(let events) = output {
+            state.withLockedValue { $0.envelopesReceived += 1 }
+            events(.frame(opened))
+            return
+        }
         guard let packet = try? JSONDecoder().decode(KeepTalkingEnvelopePacket.self, from: opened) else {
             log("undecodable envelope packet")
             return
@@ -227,26 +250,6 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         guard isAttached else { return }
         state.withLockedValue { $0.datagramsReceived += 1 }
         emit(.datagram(payload))
-    }
-
-    /// An incoming blob transfer from `node`: its first frame is the header.
-    /// A stream whose header doesn't open with our topic's key is dropped.
-    func deliverBlobStream(_ raw: KeepTalkingIrohBlobStream.Reader, from node: UUID) {
-        guard isAttached else {
-            raw.cancel()
-            return
-        }
-        Task {
-            guard let sealed = try? await raw.next(), let header = topic.open(sealed) else {
-                raw.cancel()
-                return
-            }
-            guard isAttached else {
-                raw.cancel()
-                return
-            }
-            emit(.blobStream(SealedBlobReader(header: header, raw: raw, topic: topic), from: node))
-        }
     }
 
     @discardableResult
@@ -269,57 +272,6 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, @unchecke
         if becameSendable { emit(.readyToSend) }
 
         return status
-    }
-}
-
-/// A blob transfer's writer that seals each chunk with the topic's key.
-private final class SealedBlobWriter: KeepTalkingBlobStreamWriter, @unchecked Sendable {
-    private let raw: KeepTalkingIrohBlobStream.Writer
-    private let topic: KeepTalkingIrohTopic
-
-    init(raw: KeepTalkingIrohBlobStream.Writer, topic: KeepTalkingIrohTopic) {
-        self.raw = raw
-        self.topic = topic
-    }
-
-    func write(_ chunk: Data) async throws {
-        try await raw.write(try topic.seal(chunk))
-    }
-
-    func finish() async throws {
-        try await raw.finish()
-    }
-
-    func cancel() {
-        raw.cancel()
-    }
-}
-
-/// A blob transfer's reader that opens each chunk with the topic's key; a
-/// chunk that doesn't open ends the transfer.
-private final class SealedBlobReader: KeepTalkingBlobStreamReader, @unchecked Sendable {
-    let header: Data
-    private let raw: KeepTalkingIrohBlobStream.Reader
-    private let topic: KeepTalkingIrohTopic
-
-    init(header: Data, raw: KeepTalkingIrohBlobStream.Reader, topic: KeepTalkingIrohTopic) {
-        self.header = header
-        self.raw = raw
-        self.topic = topic
-    }
-
-    func next() async throws -> Data? {
-        guard let sealed = try await raw.next() else { return nil }
-        guard let chunk = topic.open(sealed) else {
-            raw.cancel()
-            throw KeepTalkingIrohTransportHost.HostError.malformedFrame
-        }
-
-        return chunk
-    }
-
-    func cancel() {
-        raw.cancel()
     }
 }
 #endif

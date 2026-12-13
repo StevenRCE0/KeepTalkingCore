@@ -182,19 +182,13 @@ public enum KeepTalkingSyncActuator {
             // Side-note push: broadcast, so ignore our own echo.
             case .sideNotesPush(let push):
                 guard push.origin != kt.config.node else { return }
-                if try await KeepTalkingMessagingActuator.mergeSideNotes(
-                    push.sideNotes,
-                    contextID: push.context
-                )(kt) {
-                    await KeepTalkingMessagingActuator.notifySideNotesChanged(push.context)(kt)
-                }
+                try await KeepTalkingMessagingActuator.sideNoteSet(kt, in: push.context)
+                    .merge(push.sideNotes)
             // Tombstone push: broadcast, so ignore our own echo.
             case .messageDeletionsPush(let push):
                 guard push.origin != kt.config.node else { return }
-                try await KeepTalkingMessagingActuator.mergeMessageDeletions(
-                    push.tombstones,
-                    contextID: push.context
-                )(kt)
+                try await KeepTalkingMessagingActuator.messageDeletionSet(kt, in: push.context)
+                    .merge(push.tombstones)
             // Alias push: what a member calls itself here. Broadcast too.
             case .aliasPush(let push):
                 guard push.origin != kt.config.node else { return }

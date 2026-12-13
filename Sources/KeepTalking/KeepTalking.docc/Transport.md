@@ -75,8 +75,6 @@ attach to detach, and offers exactly this:
 
 - send an envelope to the room, or to the envelope's target peer alone;
 - send a lossy datagram to every member reachable now;
-- open a blob stream to one member, and ask for a link to a member a blob is about to
-  come from;
 - report the room's status and traffic counters.
 
 Everything the room observes comes back as one stream of events: an envelope (with the
@@ -165,8 +163,8 @@ one gets one upload per send instead of one per member. Receivers accept both ro
 senders never have to agree on a mode, and a room moves between them as it grows, shrinks,
 or the SFU comes and goes.
 
-A room on the mesh keeps a link to every member. A room on the SFU opens peer links only
-on demand, when a blob transfer needs one.
+A room on the mesh keeps a link to every member. A room on the SFU opens none: everything,
+blob chunks included, goes through the SFU.
 
 ### Lanes
 
@@ -175,14 +173,13 @@ a ``KeepTalkingEnvelopeDelivery`` naming its lane and whether it is idempotent.
 
 | Lane | Carries |
 |---|---|
-| `control` | Presence, the trust handshake, voice call state, acks, blob negotiation. Small and urgent. |
+| `control` | Presence, peer invites, voice call state, call acknowledgements, blob negotiation, one-time blob pulls. Small and urgent. |
 | `interactive` | What a person or an agent waits on: messages, attachment records, transcript lines, action calls and results, action catalogs, turn continuations. |
-| `bulk` | Context sync and node state. |
+| `bulk` | Context sync, node state, and blob chunks, attachment and one-time alike. |
 
 Each lane is its own ordered QUIC stream on every route — to the SFU and on every peer
-link. Control and interactive are long-lived streams; every bulk envelope gets a stream of
-its own, and blob transfers ride streams of their own below all three. QUIC sends them in
-that order of priority. The point is isolation: a context-sync page never holds up a chat
+link. Control and interactive are long-lived streams, and on a peer link every bulk
+envelope gets a stream of its own. QUIC sends them in that order of priority. The point is isolation: a context-sync page never holds up a chat
 message, and neither holds up an ack or a voice heartbeat.
 
 The cost is ordering across lanes and between bulk envelopes, which receivers absorb. Node
@@ -298,8 +295,7 @@ events:
 Liveness is the client's, not the transport's. Every 13 seconds a connected client sends a
 ``KeepTalkingP2PPresencePayload`` to its room. That heartbeat is how members on the SFU,
 which have no link to us, see us at all. Any other traffic counts as well: an envelope a
-link carried from a peer, a link to it coming up, or a blob stream from it marks the peer
-as seen.
+link carried from a peer, or a link to it coming up, marks the peer as seen.
 
 Liveness is **edge-triggered**. A peer counts as online while it was seen within a window
 comfortably wider than three heartbeats (40 seconds), and the interesting event is the
@@ -370,39 +366,33 @@ inbound pushes rather than only during a reconcile.
 
 ### Blob transfer
 
-Blob bytes never ride an envelope, and they are never pushed: every transfer is a *pull* by
-the node that needs the bytes. Negotiation is a ``KeepTalkingBlobTransferEnvelope`` on the
-control lane; the bytes follow on a blob stream of their own, point to point on a peer
-link, never through the SFU. Pulling is what makes this simple. The node missing a blob
-knows exactly what it lacks and how much of it it already has, so each blob comes from one
-holder at a time, a broken transfer resumes where it stopped, and the SFU never carries
-every byte to every member.
+Blob bytes are never pushed: every transfer is a *pull* by the node that needs the bytes.
+Negotiation is a ``KeepTalkingBlobTransferEnvelope`` on the control lane; the bytes follow
+as ``KeepTalkingBlobChunkEnvelope``s on the bulk lane, sent to the puller alone and routed
+like any other envelope — through the SFU when the room uses it, over peer links otherwise.
+Pulling is what makes this simple. The node missing a blob knows exactly what it lacks and
+how much of it it already has, so each blob comes from one holder at a time, a broken
+transfer resumes where it stopped, and no member receives bytes it didn't ask for.
 
 For context attachments, the ``KeepTalkingBlobTransferEnvelope/Step`` goes:
 
 1. `wanted` — a node missing attachment bytes broadcasts their blob IDs to the room.
    Announcements of the same blob are spaced ten seconds apart.
-2. `offer` — each member holding some of them tells the asker, with each blob's size.
-3. `pull` — the asker picks one holder per blob and asks it to stream from an offset: the
-   size of the partial copy it already has. Blobs are content-addressed, so any holder's
-   bytes continue any other's.
-4. The holder opens a blob stream to the puller, or answers `unavailable`. A pull that
-   produced no stream lapses after thirty seconds, so the next offer can claim the blob.
+2. `offer` — each member holding some of them tells the asker, with each blob's size, MIME
+   type and extension.
+3. `pull` — the asker picks one holder per blob and asks it for four 128 KiB chunks from an
+   offset: the size of the partial copy it already has. Blobs are content-addressed, so any
+   holder's bytes continue any other's.
+4. The holder sends those chunks, each with its offset, or answers `unavailable`. The asker
+   asks for more once half of the outstanding chunks have landed.
 
-Before it pulls, the asker tells the transport a stream is coming from that holder. A room
-on the SFU has no peer links, so this asks for one for the next two minutes, and whichever
-side's turn it is dials; the holder waits up to twenty seconds for a link before it gives
-up.
-
-A blob stream's first frame is a header — the item, the starting offset, the blob's total
-size, MIME type, and extension — followed by 128 KiB chunks, each sealed with the room's
-payload key. Finishing the stream completes the transfer; resetting it cancels. Blob
-streams run at the lowest priority and QUIC flow control paces them, so a transfer never
-needs sleeps and never holds up a lane. The receiver reads only streams it pulled, from
-the holder it asked. It appends to the blob's partial file from the header's offset (or
-starts over at zero), then checks the size and that the SHA-256 digest equals the blob ID
-before promoting the file to ready; on a mismatch the partial is discarded and the blob is
-marked missing.
+Chunks can arrive out of order, because each bulk envelope rides a stream of its own on a
+peer link, so the receiver holds one that runs ahead of its partial file until the gap
+fills: the file only ever grows at its end. A pull with no new chunk for two seconds asks
+again from the end of the partial file, and five such checks in a row end it, so a later
+`wanted` can find another holder. Once the partial file reaches the offered size, the
+receiver checks that its SHA-256 digest equals the blob ID before promoting it to ready; on
+a mismatch the partial is discarded and the blob is marked missing.
 
 Storage is content-addressed. ``KeepTalkingBlobStore`` writes `prefix/hash.ext` under a base
 directory, streams incoming bytes into a separate `partial/` file, and promotes the partial
@@ -425,10 +415,14 @@ discarded after use. The holder mints a fresh AES-256-GCM key per transfer, seal
 recipient, and snapshots the file into an outbox, so the bytes the recipient pulls are the
 ones the reference described even if the producer deletes its source; an entry lives ten
 minutes from its last pull. A ``KeepTalkingOneTimeBlobRef`` describing the transfer rides
-inside the action-call request or result. One-time blobs skip `wanted` and `offer`: the node
-whose request or result carried the reference is the holder, so the recipient pulls from it
-as soon as the reference arrives, before anything asks for the file, and a tight agent run
-never waits a round trip it did not have to. Only the recipient may pull.
+inside the action-call request or result. One-time blobs never touch a room: the node whose
+request or result carried the reference is the holder, so the recipient pulls from it over
+the pair's link as soon as the reference arrives, before anything asks for the file, and a
+tight agent run never waits a round trip it did not have to. A pull is a
+``KeepTalkingOneTimeBlobEnvelope`` asking for a window of 128 KB chunks, and the holder
+answers with one ``KeepTalkingOneTimeBlobChunk`` per chunk; the recipient asks for the next
+window while the last one lands. Only the recipient may pull; anyone else gets
+`unavailable`.
 
 Each 128 KiB plaintext chunk is sealed with additional authenticated data binding the
 transfer ID and the chunk index, so a chunk replayed into another slot or moved between
@@ -461,6 +455,42 @@ its own.
 A participant joins on a `voiceCallStarted` or on its first audio; context presence alone
 says a peer is in the chat, not in the call. ``KeepTalkingVoiceSession/PeerState`` reads
 `joined` for a participant in the call and `receiving` while its audio is arriving.
+
+### Direct peer links
+
+Rooms carry a conversation. Traffic between two devices that trust each other rides
+``KeepTalkingPeerClient`` instead: one per identity, beside the rooms rather than inside them.
+Each trusted pair gets endpoints derived from the relation keys the two devices already
+share, so nothing is advertised, and a link proves both keys with a sealed hello and confirm
+before it carries anything. When no direct path comes up, the pair falls back to a room of
+its own on the SFU, sealed the same way.
+
+A link carries only what needs no conversation:
+
+- action calls, their acknowledgements and results, and cancellations;
+- action catalog requests;
+- one-time blob pulls and chunks;
+- an owner's direct transactions and conversation joins, between its own devices.
+
+``KeepTalkingEnvelopeKind/directPeerGate`` names who may send each kind: any trusted peer
+for calls, catalogs and one-time blobs, owner devices alone for transactions and joins.
+Any other kind arriving on a link is refused, and so is a call, acknowledgement or result
+whose caller or target doesn't match the peer at the other end.
+
+Calls still name a context, because grants are scoped to one. The receiving device runs a
+call on that conversation's client, which the host hands over through the executor lookup
+it gives the peer client, creating it if needed without connecting its room. A call naming
+a conversation the device doesn't hold runs on a device-level client, which refuses it.
+The bookkeeping — pending acknowledgements and results, in-flight incoming calls — lives in
+the identity's ``KeepTalkingActionRuntime``, so a conversation disconnecting fails nothing;
+stopping the peer client does. A caller treats a target as reachable while a link to it is
+up or while it is online in the conversation, since sending dials it.
+
+One-time blob chunks are envelopes like any other, on the bulk lane, so they reach the other
+device over whichever carrier drains the pair's queues, the SFU pair room included. Each
+chunk is sealed with the transfer's key and bound to its index, so chunks may arrive in any
+order or twice, as a switch between carriers can cause. A pull that stops making progress
+asks again from its first missing chunk, and gives up after ten seconds without a new one.
 
 ## Topics
 
@@ -520,14 +550,23 @@ says a peer is in the chat, not in the call. ``KeepTalkingVoiceSession/PeerState
 ### Blob Transfer
 
 - ``KeepTalkingBlobTransferEnvelope``
+- ``KeepTalkingBlobChunkEnvelope``
 - ``KeepTalkingBlobStore``
 - ``KeepTalkingBlobStoreError``
 - ``KeepTalkingBlobReferenceIndex``
 - ``KeepTalkingBlobReferenceIndexError``
 - ``KeepTalkingOneTimeBlobRef``
+- ``KeepTalkingOneTimeBlobEnvelope``
+- ``KeepTalkingOneTimeBlobChunk``
 - ``KeepTalkingOneTimeBlobError``
 
 ### Voice
 
 - ``KeepTalkingVoiceActuator``
 - ``KeepTalkingVoiceSession``
+
+### Direct Peer Links
+
+- ``KeepTalkingPeerClient``
+- ``KeepTalkingActionRuntime``
+- ``KeepTalkingDirectPeerGate``

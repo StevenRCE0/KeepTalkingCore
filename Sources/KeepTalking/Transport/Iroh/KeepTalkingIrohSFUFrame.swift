@@ -292,6 +292,15 @@ extension Data {
         ])
     }
 
+    mutating func appendBigEndian(_ value: UInt64) {
+        appendBigEndian(UInt32(value >> 32))
+        appendBigEndian(UInt32(value & 0xFFFF_FFFF))
+    }
+
+    func readBigEndianUInt64(at index: Index) -> UInt64 {
+        UInt64(readBigEndianUInt32(at: index)) << 32 | UInt64(readBigEndianUInt32(at: index + 4))
+    }
+
     func readBigEndianUInt32(at index: Index) -> UInt32 {
         UInt32(self[index]) << 24 | UInt32(self[index + 1]) << 16
             | UInt32(self[index + 2]) << 8 | UInt32(self[index + 3])

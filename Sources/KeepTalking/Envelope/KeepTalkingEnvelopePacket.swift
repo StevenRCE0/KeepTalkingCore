@@ -71,21 +71,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                     try cast(KeepTalkingActionCallResult.self),
                     forKey: .payload
                 )
-            case .encryptedActionCallRequest:
-                try container.encode(
-                    try cast(KeepTalkingEncryptedActionCallRequestEnvelope.self),
-                    forKey: .payload
-                )
-            case .encryptedRequestAck:
-                try container.encode(
-                    try cast(KeepTalkingEncryptedRequestAckEnvelope.self),
-                    forKey: .payload
-                )
-            case .encryptedActionCallResult:
-                try container.encode(
-                    try cast(KeepTalkingEncryptedActionCallResultEnvelope.self),
-                    forKey: .payload
-                )
             case .actionCatalogRequest:
                 try container.encode(
                     try cast(KeepTalkingActionCatalogRequest.self),
@@ -96,16 +81,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                     try cast(KeepTalkingActionCatalogResult.self),
                     forKey: .payload
                 )
-            case .encryptedActionCatalogRequest:
-                try container.encode(
-                    try cast(KeepTalkingEncryptedActionCatalogRequestEnvelope.self),
-                    forKey: .payload
-                )
-            case .encryptedActionCatalogResult:
-                try container.encode(
-                    try cast(KeepTalkingEncryptedActionCatalogResultEnvelope.self),
-                    forKey: .payload
-                )
             case .encryptedAgentTurnContinuationResponse:
                 try container.encode(
                     try cast(KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.self),
@@ -114,26 +89,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
             case .p2pPresence:
                 try container.encode(
                     try cast(KeepTalkingP2PPresencePayload.self),
-                    forKey: .payload
-                )
-            case .trustRequest:
-                try container.encode(
-                    try cast(KeepTalkingTrustRequestPayload.self),
-                    forKey: .payload
-                )
-            case .trustAccept:
-                try container.encode(
-                    try cast(KeepTalkingTrustAcceptPayload.self),
-                    forKey: .payload
-                )
-            case .trustComplete:
-                try container.encode(
-                    try cast(KeepTalkingTrustCompletePayload.self),
-                    forKey: .payload
-                )
-            case .trustReject:
-                try container.encode(
-                    try cast(KeepTalkingTrustRejectPayload.self),
                     forKey: .payload
                 )
             case .voiceCallStarted:
@@ -166,6 +121,24 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 try container.encode(try cast(KeepTalkingWorkspaceCatalogPayload.self), forKey: .payload)
             case .workspaceResources:
                 try container.encode(try cast(KeepTalkingWorkspaceResourcesPayload.self), forKey: .payload)
+            case .ownedContextJoinRequest:
+                try container.encode(try cast(KeepTalkingOwnedContextJoinRequest.self), forKey: .payload)
+            case .ownedContextJoinBundle:
+                try container.encode(try cast(KeepTalkingOwnedContextJoinBundle.self), forKey: .payload)
+            case .directTransactionSync:
+                try container.encode(try cast(KeepTalkingDirectTransactionSyncEnvelope.self), forKey: .payload)
+            case .ownedDeviceState:
+                try container.encode(try cast(KeepTalkingOwnedDeviceState.self), forKey: .payload)
+            case .ownedDeviceManage:
+                try container.encode(try cast(KeepTalkingOwnedDeviceManageEnvelope.self), forKey: .payload)
+            case .peerInvite:
+                try container.encode(try cast(KeepTalkingPeerInviteEnvelope.self), forKey: .payload)
+            case .oneTimeBlob:
+                try container.encode(try cast(KeepTalkingOneTimeBlobEnvelope.self), forKey: .payload)
+            case .oneTimeBlobChunk:
+                try container.encode(try cast(KeepTalkingOneTimeBlobChunk.self), forKey: .payload)
+            case .blobChunk:
+                try container.encode(try cast(KeepTalkingBlobChunkEnvelope.self), forKey: .payload)
         }
     }
 
@@ -234,21 +207,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                     KeepTalkingActionCallResult.self,
                     forKey: .payload
                 )
-            case .encryptedActionCallRequest:
-                return try container.decode(
-                    KeepTalkingEncryptedActionCallRequestEnvelope.self,
-                    forKey: .payload
-                )
-            case .encryptedRequestAck:
-                return try container.decode(
-                    KeepTalkingEncryptedRequestAckEnvelope.self,
-                    forKey: .payload
-                )
-            case .encryptedActionCallResult:
-                return try container.decode(
-                    KeepTalkingEncryptedActionCallResultEnvelope.self,
-                    forKey: .payload
-                )
             case .actionCatalogRequest:
                 return try container.decode(
                     KeepTalkingActionCatalogRequest.self,
@@ -259,16 +217,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                     KeepTalkingActionCatalogResult.self,
                     forKey: .payload
                 )
-            case .encryptedActionCatalogRequest:
-                return try container.decode(
-                    KeepTalkingEncryptedActionCatalogRequestEnvelope.self,
-                    forKey: .payload
-                )
-            case .encryptedActionCatalogResult:
-                return try container.decode(
-                    KeepTalkingEncryptedActionCatalogResultEnvelope.self,
-                    forKey: .payload
-                )
             case .encryptedAgentTurnContinuationResponse:
                 return try container.decode(
                     KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.self,
@@ -277,26 +225,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
             case .p2pPresence:
                 return try container.decode(
                     KeepTalkingP2PPresencePayload.self,
-                    forKey: .payload
-                )
-            case .trustRequest:
-                return try container.decode(
-                    KeepTalkingTrustRequestPayload.self,
-                    forKey: .payload
-                )
-            case .trustAccept:
-                return try container.decode(
-                    KeepTalkingTrustAcceptPayload.self,
-                    forKey: .payload
-                )
-            case .trustComplete:
-                return try container.decode(
-                    KeepTalkingTrustCompletePayload.self,
-                    forKey: .payload
-                )
-            case .trustReject:
-                return try container.decode(
-                    KeepTalkingTrustRejectPayload.self,
                     forKey: .payload
                 )
             case .voiceCallStarted:
@@ -329,6 +257,24 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 return try container.decode(KeepTalkingWorkspaceCatalogPayload.self, forKey: .payload)
             case .workspaceResources:
                 return try container.decode(KeepTalkingWorkspaceResourcesPayload.self, forKey: .payload)
+            case .ownedContextJoinRequest:
+                return try container.decode(KeepTalkingOwnedContextJoinRequest.self, forKey: .payload)
+            case .ownedContextJoinBundle:
+                return try container.decode(KeepTalkingOwnedContextJoinBundle.self, forKey: .payload)
+            case .directTransactionSync:
+                return try container.decode(KeepTalkingDirectTransactionSyncEnvelope.self, forKey: .payload)
+            case .ownedDeviceState:
+                return try container.decode(KeepTalkingOwnedDeviceState.self, forKey: .payload)
+            case .ownedDeviceManage:
+                return try container.decode(KeepTalkingOwnedDeviceManageEnvelope.self, forKey: .payload)
+            case .peerInvite:
+                return try container.decode(KeepTalkingPeerInviteEnvelope.self, forKey: .payload)
+            case .oneTimeBlob:
+                return try container.decode(KeepTalkingOneTimeBlobEnvelope.self, forKey: .payload)
+            case .oneTimeBlobChunk:
+                return try container.decode(KeepTalkingOneTimeBlobChunk.self, forKey: .payload)
+            case .blobChunk:
+                return try container.decode(KeepTalkingBlobChunkEnvelope.self, forKey: .payload)
         }
     }
 }

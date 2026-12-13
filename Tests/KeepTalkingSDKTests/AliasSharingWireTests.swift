@@ -183,7 +183,7 @@ struct AliasSharingWireTests {
 
     // MARK: - Avatars
 
-    @Test("a shared avatar is asked for, offered by its holder and pulled")
+    @Test("a shared avatar is asked for, offered by its holder, and pulled in chunks")
     func avatarIsPulled() async throws {
         let aliceRoom = FakeMultiplexer()
         let bobRoom = FakeMultiplexer()
@@ -229,18 +229,43 @@ struct AliasSharingWireTests {
                     if case .offer = $0.step { return $0.recipient == bob.nodeID }
                     return false
                 })
-            #expect(offer.step == .offer([.init(item: .attachment(blobID: blobID), byteCount: avatar.count)]))
+            #expect(
+                offer.step
+                    == .offer([
+                        .init(
+                            item: .attachment(blobID: blobID),
+                            byteCount: avatar.count,
+                            mimeType: "image/png",
+                            pathExtension: "png"
+                        )
+                    ]))
 
             // …and Bob pulls it from her.
             await withKeepTalkingClient(bob.client.context) { kt in
                 await KeepTalkingTransferActuator.handleBlobTransferEnvelope(offer)(kt)
             }
-            #expect(
-                blobEnvelopes(bobRoom).contains {
-                    guard $0.recipient == alice.nodeID, case .pull(.attachment(blobID: blobID), _) = $0.step
+            let pull = try #require(
+                blobEnvelopes(bobRoom).first {
+                    guard $0.recipient == alice.nodeID, case .pull(.attachment(blobID: blobID), 0, _) = $0.step
                     else { return false }
                     return true
                 })
+
+            // …she answers with its chunks, to Bob alone…
+            await KeepTalkingTransferActuator.handleBlobTransferEnvelope(pull)(kt)
+            var chunks: [KeepTalkingBlobChunkEnvelope] = []
+            for _ in 0..<100 where chunks.isEmpty {
+                chunks = aliceRoom.all.flatMap(\.envelopes).compactMap { $0 as? KeepTalkingBlobChunkEnvelope }
+                if chunks.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            #expect(chunks.map(\.recipient) == [bob.nodeID])
+
+            // …and the blob is Bob's once they land.
+            let ready = try await withKeepTalkingClient(bob.client.context) { kt in
+                for chunk in chunks { await KeepTalkingTransferActuator.handleBlobChunk(chunk)(kt) }
+                return try await KeepTalkingTransferActuator.isBlobReady(blobID: blobID)(kt)
+            }
+            #expect(ready)
 
             alice.client.disconnect()
             bob.client.disconnect()

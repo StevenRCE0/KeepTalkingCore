@@ -170,9 +170,9 @@ extension KeepTalkingNodesActuator {
         return keypair
     }
 
-    /// Records a remote node's public key so it can complete a pending trust handshake.
+    /// Records a remote node's public key on its relation to this node.
     @KeepTalkingOperation(.public)
-    private static func lure(
+    private static func adoptPeerKey(
         _ database: any Database,
         node sourceNodeID: UUID,
         publicKey: String,
@@ -349,9 +349,7 @@ extension KeepTalkingNodesActuator {
                 try await action.delete(on: database)
             }
 
-            try await KeepTalkingTrustActuator.deleteTrustInvitations(
-                involving: nodeID
-            )(database)
+            try await KeepTalkingNodesActuator.removePeerIntents(node: nodeID)(database)
 
             if let node = try await KeepTalkingNode.find(nodeID, on: database) {
                 try await node.delete(on: database)
@@ -373,7 +371,7 @@ extension KeepTalkingNodesActuator {
         )(database)
     }
 
-    private static func mergedTrustRelationship(
+    static func mergedTrustRelationship(
         current: KeepTalkingRelationship,
         requestedScope: KeepTalkingNodeTrustScope
     ) -> KeepTalkingRelationship {
@@ -382,7 +380,7 @@ extension KeepTalkingNodesActuator {
                 switch current {
                     case .owner:
                         return .owner
-                    case .trustedInAllContext, .trusted, .preTrusted, .pending:
+                    case .trustedInAllContext, .trusted, .pending:
                         return .trustedInAllContext
                 }
             case .context(let context):
@@ -393,7 +391,7 @@ extension KeepTalkingNodesActuator {
                         var merged = Set(existingContexts)
                         merged.insert(context)
                         return .trusted(Array(merged))
-                    case .preTrusted, .pending:
+                    case .pending:
                         return .trusted([context])
                 }
         }

@@ -47,59 +47,17 @@ struct ClientArchitectureTests {
             let contextIDs = try await KeepTalkingMessagingActuator.allIDs(of: KeepTalkingContext.self)(database)
             #expect(contextIDs.contains(contextID))
 
-            try await KeepTalkingTrustActuator.upsertTrustInvitation(
-                contextID: contextID,
-                inviterNodeID: nodeID,
-                recipientNodeID: peerID,
-                direction: .outgoing
+            try await KeepTalkingNodesActuator.stagePeerIntent(
+                node: peerID,
+                host: nodeID,
+                in: contextID
             )(database)
             #expect(
-                try await KeepTalkingTrustActuator.pendingOutgoingTrustInvitation(
-                    from: nodeID,
-                    to: peerID,
-                    in: contextID
-                )(database) != nil
+                try await KeepTalkingNodesActuator.peerIntents(in: contextID)(database).map(\.nodeID) == [peerID]
             )
 
             let doc = try await KeepTalkingOrchestrationActuator.threadDocumentText(for: thread)(database)
             #expect(doc == "hello scope")
-        }
-    }
-
-    @Test("ActionCatalog early-arrival result is buffered and returned to subsequent waiter")
-    func actionCatalogEarlyArrivalWakesSubsequentWaiter() async throws {
-        let store = try await KeepTalkingInMemoryStore.make()
-        let contextID = UUID()
-        let nodeID = UUID()
-        let peerID = UUID()
-        let requestID = UUID()
-
-        let client = KeepTalkingClient(
-            config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            localStore: store
-        )
-
-        let earlyResult = KeepTalkingActionCatalogResult(
-            requestID: requestID,
-            contextID: contextID,
-            callerNodeID: nodeID,
-            targetNodeID: peerID,
-            items: [],
-            isError: false,
-            errorMessage: "early-arrival"
-        )
-
-        try await withKeepTalkingClient(client.context) { kt in
-            #expect(
-                !KeepTalkingActionsActuator.resolvePendingActionCatalogResult(earlyResult)(kt)
-            )
-
-            let resolved = try await KeepTalkingActionsActuator.waitForActionCatalogResult(
-                requestID: requestID,
-                timeoutSeconds: 2
-            )(kt)
-            #expect(resolved.requestID == requestID)
-            #expect(resolved.errorMessage == "early-arrival")
         }
     }
 
@@ -131,8 +89,8 @@ struct ClientArchitectureTests {
         }
     }
 
-    @Test("disconnect fails pending trust requests and cancels in-flight incoming action calls")
-    func disconnectFailsTrustAndCancelsInFlightIncoming() async throws {
+    @Test("a conversation disconnect leaves in-flight incoming action calls running")
+    func disconnectLeavesInFlightIncoming() async throws {
         let multiplexer = FakeMultiplexer()
         let store = try await KeepTalkingInMemoryStore.make()
         let keychain = KeepTalkingInMemoryKeychainStore()
@@ -175,75 +133,47 @@ struct ClientArchitectureTests {
             return
         }
 
-        try await withKeepTalkingClient(client.context) { kt in
-            let trustTask = Task {
-                try await KeepTalkingTrustActuator.requestTrust(with: peerID, in: contextID)(kt)
-            }
+        client.disconnect()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!observedCancel.withLockedValue { $0 })
 
-            // Let the requestTrust Task send its trustRequest frame and register in TrustHandshakeCoordinator.
-            for _ in 0..<50 {
-                if multiplexer.current?.envelopes.contains(where: { $0.kind == .trustRequest }) == true {
-                    break
-                }
-                try await Task.sleep(nanoseconds: 10_000_000)
-            }
-
-            client.disconnect()
-
-            do {
-                _ = try await trustTask.value
-                Issue.record("Expected KeepTalkingClientError.clientDisconnected")
-            } catch KeepTalkingClientError.clientDisconnected {
-                // expected
-            }
-
-            let incomingResult = await inFlightTask.value
-            #expect(incomingResult.isError)
-            #expect(observedCancel.withLockedValue { $0 })
-        }
+        inFlightTask.cancel()
+        _ = await inFlightTask.value
+        #expect(observedCancel.withLockedValue { $0 })
     }
 
-    @Test("cancelling requestTrust unwinds promptly with CancellationError")
-    func requestTrustCancellationUnwindsPromptly() async throws {
-        let multiplexer = FakeMultiplexer()
+    @Test("clients built on one runtime share its executors and one-time blob stores")
+    func clientsShareOneRuntime() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
-        let keychain = KeepTalkingInMemoryKeychainStore()
-        let contextID = UUID()
-        let nodeID = UUID()
-        let peerID = UUID()
-
-        try await KeepTalkingNode(id: nodeID).save(on: store.database)
-        let client = KeepTalkingClient(
-            config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            transport: multiplexer.transport,
+        let node = UUID()
+        let runtime = KeepTalkingActionRuntime(
+            node: node,
             localStore: store,
-            keychain: keychain
+            keychain: KeepTalkingInMemoryKeychainStore()
         )
-        try await KeepTalkingContextActuator.createContext(
-            contextID: contextID,
-            named: "CancelTrustTest"
-        )(store.database)
-        try await client.connect()
-        defer { client.disconnect() }
-
-        try await withKeepTalkingClient(client.context) { kt in
-            let trustTask = Task {
-                try await KeepTalkingTrustActuator.requestTrust(with: peerID, in: contextID)(kt)
-            }
-
-            for _ in 0..<50 {
-                if multiplexer.current?.envelopes.contains(where: { $0.kind == .trustRequest }) == true {
-                    break
-                }
-                try await Task.sleep(nanoseconds: 10_000_000)
-            }
-
-            trustTask.cancel()
-
-            await #expect(throws: CancellationError.self) {
-                _ = try await trustTask.value
-            }
-        }
+        let first = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: UUID(), node: node),
+            runtime: runtime,
+            localStore: store
+        )
+        let second = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: UUID(), node: node),
+            runtime: runtime,
+            localStore: store
+        )
+        #expect(first.mcpManager === second.mcpManager)
+        #expect(first.skillManager === second.skillManager)
+        #expect(first.filesystemActionManager === second.filesystemActionManager)
+        #expect(first.oneTimeBlobOutbox === second.oneTimeBlobOutbox)
+        #expect(first.oneTimeBlobAssembler === second.oneTimeBlobAssembler)
+        #expect(first.stagedFileStore === second.stagedFileStore)
+        let alone = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: UUID(), node: node),
+            localStore: store
+        )
+        #expect(alone.mcpManager !== first.mcpManager)
+        for client in [first, second, alone] { await client.awaitStartupWork() }
+        await store.shutdown()
     }
 
     @Test("concurrent handler and configuration updates converge cleanly")

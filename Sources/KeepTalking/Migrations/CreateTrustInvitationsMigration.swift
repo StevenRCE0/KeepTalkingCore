@@ -2,7 +2,7 @@ import FluentKit
 
 struct CreateKeepTalkingTrustInvitationsMigration: AsyncMigration {
     func prepare(on database: any Database) async throws {
-        try await database.schema(KeepTalkingTrustInvitation.schema)
+        try await database.schema("kt_trust_invitations")
             .id()
             .field(
                 "context",
@@ -28,6 +28,6 @@ struct CreateKeepTalkingTrustInvitationsMigration: AsyncMigration {
     }
 
     func revert(on database: any Database) async throws {
-        try await database.schema(KeepTalkingTrustInvitation.schema).delete()
+        try await database.schema("kt_trust_invitations").delete()
     }
 }

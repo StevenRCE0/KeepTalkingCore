@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 @testable import KeepTalkingSDK
 
@@ -28,6 +29,13 @@ final class FakeMultiplexer: KeepTalkingTransportMultiplexer, @unchecked Sendabl
         if let attachGate { await attachGate.wait() }
         try Task.checkCancellation()
         return attachment
+    }
+
+    func attachPair(
+        _ room: KeepTalkingTransportPairRoom,
+        events: @escaping KeepTalkingTransportPairEventHandler
+    ) async throws -> any KeepTalkingTransportPairAttachment {
+        throw KeepTalkingTransportError.unavailable
     }
 }
 
@@ -84,12 +92,6 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
         lock.withLock { sentDatagrams.append(datagram) }
     }
 
-    func openBlobStream(to node: UUID, header: Data) async throws -> any KeepTalkingBlobStreamWriter {
-        throw KeepTalkingBlobStreamError.unreachable(node)
-    }
-
-    func expectBlobStream(from node: UUID) {}
-
     func status() -> KeepTalkingTransportStatus {
         lock.withLock { currentStatus }
     }
@@ -98,5 +100,76 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
         lock.withLock {
             KeepTalkingRuntimeStats(envelopesSent: sentEnvelopes.count, status: currentStatus)
         }
+    }
+}
+
+final class FakePairSFU: KeepTalkingTransportMultiplexer, @unchecked Sendable {
+    private let rooms = NIOLockedValueBox<[UUID: [FakePairAttachment]]>([:])
+
+    var transport: KeepTalkingTransport { KeepTalkingTransport(multiplexer: self) }
+
+    var roomIDs: [UUID] { rooms.withLockedValue { Array($0.keys) } }
+
+    func attach(
+        _ room: KeepTalkingTransportRoom,
+        events: @escaping KeepTalkingTransportEventHandler
+    ) async throws -> any KeepTalkingTransportAttachment {
+        throw KeepTalkingTransportError.unavailable
+    }
+
+    func attachPair(
+        _ room: KeepTalkingTransportPairRoom,
+        events: @escaping KeepTalkingTransportPairEventHandler
+    ) async throws -> any KeepTalkingTransportPairAttachment {
+        let attachment = FakePairAttachment(sfu: self, roomID: room.contextID, events: events)
+        rooms.withLockedValue { $0[room.contextID, default: []].append(attachment) }
+        events(.readyToSend)
+
+        return attachment
+    }
+
+    func publish(_ frame: Data, from sender: FakePairAttachment) {
+        let others = rooms.withLockedValue { rooms in
+            rooms[sender.roomID, default: []].filter { $0 !== sender && !$0.isDetached }
+        }
+        others.forEach { $0.deliver(frame) }
+    }
+
+    func inject(_ frame: Data, into roomID: UUID) {
+        let members = rooms.withLockedValue { $0[roomID, default: []].filter { !$0.isDetached } }
+        members.forEach { $0.deliver(frame) }
+    }
+}
+
+final class FakePairAttachment: KeepTalkingTransportPairAttachment, @unchecked Sendable {
+    let roomID: UUID
+    private weak var sfu: FakePairSFU?
+    private let events: KeepTalkingTransportPairEventHandler
+    private let detached = NIOLockedValueBox(false)
+
+    init(sfu: FakePairSFU, roomID: UUID, events: @escaping KeepTalkingTransportPairEventHandler) {
+        self.sfu = sfu
+        self.roomID = roomID
+        self.events = events
+    }
+
+    var isDetached: Bool { detached.withLockedValue { $0 } }
+
+    func detach() {
+        detached.withLockedValue { $0 = true }
+    }
+
+    func send(_ frame: Data, lane: KeepTalkingEnvelopeDelivery.Lane) throws {
+        guard !isDetached else { throw KeepTalkingTransportError.notAttached }
+        sfu?.publish(frame, from: self)
+    }
+
+    func status() -> KeepTalkingTransportStatus {
+        KeepTalkingTransportStatus(state: .ready, path: .sfu)
+    }
+
+    func deliver(_ frame: Data) {
+        guard !isDetached else { return }
+        events(.frame(frame))
     }
 }

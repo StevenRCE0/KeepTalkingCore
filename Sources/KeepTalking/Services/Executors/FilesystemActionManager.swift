@@ -28,19 +28,6 @@ public struct FilesystemTransferBridge: Sendable {
     }
 }
 
-/// Reference-type holder that lets `KeepTalkingClient` inject the bridge after its own init
-/// completes (avoiding a use-before-initialized error on `self`).
-final class FilesystemTransferBridgeBox: Sendable {
-    private let storage = NIOLockedValueBox<FilesystemTransferBridge?>(nil)
-
-    var bridge: FilesystemTransferBridge? {
-        get { storage.withLockedValue { $0 } }
-        set { storage.withLockedValue { $0 = newValue } }
-    }
-
-    init() {}
-}
-
 public enum FilesystemActionManagerError: LocalizedError {
     case invalidAction
     case missingActionID
@@ -119,13 +106,10 @@ struct FilesystemOperationOutcome {
 /// 3. Executes the operation and returns tool content.
 ///
 /// The binary transfer op `get-file` (streaming a host file to a remote caller)
-/// requires a `FilesystemTransferBridge` populated on `bridgeBox`; all other ops
-/// (including local-execution get/put-file) work without it.
+/// requires the call's `FilesystemTransferBridge`; all other ops (including
+/// local-execution get/put-file) work without it.
 public actor FilesystemActionManager {
     private var bundlesByActionID: [UUID: KeepTalkingFilesystemBundle] = [:]
-    let bridgeBox = FilesystemTransferBridgeBox()
-
-    private var transferBridge: FilesystemTransferBridge? { bridgeBox.bridge }
 
     public init() {}
 
@@ -204,7 +188,8 @@ public actor FilesystemActionManager {
         contextID: UUID,
         callerNodeID: UUID,
         isLocalExecution: Bool,
-        inputFiles: [URL] = []
+        inputFiles: [URL] = [],
+        transferBridge: FilesystemTransferBridge? = nil
     ) async throws -> (
         content: [Tool.Content], isError: Bool?,
         outputTransfers: [KeepTalkingOneTimeBlobRef],
@@ -252,7 +237,8 @@ public actor FilesystemActionManager {
             contextID: contextID,
             callerNodeID: callerNodeID,
             isLocalExecution: isLocalExecution,
-            inputFiles: inputFiles
+            inputFiles: inputFiles,
+            transferBridge: transferBridge
         )
         let size = result.text.utf8.count
         guard size <= ToolOutputBudget.toolCallBytes else {
@@ -276,7 +262,8 @@ public actor FilesystemActionManager {
         contextID: UUID,
         callerNodeID: UUID,
         isLocalExecution: Bool,
-        inputFiles: [URL]
+        inputFiles: [URL],
+        transferBridge: FilesystemTransferBridge?
     ) async throws -> FilesystemOperationOutcome {
         switch operation {
             case .ls:

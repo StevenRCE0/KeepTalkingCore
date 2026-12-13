@@ -16,16 +16,6 @@ public struct KeepTalkingBlobAvailabilityChange: Sendable, Equatable {
     }
 }
 
-public struct KeepTalkingTrustEstablishment: Sendable, Equatable {
-    public let peerNodeID: UUID
-    public let contextID: UUID
-
-    public init(peerNodeID: UUID, contextID: UUID) {
-        self.peerNodeID = peerNodeID
-        self.contextID = contextID
-    }
-}
-
 public struct KeepTalkingAgentRunCompletion: Sendable, Equatable {
     public let contextID: UUID
     public let errorDescription: String?

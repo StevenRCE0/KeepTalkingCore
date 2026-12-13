@@ -270,7 +270,7 @@ extension KeepTalkingIrohTransportHost {
                     return
                 }
                 do {
-                    while let prefix = try await Self.readPrefixOrEnd(recv) {
+                    while let prefix = try await KeepTalkingIrohFraming.readPrefixOrEnd(recv) {
                         let length = try KeepTalkingIrohSFUFrame.frameLength(fromPrefix: prefix)
                         let body = try await recv.readExact(size: UInt32(length))
                         if let frame = try? KeepTalkingIrohSFUFrame.decodeServer(body) {

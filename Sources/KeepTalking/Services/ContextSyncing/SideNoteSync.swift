@@ -1,27 +1,6 @@
 import Crypto
 import Foundation
 
-/// A side note's position in its context's write order.
-///
-/// Replaces wall-clock last-writer-wins. `counter` is monotonic within a
-/// context; `writer` breaks ties between two nodes that allocated the same
-/// counter while partitioned. Both sides of a partition compare the same pair
-/// and reach the same answer, with no dependency on clock agreement.
-public struct KeepTalkingSideNoteVersion: Sendable, Equatable, Comparable {
-    public let counter: Int
-    public let writer: UUID
-
-    public init(counter: Int, writer: UUID) {
-        self.counter = counter
-        self.writer = writer
-    }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool {
-        if lhs.counter != rhs.counter { return lhs.counter < rhs.counter }
-        return lhs.writer.uuidString.lowercased() < rhs.writer.uuidString.lowercased()
-    }
-}
-
 /// Detection half of side-note sync.
 ///
 /// A digest over `(key, counter, writer, archived)` for every note in a
@@ -83,7 +62,7 @@ public enum KeepTalkingSideNoteDigest {
 /// cannot be one: two distinct keys can compare equal as Swift strings (see
 /// `KeepTalkingSideNoteDigest.isOrderedBefore`), and a page boundary falling
 /// between them would skip one.
-public struct KeepTalkingSideNotePageKey: Codable, Sendable, Equatable, Comparable {
+public struct KeepTalkingSideNotePageKey: Codable, Sendable, Hashable, Comparable {
     public let key: String
     public let versionCounter: Int
     public let versionWriter: UUID

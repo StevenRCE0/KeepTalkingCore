@@ -33,7 +33,7 @@ public struct KeepTalkingContextSyncChunkCursor: Codable, Sendable, Equatable {
     }
 }
 
-public struct KeepTalkingContextSyncPageKey: Codable, Sendable, Equatable,
+public struct KeepTalkingContextSyncPageKey: Codable, Sendable, Hashable,
     Comparable
 {
     public let timestamp: Date
@@ -101,7 +101,6 @@ public struct KeepTalkingContextSyncSummaryResult: Codable, Sendable,
     public let sideNotesNextBefore: KeepTalkingSideNotePageKey?
     public let messageDeletions: [KeepTalkingMessageTombstone]?
     public let messageDeletionsNextBefore: KeepTalkingContextSyncPageKey?
-    public let messageDeletionDigest: Data?
     public let alias: KeepTalkingSharedAlias?
 
     public init(
@@ -114,7 +113,6 @@ public struct KeepTalkingContextSyncSummaryResult: Codable, Sendable,
         sideNotesNextBefore: KeepTalkingSideNotePageKey? = nil,
         messageDeletions: [KeepTalkingMessageTombstone]? = nil,
         messageDeletionsNextBefore: KeepTalkingContextSyncPageKey? = nil,
-        messageDeletionDigest: Data? = nil,
         alias: KeepTalkingSharedAlias? = nil
     ) {
         self.request = request
@@ -126,7 +124,6 @@ public struct KeepTalkingContextSyncSummaryResult: Codable, Sendable,
         self.sideNotesNextBefore = sideNotesNextBefore
         self.messageDeletions = messageDeletions
         self.messageDeletionsNextBefore = messageDeletionsNextBefore
-        self.messageDeletionDigest = messageDeletionDigest
         self.alias = alias
     }
 }

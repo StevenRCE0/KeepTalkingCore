@@ -179,7 +179,40 @@ extension KeepTalkingMessagingActuator {
         _ kt: KeepTalkingClientContext,
         in contextID: UUID
     ) async throws -> Data {
-        KeepTalkingSideNoteDigest.digest(of: try await allSideNoteDTOs(in: contextID)(kt))
+        try await sideNoteSet(kt, in: contextID).localDigest()
+    }
+
+    static func sideNoteSet(
+        _ kt: KeepTalkingClientContext,
+        in contextID: UUID
+    ) -> KeepTalkingSyncSet<KeepTalkingSideNoteDTO, KeepTalkingSideNotePageKey> {
+        KeepTalkingSyncSet(
+            items: { try await allSideNoteDTOs(in: contextID)(kt) },
+            cursor: { KeepTalkingSideNotePageKey($0) },
+            digest: { KeepTalkingSideNoteDigest.digest(of: $0) },
+            merge: { notes in
+                if try await mergeSideNotes(notes, contextID: contextID)(kt) {
+                    await notifySideNotesChanged(contextID)(kt)
+                }
+            },
+            send: { notes in
+                do {
+                    try KeepTalkingTransferActuator.sendEnvelope(
+                        KeepTalkingContextSyncEnvelope.sideNotesPush(
+                            KeepTalkingContextSyncSideNotesPush(
+                                context: contextID,
+                                origin: kt.config.node,
+                                sideNotes: notes
+                            )
+                        )
+                    )(kt)
+                } catch {
+                    kt.onLog?(
+                        "[side-note] push failed context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
+                    )
+                }
+            }
+        )
     }
 
     // MARK: - Merge
@@ -248,15 +281,7 @@ extension KeepTalkingMessagingActuator {
         _ dto: KeepTalkingSideNoteDTO,
         in contextID: UUID
     ) async {
-        try? KeepTalkingTransferActuator.sendEnvelope(
-            KeepTalkingContextSyncEnvelope.sideNotesPush(
-                KeepTalkingContextSyncSideNotesPush(
-                    context: contextID,
-                    origin: kt.config.node,
-                    sideNotes: [dto]
-                )
-            )
-        )(kt)
+        sideNoteSet(kt, in: contextID).publish([dto])
         await notifySideNotesChanged(contextID)(kt)
     }
 

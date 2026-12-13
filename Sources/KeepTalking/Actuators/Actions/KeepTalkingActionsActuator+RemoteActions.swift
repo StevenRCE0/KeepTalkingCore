@@ -64,31 +64,8 @@ extension KeepTalkingActionsActuator {
 
             let isLocallyHosted = persistedAction.$node.id == kt.config.node
 
-            let advertisedIndexDescription: String = {
-                switch incomingAction.payloadSummary {
-                    case .mcpBundle(_, let description),
-                        .skill(_, let description),
-                        .semanticRetrieval(_, let description),
-                        .actionCreation(_, let description),
-                        .filesystem(_, let description),
-                        .acp(_, let description),
-                        .primitive(_, let description, _),
-                        .plugin(_, let description, _, _, _):
-                        return description
-                }
-            }()
-            let fallbackDescription =
-                incomingAction.descriptor?.action?.description
-                ?? (advertisedIndexDescription.isEmpty
-                    ? "Virtual remote action \(actionID.uuidString.lowercased())"
-                    : advertisedIndexDescription)
-            let advertisedDescriptor =
-                incomingAction.descriptor
-                ?? KeepTalkingActionDescriptor(
-                    subject: nil,
-                    action: KeepTalkingActionWithDescription(description: fallbackDescription),
-                    object: nil
-                )
+            let fallbackDescription = Self.fallbackDescription(for: incomingAction)
+            let advertisedDescriptor = Self.advertisedDescriptor(for: incomingAction)
             let resolvedDescriptor =
                 isLocallyHosted
                 ? existingDescriptor ?? advertisedDescriptor
@@ -149,6 +126,62 @@ extension KeepTalkingActionsActuator {
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
             reason: "merge_node_actions"
         )(kt)
+    }
+
+    private static func fallbackDescription(for advertised: KeepTalkingAdvertisedAction) -> String {
+        let indexDescription: String
+        switch advertised.payloadSummary {
+            case .mcpBundle(_, let description),
+                .skill(_, let description),
+                .semanticRetrieval(_, let description),
+                .actionCreation(_, let description),
+                .filesystem(_, let description),
+                .acp(_, let description),
+                .primitive(_, let description, _),
+                .plugin(_, let description, _, _, _):
+                indexDescription = description
+        }
+
+        return advertised.descriptor?.action?.description
+            ?? (indexDescription.isEmpty
+                ? "Virtual remote action \(advertised.actionID.uuidString.lowercased())"
+                : indexDescription)
+    }
+
+    private static func advertisedDescriptor(for advertised: KeepTalkingAdvertisedAction) -> KeepTalkingActionDescriptor
+    {
+        advertised.descriptor
+            ?? KeepTalkingActionDescriptor(
+                subject: nil,
+                action: KeepTalkingActionWithDescription(description: fallbackDescription(for: advertised)),
+                object: nil
+            )
+    }
+
+    public static func displayAction(for advertised: KeepTalkingAdvertisedAction) -> KeepTalkingAction {
+        let action = KeepTalkingAction()
+        let description = fallbackDescription(for: advertised)
+        action.id = advertised.actionID
+        action.$node.id = advertised.ownerNodeID
+        action.descriptor = advertisedDescriptor(for: advertised)
+        action.payload =
+            materializedRemotePayload(from: advertised, fallbackDescription: description)
+            ?? .mcpBundle(
+                virtualRemoteMCPBundle(
+                    actionID: advertised.actionID,
+                    name:
+                        "remote_\(advertised.actionID.uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(8))",
+                    description: description
+                )
+            )
+        action.remoteAuthorisable = advertised.remoteAuthorisable
+        action.blockingAuthorisation = advertised.blockingAuthorisation
+        action.disabled = advertised.availability == .disabled
+        action.appearance = advertised.appearance?.withoutAvatar
+        action.createdAt = advertised.createdAt
+        action.lastUsed = advertised.lastUsed
+
+        return action
     }
 
     private static func virtualRemoteMCPBundle(

@@ -7,19 +7,3 @@ extension KeepTalkingActionCallResult: KeepTalkingEnvelope {
         callerNodeID
     }
 }
-
-extension KeepTalkingEnvelopeHandlers {
-    public mutating func onActionCallResult(
-        _ handler: @escaping @Sendable (KeepTalkingActionCallResult) -> Void
-    ) {
-        register(KeepTalkingActionCallResult.self, handler)
-    }
-}
-
-extension KeepTalkingEnvelopeAsyncHandlers {
-    public mutating func onActionCallResult(
-        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingActionCallResult) async throws -> Void
-    ) {
-        register(KeepTalkingActionCallResult.self, handler)
-    }
-}

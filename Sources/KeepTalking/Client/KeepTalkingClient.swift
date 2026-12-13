@@ -12,6 +12,7 @@ public enum KeepTalkingClientError: LocalizedError {
     case unknownTool(String)
     case invalidToolArguments(String)
     case actionNotHostedLocally(UUID)
+    case missingActionGrant(UUID)
     case relationNotTrustedOrOwned(UUID)
     case actionCallNotAuthorized(action: UUID, caller: UUID, context: UUID)
     case actionCallTimeout(UUID)
@@ -19,6 +20,7 @@ public enum KeepTalkingClientError: LocalizedError {
     /// went offline while we were patiently waiting on it.
     case actionCallTargetOffline(requestID: UUID, targetNodeID: UUID)
     case actionCatalogTimeout(UUID)
+    case directChannelUnavailable
     case contextSyncTimeout(UUID)
     case contextSyncRemoteFailure(
         requestID: UUID,
@@ -41,8 +43,6 @@ public enum KeepTalkingClientError: LocalizedError {
     case remoteIdentityPublicKeyMissing(UUID)
     case remoteIdentityPublicKeyInvalid(UUID)
     case malformedEncryptedActionCall
-    case malformedEncryptedRequestAck
-    case malformedEncryptedActionCatalog
     case malformedEncryptedNodeStatus
     case unsupportedActionPayload
     case missingRelation
@@ -84,6 +84,8 @@ public enum KeepTalkingClientError: LocalizedError {
                 return "Tool arguments are not valid JSON object: \(raw)"
             case .actionNotHostedLocally(let actionID):
                 return "Action is not hosted by this node: \(actionID)"
+            case .missingActionGrant(let grantID):
+                return "No action grant \(grantID) on this node."
             case .relationNotTrustedOrOwned(let nodeID):
                 return "No trusted/owned relation exists to node: \(nodeID)"
             case .messageTooLarge(let bytes, let limit):
@@ -98,6 +100,8 @@ public enum KeepTalkingClientError: LocalizedError {
                     "Target node \(targetNodeID.uuidString.lowercased()) went offline while waiting for action call result: \(requestID.uuidString.lowercased())"
             case .actionCatalogTimeout(let requestID):
                 return "Timed out waiting for remote action catalog result: \(requestID)"
+            case .directChannelUnavailable:
+                return "Direct peer links aren't running on this device."
             case .contextSyncTimeout(let requestID):
                 return "Timed out waiting for remote context sync result: \(requestID)"
             case .contextSyncRemoteFailure(
@@ -131,10 +135,6 @@ public enum KeepTalkingClientError: LocalizedError {
                 return "Remote public key is invalid for node: \(nodeID)"
             case .malformedEncryptedActionCall:
                 return "Encrypted action-call envelope payload is malformed."
-            case .malformedEncryptedRequestAck:
-                return "Encrypted request-ack envelope payload is malformed."
-            case .malformedEncryptedActionCatalog:
-                return "Encrypted action-catalog envelope payload is malformed."
             case .malformedEncryptedNodeStatus:
                 return "Encrypted node-status envelope payload is malformed."
             case .unsupportedActionPayload:
@@ -235,17 +235,22 @@ public final class KeepTalkingClient: @unchecked Sendable {
     public let localStore: any KeepTalkingLocalStore
     public let keychain: any KeepTalkingKeychainStore
     let livenessState: KeepTalkingContextLivenessState
-    let mcpManager: MCPManager
-    let mcpCredentialStore: KeepTalkingMCPCredentialStore
-    let acpCredentialStore: KeepTalkingACPCredentialStore
-    let skillManager: SkillManager
-    let primitiveActionManager: PrimitiveActionManager
-    let semanticRetrievalActionManager: SemanticRetrievalActionManager
-    let filesystemActionManager: FilesystemActionManager
+    let runtime: KeepTalkingActionRuntime
+    var mcpManager: MCPManager { runtime.mcpManager }
+    var mcpCredentialStore: KeepTalkingMCPCredentialStore { runtime.mcpCredentialStore }
+    var acpCredentialStore: KeepTalkingACPCredentialStore { runtime.acpCredentialStore }
+    var skillManager: SkillManager { runtime.skillManager }
+    var primitiveActionManager: PrimitiveActionManager { runtime.primitiveActionManager }
+    var semanticRetrievalActionManager: SemanticRetrievalActionManager { runtime.semanticRetrievalActionManager }
+    var filesystemActionManager: FilesystemActionManager { runtime.filesystemActionManager }
+    var primitiveRegistry: KeepTalkingPrimitiveRegistry? { runtime.primitiveRegistry }
+    var oneTimeBlobOutbox: KeepTalkingOneTimeBlobOutbox { runtime.oneTimeBlobOutbox }
+    var oneTimeBlobAssembler: KeepTalkingOneTimeBlobAssembler { runtime.oneTimeBlobAssembler }
+    var stagedFileStore: KeepTalkingStagingIOStore { runtime.stagedFileStore }
     #if os(macOS)
-    let scopeManager: ScopeManager
-    let acpManager: ACPManager
-    public let companionLink: KeepTalkingCompanionLink
+    var scopeManager: ScopeManager { runtime.scopeManager }
+    var acpManager: ACPManager { runtime.acpManager }
+    public var companionLink: KeepTalkingCompanionLink { runtime.companionLink }
     #endif
     let blobStore: KeepTalkingBlobStore
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
@@ -272,7 +277,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     let handlers = NIOLockedValueBox(ClientHandlers())
-    let primitiveRegistry: KeepTalkingPrimitiveRegistry?
 
     var mcpHTTPAuthURLHandler: MCPHTTPAuthURLHandler? {
         handlers.withLockedValue { $0.mcpHTTPAuthURLHandler }
@@ -318,7 +322,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         queue: agentCoordinator, log: { [log = signals.log] in log.send($0) })
 
     // MARK: Action Call & Catalog coordinator
-    let actionCallCoordinator = ActionCallStateCoordinator()
+    var actionCallCoordinator: ActionCallStateCoordinator { runtime.actionCallCoordinator }
 
     // MARK: Context Sync properties
     let syncSummaries = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncSummaryResult>()
@@ -333,18 +337,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     let messageDeletionGate = KeepTalkingSerialGate()
 
-    // MARK: Trust handshake coordinator
-    let trustCoordinator = TrustHandshakeCoordinator(
-        ttlSeconds: KeepTalkingTrustActuator.trustSessionTTLSeconds
-    )
-
     // MARK: Blob request/response properties
     let blobPulls = KeepTalkingBlobPullTracker()
-    let oneTimeBlobOutbox = KeepTalkingOneTimeBlobOutbox()
-
-    let oneTimeBlobAssembler = KeepTalkingOneTimeBlobAssembler()
-
-    let stagedFileStore = KeepTalkingStagingIOStore()
 
     lazy var connection = KeepTalkingClientConnection(client: self)
     lazy var envelopeHandlers = KeepTalkingTransferActuator.buildEnvelopeHandlers(for: self)
@@ -367,13 +361,9 @@ public final class KeepTalkingClient: @unchecked Sendable {
     ///   - kvService: Optional KV backend used for node discovery and metadata.
     ///   - wakeService: Optional push wake service peers' devices are woken
     ///                  through. Without one the client sends no pushes.
-    ///   - stdioTransportLauncher: Optional stdio transport launcher used for
-    ///     MCP stdio actions.
-    ///   - skillScriptExecutor: Optional skill script executor used for skill
-    ///     script tool calls.
-    ///   - primitiveRegistry: Optional registry supplying the platform primitive
-    ///                        actions available to agents on this host. When `nil`,
-    ///                        no primitive actions are exposed.
+    ///   - runtime: The device's executors and one-time blob stores, shared by
+    ///              every client of this identity. Without one the client
+    ///              builds its own, with no primitive actions.
     ///   - logon: Correlation identifier for the current client runtime.
     ///   - localStore: Local persistence backend for models and state. Required —
     ///                 constructing a store is asynchronous and a default argument
@@ -388,11 +378,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         transport: KeepTalkingTransport = .unavailable,
         kvService: (any KeepTalkingKVService)? = nil,
         wakeService: KeepTalkingWakeService? = nil,
-        stdioTransportLauncher: (any MCPStdioTransportLaunching)? =
-            DefaultMCPStdioTransportLauncher.current,
-        skillScriptExecutor: (any SkillScriptExecuting)? =
-            DefaultSkillScriptExecutor.current,
-        primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
+        runtime: KeepTalkingActionRuntime? = nil,
         logon: UUID = UUID(),
         // No default: constructing a store is now async, and a default argument
         // cannot await. Callers build the store first and inject it.
@@ -418,59 +404,14 @@ public final class KeepTalkingClient: @unchecked Sendable {
         self.voiceCallPresence = KeepTalkingVoiceCallPresenceRegistry(
             state: signals.voiceCallPresenceByContext
         )
-        let mcpCredentialStore = KeepTalkingMCPCredentialStore(keychain: keychain)
-        self.mcpCredentialStore = mcpCredentialStore
-        let acpCredentialStore = KeepTalkingACPCredentialStore(keychain: keychain)
-        self.acpCredentialStore = acpCredentialStore
-        self.mcpManager = MCPManager(
-            nodeConfig: config,
-            stdioTransportLauncher: stdioTransportLauncher,
-            credentialStore: mcpCredentialStore
-        )
-        #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
-        // Start capturing the login shell's environment (PATH from Homebrew,
-        // nvm, cargo, …) now, off this thread, so the first stdio MCP server,
-        // ACP agent or skill spawn doesn't wait for it. Cached per process.
-        KeepTalkingLoginShellEnvironment.prewarm()
-        #endif
-
-        self.skillManager = SkillManager(
-            nodeConfig: config,
-            scriptExecutor: skillScriptExecutor
-        )
-        self.primitiveRegistry = primitiveRegistry
-        self.primitiveActionManager = PrimitiveActionManager(
-            registry: primitiveRegistry
-        )
-        self.semanticRetrievalActionManager = SemanticRetrievalActionManager(
-            database: localStore.database
-        )
-        self.filesystemActionManager = FilesystemActionManager()
-        #if os(macOS)
-        self.scopeManager = ScopeManager(sandbox: SeatbeltSandbox())
-        self.companionLink = KeepTalkingCompanionLink.shared
-        self.acpManager = ACPManager(
-            nodeConfig: config,
-            stdioTransportLauncher: stdioTransportLauncher,
-            credentialStore: acpCredentialStore
-        )
-        #endif
-
-        // All stored properties are initialized above; [weak self] is safe from here on.
-        // Inject the one-time-blob transfer bridge: filesystem get-file streams a
-        // host file straight to the caller, encrypted and point-to-point — no
-        // context attachment, no broadcast, no record.
-        filesystemActionManager.bridgeBox.bridge = FilesystemTransferBridge(
-            sendOneTimeBlob: { [weak self] fileURL, filename, mimeType, recipient in
-                guard let self else { throw KeepTalkingClientError.clientDisconnected }
-                return try await KeepTalkingTransferActuator.sendOneTimeBlob(
-                    fileURL: fileURL,
-                    filename: filename,
-                    mimeType: mimeType,
-                    to: recipient
-                )(self.context)
-            }
-        )
+        self.runtime =
+            runtime
+            ?? KeepTalkingActionRuntime(
+                node: config.node,
+                localStore: localStore,
+                keychain: keychain,
+                onLog: { [log = signals.log] in log.send($0) }
+            )
 
         // Clear any decrypted/ciphertext OTB temp dirs orphaned by a prior run.
         // Once per process: the sweep deletes shared roots, so a later client
@@ -483,13 +424,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
         _ = delegationCoordinator
         // From here on every signal handler runs with this client bound.
         let coordinator = delegationCoordinator
-        let skills = skillManager
-        let mcps = mcpManager
-        let logHandler = onLog
         let logSignal = signals.log
-        startupWork = Task { [weak client = self, coordinator, skills, mcps, logHandler, logSignal] in
-            await skills.setLogHandler(logHandler)
-            await mcps.setLogHandler(logHandler)
+        startupWork = Task { [weak client = self, coordinator, logSignal] in
             await coordinator.setOrchestratorSummon {
                 [weak client, logSignal] contextID, prompt, _ in
                 guard !Task.isCancelled, let client else { return }
@@ -531,15 +467,12 @@ public final class KeepTalkingClient: @unchecked Sendable {
         livenessState.isNodeOnline(node)
     }
 
-    public func onlineNodeIDs() -> Set<UUID> {
-        livenessState.onlineNodeIDs()
+    func isNodeReachable(_ node: UUID) -> Bool {
+        node == config.node || runtime.direct?.isLinked(to: node) == true || isNodeOnline(node)
     }
 
-    /// Installs the handler deciding whether incoming trust requests are accepted.
-    public func setIncomingTrustHandler(
-        _ handler: KeepTalkingIncomingTrustHandler?
-    ) {
-        trustCoordinator.setIncomingHandler(handler)
+    public func onlineNodeIDs() -> Set<UUID> {
+        livenessState.onlineNodeIDs()
     }
 
     public func setWorkspaceProviders(_ providers: [any KeepTalkingWorkspaceProviding]) {
@@ -779,11 +712,9 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     func failPendingRequestsAfterDisconnect() {
-        actionCallCoordinator.failAllPending(error: KeepTalkingClientError.clientDisconnected)
         KeepTalkingSyncActuator.failAllPendingContextSync(
             error: KeepTalkingClientError.clientDisconnected
         )(self.context)
-        trustCoordinator.failAllPending(error: KeepTalkingClientError.clientDisconnected)
     }
 
     func cleanupAfterDisconnect() {

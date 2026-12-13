@@ -78,7 +78,7 @@ struct NodeRelationFirstOrCreateTests {
             .save(on: store.database)
         try await KeepTalkingNodeRelation(fromID: a, toID: b, relationship: .trustedInAllContext)
             .save(on: store.database)
-        try await KeepTalkingNodeRelation(fromID: a, toID: b, relationship: .preTrusted([]))
+        try await KeepTalkingNodeRelation(fromID: a, toID: b, relationship: .trusted([]))
             .save(on: store.database)
 
         for _ in 0..<Self.rounds {
@@ -97,20 +97,18 @@ struct NodeRelationFirstOrCreateTests {
     func acceptanceCreatesOnce() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let (a, b) = try await pair(on: store.database)
-        try await KeepTalkingNodeRelation(fromID: a, toID: b, relationship: .preTrusted([]))
+        try await KeepTalkingNodeRelation(fromID: a, toID: b, relationship: .pending)
             .save(on: store.database)
 
-        let accepts: @Sendable (KeepTalkingRelationship) -> Bool = {
-            $0.isTrustedOrOwner || $0 == .pending
-        }
+        let accepts: @Sendable (KeepTalkingRelationship) -> Bool = { $0.isTrustedOrOwner }
         let created = try await KeepTalkingNodeRelation.firstOrCreate(
-            from: a, to: b, initial: .pending, accepting: accepts, on: store.database
+            from: a, to: b, initial: .trustedInAllContext, accepting: accepts, on: store.database
         )
-        #expect(created.relationship == .pending)
+        #expect(created.relationship == .trustedInAllContext)
         #expect(try await count(from: a, to: b, on: store.database) == 2)
 
         let again = try await KeepTalkingNodeRelation.firstOrCreate(
-            from: a, to: b, initial: .pending, accepting: accepts, on: store.database
+            from: a, to: b, initial: .trustedInAllContext, accepting: accepts, on: store.database
         )
         #expect(again.id == created.id)
         #expect(try await count(from: a, to: b, on: store.database) == 2)

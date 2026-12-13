@@ -35,6 +35,26 @@ struct ContextCreationTests {
         await store.shutdown()
     }
 
+    @Test("a context created with a past modification date keeps it, a future one is clamped to now")
+    func creationKeepsModificationDate() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let past = Date(timeIntervalSince1970: 1_780_000_000)
+        let kept = try await KeepTalkingContextActuator.createContext(
+            contextID: UUID(),
+            updatedAt: past
+        )(store.database)
+        #expect(kept.updatedAt == past)
+
+        let before = Date.now
+        let clamped = try await KeepTalkingContextActuator.createContext(
+            contextID: UUID(),
+            updatedAt: before.addingTimeInterval(86_400)
+        )(store.database)
+        #expect(clamped.updatedAt >= before)
+        #expect(clamped.updatedAt <= Date.now)
+        await store.shutdown()
+    }
+
     @Test("concurrent creations of one context let exactly one through")
     func concurrentCreationsLetOneThrough() async throws {
         let store = try await KeepTalkingInMemoryStore.make()

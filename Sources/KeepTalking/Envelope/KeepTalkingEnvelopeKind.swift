@@ -10,19 +10,10 @@ public enum KeepTalkingEnvelopeKind: String, Codable, Sendable {
     case actionCallRequest
     case requestAck
     case actionCallResult
-    case encryptedActionCallRequest
-    case encryptedRequestAck
-    case encryptedActionCallResult
     case actionCatalogRequest
     case actionCatalogResult
-    case encryptedActionCatalogRequest
-    case encryptedActionCatalogResult
     case encryptedAgentTurnContinuationResponse
     case p2pPresence
-    case trustRequest
-    case trustAccept
-    case trustComplete
-    case trustReject
     /// Broadcast: "I have started or joined the voice call in this
     /// context." Peers use it to populate their participant set.
     case voiceCallStarted
@@ -41,13 +32,13 @@ public enum KeepTalkingEnvelopeKind: String, Codable, Sendable {
     case workspaceViewport
     case workspaceCatalog
     case workspaceResources
-
-    var isTrustHandshake: Bool {
-        switch self {
-            case .trustRequest, .trustAccept, .trustComplete, .trustReject:
-                return true
-            default:
-                return false
-        }
-    }
+    case ownedContextJoinRequest
+    case ownedContextJoinBundle
+    case directTransactionSync
+    case ownedDeviceState
+    case ownedDeviceManage
+    case peerInvite
+    case oneTimeBlob
+    case oneTimeBlobChunk
+    case blobChunk
 }

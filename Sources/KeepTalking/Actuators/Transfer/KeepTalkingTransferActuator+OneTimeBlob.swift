@@ -200,153 +200,12 @@ extension KeepTalkingTransferActuator {
     }
 
     @KeepTalkingOperation
-    private static func streamOneTimeBlob(
-        _ kt: KeepTalkingClientContext,
-        _ entry: KeepTalkingOneTimeBlobOutbox.Entry,
-        transferID: UUID,
-        fromChunk: Int
-    ) async throws {
-        let chunkSize = KeepTalkingOneTimeBlobCrypto.plaintextChunkSize
-        let handle = try FileHandle(forReadingFrom: entry.fileURL)
-        defer { try? handle.close() }
-        try handle.seek(toOffset: UInt64(max(fromChunk, 0) * chunkSize))
-        let header = KeepTalkingBlobStreamHeader(
-            item: .oneTimeBlob(transferID: transferID),
-            offset: fromChunk,
-            byteCount: entry.byteCount,
-            mimeType: entry.mimeType,
-            pathExtension: nil
-        )
-        let writer = try await kt.connection.openBlobStream(
-            to: entry.recipient,
-            header: try JSONEncoder().encode(header)
-        )
-        do {
-            var chunkIndex = fromChunk
-            while let plaintext = try handle.read(upToCount: chunkSize), !plaintext.isEmpty {
-                try await writer.write(
-                    try KeepTalkingOneTimeBlobCrypto.sealChunk(
-                        plaintext,
-                        key: entry.key,
-                        aad: KeepTalkingOneTimeBlobCrypto.chunkAAD(
-                            transferID: transferID,
-                            chunkIndex: chunkIndex
-                        )
-                    )
-                )
-                chunkIndex += 1
-            }
-            try await writer.finish()
-        } catch {
-            writer.cancel()
-            throw error
-        }
-    }
-
-    @KeepTalkingOperation
-    private static func prefetchOneTimeBlobs(
-        _ kt: KeepTalkingClientContext,
-        _ refs: [KeepTalkingOneTimeBlobRef],
-        from holder: UUID
-    ) {
-        guard !refs.isEmpty, holder != kt.config.node else { return }
-        kt.client.trackBackgroundTask {
-            for ref in refs {
-                guard !Task.isCancelled else { return }
-                await pullOneTimeBlob(ref.transferID, from: holder)(kt)
-            }
-        }
-    }
-
-    @KeepTalkingOperation
     private static func prefetchOneTimeBlobs(
         _ kt: KeepTalkingClientContext,
         for request: KeepTalkingActionCallRequest
     ) {
-        guard request.targetNodeID == kt.config.node else { return }
-        prefetchOneTimeBlobs(
-            request.call.inputTransfers ?? [],
-            from: request.callerNodeID
-        )(kt)
-    }
-
-    @KeepTalkingOperation
-    private static func prefetchOneTimeBlobs(
-        _ kt: KeepTalkingClientContext,
-        for result: KeepTalkingActionCallResult
-    ) {
-        guard result.callerNodeID == kt.config.node else { return }
-        prefetchOneTimeBlobs(
-            result.outputTransfers ?? [],
-            from: result.targetNodeID
-        )(kt)
-    }
-
-    @KeepTalkingOperation
-    private static func pullOneTimeBlob(
-        _ kt: KeepTalkingClientContext,
-        _ transferID: UUID,
-        from holder: UUID
-    ) async {
-        guard await kt.oneTimeBlobAssembler.beginPull(transferID, from: holder) else {
-            return
-        }
-        kt.connection.expectBlobStream(from: holder)
-        do {
-            try sendEnvelope(
-                KeepTalkingBlobTransferEnvelope(
-                    context: kt.config.contextID,
-                    sender: kt.config.node,
-                    recipient: holder,
-                    step: .pull(.oneTimeBlob(transferID: transferID), offset: 0)
-                )
-            )(kt)
-        } catch {
-            await kt.oneTimeBlobAssembler.pullFailed(
-                transferID,
-                error: KeepTalkingOneTimeBlobError.transferFailed(
-                    transferID,
-                    error.localizedDescription
-                )
-            )
-        }
-    }
-
-    @KeepTalkingOperation
-    private static func receiveOneTimeBlob(
-        _ kt: KeepTalkingClientContext,
-        _ transferID: UUID,
-        header: KeepTalkingBlobStreamHeader,
-        reader: any KeepTalkingBlobStreamReader,
-        from holder: UUID
-    ) async {
-        let assembler = kt.oneTimeBlobAssembler
-        guard await assembler.isPulling(transferID, from: holder) else {
-            reader.cancel()
-
-            return
-        }
-        do {
-            var chunkIndex = header.offset
-            while let chunk = try await reader.next() {
-                await assembler.appendChunk(
-                    transferID: transferID,
-                    chunkIndex: chunkIndex,
-                    payload: chunk
-                )
-                chunkIndex += 1
-            }
-            await assembler.markComplete(transferID: transferID, chunkCount: chunkIndex)
-        } catch {
-            reader.cancel()
-            await assembler.pullFailed(
-                transferID,
-                error: KeepTalkingOneTimeBlobError.transferFailed(
-                    transferID,
-                    error.localizedDescription
-                )
-            )
-        }
+        guard request.targetNodeID == kt.config.node, request.callerNodeID != kt.config.node else { return }
+        kt.runtime.prefetchOneTimeBlobs(request.call.inputTransfers ?? [], from: request.callerNodeID)
     }
 
     @KeepTalkingOperation
@@ -361,7 +220,7 @@ extension KeepTalkingTransferActuator {
         let deadline = Date().addingTimeInterval(timeout)
         var retries = 2
         while true {
-            await pullOneTimeBlob(ref.transferID, from: senderNodeID)(kt)
+            await kt.runtime.pullOneTimeBlob(ref, from: senderNodeID)
             do {
                 try await awaitOneTimeBlob(ref.transferID, on: assembler, until: deadline)
                 break

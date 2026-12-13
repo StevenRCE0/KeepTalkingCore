@@ -7,19 +7,3 @@ extension KeepTalkingActionCatalogRequest: KeepTalkingEnvelope {
         targetNodeID
     }
 }
-
-extension KeepTalkingEnvelopeHandlers {
-    public mutating func onActionCatalogRequest(
-        _ handler: @escaping @Sendable (KeepTalkingActionCatalogRequest) -> Void
-    ) {
-        register(KeepTalkingActionCatalogRequest.self, handler)
-    }
-}
-
-extension KeepTalkingEnvelopeAsyncHandlers {
-    public mutating func onActionCatalogRequest(
-        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingActionCatalogRequest) async throws -> Void
-    ) {
-        register(KeepTalkingActionCatalogRequest.self, handler)
-    }
-}

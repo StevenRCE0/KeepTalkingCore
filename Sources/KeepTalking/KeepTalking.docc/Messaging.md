@@ -99,9 +99,9 @@ The secret is what makes a context private, and it gates more than chat text:
   holding the secret can read the traffic or even tell which context it belongs to.
   ``KeepTalkingClient/connect()`` ensures a secret exists before attaching; a node
   holding a different secret is in a different room and sees nothing that opens.
-- **Trust handshakes.** `KeepTalkingTrustActuator.requestTrust(with:in:claimingSlot:)` refuses to
-  start if the context has no secret, because the handshake itself rides the
-  context's sealed room.
+- **Peer invites.** `KeepTalkingNodesActuator.sendPeerInvite(_:claimingSlot:)` carries a
+  single-use invite to one member inside the context's sealed room; the key exchange
+  itself then runs directly between the two devices.
 - **Voice sessions.** A call's audio key is derived from the context secret and the
   call's session ID, so realtime audio is protected by the same secret as chat.
 - **Push wake previews.** Wake notification payloads are decrypted with the

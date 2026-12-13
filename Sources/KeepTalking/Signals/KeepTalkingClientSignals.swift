@@ -3,7 +3,7 @@ import Foundation
 public final class KeepTalkingClientSignals: Sendable {
     public let envelopes = KeepTalkingSignal<any KeepTalkingEnvelope>()
     public let blobAvailabilityChanges = KeepTalkingSignal<KeepTalkingBlobAvailabilityChange>()
-    public let trustEstablishments = KeepTalkingSignal<KeepTalkingTrustEstablishment>()
+    public let peerInvites = KeepTalkingSignal<KeepTalkingPeerInviteReceived>()
     public let grantCommits = KeepTalkingSignal<[KeepTalkingGrantCommit]>()
     public let contextSyncEvents = KeepTalkingSignal<KeepTalkingContextSyncEvent>()
     public let sideNoteChanges = KeepTalkingSignal<UUID>()

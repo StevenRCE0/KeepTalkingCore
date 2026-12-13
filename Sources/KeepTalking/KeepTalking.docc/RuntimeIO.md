@@ -58,8 +58,8 @@ is ever rendered device-side.
 Output slots are allocated under the run's thread workspace before the executor
 starts. Afterwards, any file present at a slot path is harvested. Attachment-kind
 slots become durable context attachments; one-time-blob slots are either staged
-locally (when the caller is this node) for immediate re-use, or streamed to the
-remote caller as ``KeepTalkingOneTimeBlobRef`` transfers. Everything produced is
+locally (when the caller is this node) for immediate re-use, or held for the
+remote caller to pull over the direct link as ``KeepTalkingOneTimeBlobRef`` transfers. Everything produced is
 reported back on ``KeepTalkingActionCallResult`` as `producedResources`, in the
 same handle vocabulary the rest of the system uses.
 
@@ -501,7 +501,7 @@ try await KeepTalkingMessagingActuator.send(
 The same shape is used on the way out: a primitive action reports its produced files
 as ``KeepTalkingLocalAttachmentInput`` values, and the IO manager decides — from the
 requested persistence and whether the caller is this node — whether each becomes a
-durable attachment, a locally staged handle, or a streamed one-time blob.
+durable attachment, a locally staged handle, or a one-time blob.
 
 ``KeepTalkingContextAttachmentMetadata`` is the enrichment carried alongside a stored
 attachment: a text preview, an image description, tags, and pixel or page dimensions.

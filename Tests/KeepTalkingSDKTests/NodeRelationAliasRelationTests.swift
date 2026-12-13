@@ -20,7 +20,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .preTrusted([approved])
+            relationship: .pending
         )
         try await relation.save(on: store.database)
         let alias = KeepTalkingMapping(
@@ -96,59 +96,6 @@ struct NodeRelationAliasRelationTests {
         )
     }
 
-    @Test("failed pre-trust keeps staged alias grants on a pending relation")
-    func failedPreTrustRetainsStagedGrant() async throws {
-        let store = try await KeepTalkingInMemoryStore.make()
-        let owner = KeepTalkingNode(id: UUID())
-        let recipient = KeepTalkingNode(id: UUID())
-        let context = KeepTalkingContext(id: UUID())
-
-        try await owner.save(on: store.database)
-        try await recipient.save(on: store.database)
-        try await context.save(on: store.database)
-
-        let relation = try KeepTalkingNodeRelation(
-            from: owner,
-            to: recipient,
-            relationship: .preTrusted([context])
-        )
-        try await relation.save(on: store.database)
-        let alias = KeepTalkingMapping(
-            target: .node(try owner.requireID()),
-            kind: .tag,
-            value: "Utilities"
-        )
-        try await alias.save(on: store.database)
-
-        let grant = try KeepTalkingNodeRelationAliasRelation(
-            relation: relation,
-            alias: alias,
-            approvingContext: .contexts([context])
-        )
-        try await grant.save(on: store.database)
-
-        try await KeepTalkingTrustActuator.upsertTrustInvitation(
-            contextID: try context.requireID(),
-            inviterNodeID: try owner.requireID(),
-            recipientNodeID: try recipient.requireID(),
-            direction: .outgoing,
-            status: .failed
-        )(store.database)
-
-        let retained = try #require(
-            try await KeepTalkingNodeRelation.find(
-                try relation.requireID(),
-                on: store.database
-            )
-        )
-        #expect(retained.relationship == .pending)
-        #expect(
-            try await retained.$aliases.$pivots.query(
-                on: store.database
-            ).count() == 1
-        )
-    }
-
     @Test("alias grants follow tag identity across action mappings")
     func aliasGrantUsesDynamicTagIdentity() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
@@ -162,7 +109,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .preTrusted([context])
+            relationship: .pending
         )
         try await relation.save(on: store.database)
 

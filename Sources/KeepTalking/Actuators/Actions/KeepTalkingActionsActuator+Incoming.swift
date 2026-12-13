@@ -206,10 +206,7 @@ extension KeepTalkingActionsActuator {
             "[action-call/result] returning request=\(requestID) action=\(actionID) is_error=\(result.isError)"
         )
 
-        try await KeepTalkingTransferActuator.sendTrustedEnvelope(
-            result,
-            cryptorSource: KeepTalkingCryptoActuator.trustedEnvelopeCryptorSource()(kt.context)
-        )(kt.context)
+        try kt.runtime.requireDirect().send(result, to: result.callerNodeID)
     }
 
     private static func sendActionCallAcknowledgementBestEffort(
@@ -236,31 +233,12 @@ extension KeepTalkingActionsActuator {
         )
 
         do {
-            try await KeepTalkingTransferActuator.sendTrustedEnvelope(
-                acknowledgement,
-                cryptorSource: KeepTalkingCryptoActuator.trustedEnvelopeCryptorSource()(kt.context)
-            )(kt.context)
+            try kt.runtime.requireDirect().send(acknowledgement, to: request.callerNodeID)
         } catch {
             kt.onLog?(
                 "[action-call/ack] failed request=\(requestID) action=\(actionID) state=\(state.rawValue) error=\(error.localizedDescription)"
             )
         }
-    }
-
-    @KeepTalkingOperation
-    private static func handleIncomingRequestAck(
-        _ kt: KeepTalkingClientContext,
-        _ acknowledgement: KeepTalkingRequestAck
-    ) {
-        guard acknowledgement.kind == .actionCall else {
-            return
-        }
-        let requestID = acknowledgement.requestID.uuidString.lowercased()
-        let actionID = acknowledgement.actionID?.uuidString.lowercased() ?? ""
-        kt.onLog?(
-            "[action-call/ack] received request=\(requestID) action=\(actionID) state=\(acknowledgement.state.rawValue)\(acknowledgementLogMessageSuffix(acknowledgement.message))"
-        )
-        _ = resolvePendingActionCallAcknowledgement(acknowledgement)(kt)
     }
 
     private static func finalizeIncomingActionCall(

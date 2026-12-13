@@ -27,9 +27,9 @@ Bringing the transport up and registering local action executors are deliberatel
 
 ### Client controllers
 
-Thirty-five files under `ClientControllers/` each declare a single `extension KeepTalkingClient` for one concern: messaging, message pagination, threads, thread workspaces, mappings, nodes, node aliases, action calls, action cancellation, action catalogs, sealed call parameters, agent turn continuations, context sync, transcript sync, context maintenance, trust invitations, blobs, one-time blobs, the outbox, push wake, staged files, side notes, semantic memory, voice, and the AI controller.
+Thirty-five files under `ClientControllers/` each declare a single `extension KeepTalkingClient` for one concern: messaging, message pagination, threads, thread workspaces, mappings, nodes, node aliases, action calls, action cancellation, action catalogs, sealed call parameters, agent turn continuations, context sync, transcript sync, context maintenance, peer invites, blobs, one-time blobs, the outbox, push wake, staged files, side notes, semantic memory, voice, and the AI controller.
 
-They are extensions rather than separate objects on purpose. The bookkeeping an action call needs — pending continuations, received results, in-flight task handles, caller identity — has to be shared with the envelope handlers that complete it, so it lives once on the client and each controller reaches it directly. What the controllers add on top are the public value types the host actually handles: ``KeepTalkingAgentRunSnapshot``, ``KeepTalkingAgentTurnSuspension``, ``KeepTalkingActionSummary``, ``KeepTalkingNodeTrustScope``, and their peers.
+They are extensions rather than separate objects on purpose: each controller reaches the client's state directly. Action calls are the exception. Their bookkeeping — pending continuations, received results, in-flight task handles, caller identity — lives in the identity's ``KeepTalkingActionRuntime`` beside the executors, because calls arrive over direct peer links and complete without any conversation's client. What the controllers add on top are the public value types the host actually handles: ``KeepTalkingAgentRunSnapshot``, ``KeepTalkingAgentTurnSuspension``, ``KeepTalkingActionSummary``, ``KeepTalkingNodeTrustScope``, and their peers.
 
 ### Services
 
@@ -48,7 +48,9 @@ Some services are protocols with no bundled implementation. ``KeepTalkingSemanti
 
 The transport is process-wide. The host app builds one ``KeepTalkingIrohTransportHost`` and hands it to every client as ``KeepTalkingTransport/iroh(_:)``; a client never starts, stops, or restarts it. `connect()` attaches the client's context to it as a *room*, and `disconnect()` detaches. That is why a client rebuilt for a settings change never drops a connection, and why any number of contexts share one SFU session and one link per peer.
 
-Clients see the transport only through a transport-neutral seam: a multiplexer of rooms, and an attachment per room that sends envelopes and datagrams, opens blob streams, and reports status, with one event stream coming back. Below it, the iroh host reaches members three ways — an SFU that fans each publish out so a sender uploads once, a mesh of peer links that start on the relay and go direct when hole punching works, and Bluetooth when the network fails — and picks the SFU or the mesh per room by size. Members are learned only from presence sealed with the context's secret, and every payload is sealed with a key derived from it, so the SFU sees opaque bytes.
+Clients see the transport only through a transport-neutral seam: a multiplexer of rooms, and an attachment per room that sends envelopes and datagrams and reports status, with one event stream coming back. Below it, the iroh host reaches members three ways — an SFU that fans each publish out so a sender uploads once, a mesh of peer links that start on the relay and go direct when hole punching works, and Bluetooth when the network fails — and picks the SFU or the mesh per room by size. Members are learned only from presence sealed with the context's secret, and every payload is sealed with a key derived from it, so the SFU sees opaque bytes.
+
+Rooms carry conversations only. What passes between two devices that trust each other — action calls with their acknowledgements and results, catalog requests, one-time blobs, and an owner's direct transactions — rides ``KeepTalkingPeerClient`` instead, one per identity, over links that need no conversation.
 
 There is deliberately no sequence number and no transport-level dedup. A resync, or a member's traffic moving from one link to another, can deliver the same envelope twice, so every kind declares whether it is idempotent and duplicate suppression is done at persistence, keyed on row ID. See <doc:Transport> for the whole design.
 
@@ -122,9 +124,9 @@ What that last line sets in motion:
 
 6. **Route and queue.** A message's kind puts it on the `interactive` lane, and it names no target peer, so it goes to the whole room. A room on the SFU gets one publish on the SFU's interactive stream, which the SFU fans out; a small room on the mesh gets the frame queued for every known member, drained by whichever link carries each one. Neither waits for a connection: a member with no link yet keeps the frame in its queue until one comes up. Only when there is no route at all does the send throw.
 
-7. **Peer receive.** The remote host hands the frame to the attachment for its topic, which opens it with the room's key — anything else does not open — decodes the packet, and drops it if it names another context. There is no dedup here: a resync may well deliver a copy again, which is safe because every kind but the trust request is idempotent. Trust envelopes go to the handshake, and everything else to the client's handlers.
+7. **Peer receive.** The remote host hands the frame to the attachment for its topic, which opens it with the room's key — anything else does not open — decodes the packet, and drops it if it names another context. There is no dedup here: a resync may well deliver a copy again, which is safe because every kind is idempotent. Everything goes to the client's handlers.
 
-8. **Dispatch and persist.** The client's envelope controller assembles a ``KeepTalkingEnvelopeAsyncHandlers`` table — messaging, node, context-sync, action-call, action-catalog, voice, blob negotiation — and dispatches on kind. The messaging handler filters out rows it already holds, saves what is new, and re-drives any attachments that arrived ahead of their parent. The host's `envelopes` signal fires only if that handler reports it actually applied something, so a redelivered message lands silently.
+8. **Dispatch and persist.** The client's envelope controller assembles a ``KeepTalkingEnvelopeAsyncHandlers`` table — messaging, node, context-sync, agent-turn continuation, voice, blob negotiation, workspace, peer invites — and dispatches on kind. The messaging handler filters out rows it already holds, saves what is new, and re-drives any attachments that arrived ahead of their parent. The host's `envelopes` signal fires only if that handler reports it actually applied something, so a redelivered message lands silently.
 
 9. **Repair, if needed.** If step 6 threw, the outbox drains when the room reports it can take sends again, and again when a peer comes online — the latter through the context-maintenance dispatcher, which owns the whole node-online task set (node-state broadcast, context and transcript sync, attachment recovery, outbox drain) rather than scattering it across callbacks. A member whose traffic moved to another link runs the same pass, because whatever went into the old connection may be gone. Anything still missing is reconciled by the three-phase context sync — compare per-sender summaries, request the tail past each cursor, then repair any diverging chunk — which runs the same algorithm over messages and voice transcript lines through a shared stream abstraction, one reconcile per peer at a time. Side notes reconcile on a different shape: a digest over `(key, counter, writer, archived)` for the whole set, tombstones included, resolved by a monotonic counter with the writer's ID breaking ties, so two partitioned nodes reach the same answer without agreeing on a clock.
 
@@ -132,7 +134,7 @@ What that last line sets in motion:
 
 ### Clients know nothing about iroh
 
-The client depends only on the transport-neutral seam: attach a room, send an envelope to the room or to its target peer, send a datagram, open a blob stream, read the room's status. There is no reference in the client to SFU frames, topics, endpoint IDs, links, or Bluetooth. iroh lives entirely behind ``KeepTalkingTransport/iroh(_:)``.
+The client depends only on the transport-neutral seam: attach a room, send an envelope to the room or to its target peer, send a datagram, read the room's status. There is no reference in the client to SFU frames, topics, endpoint IDs, links, or Bluetooth. iroh lives entirely behind ``KeepTalkingTransport/iroh(_:)``.
 
 The division of labour follows from that. The transport reports what it sees — a link to a member came up, a member's traffic moved to another link, the room can take sends again, its status changed — and owns recovery: reconnecting the SFU, redialling links, abandoning a connection that lost every path. The client owns what only it can judge: liveness and the presence heartbeat, the offline→online edge, and the resync each edge runs. Nothing on either side polls a socket to ask whether it is alive.
 
@@ -260,7 +262,7 @@ The consequence for the model is one vocabulary and one path. Handles name files
 - ``KeepTalkingContextSyncMetadata``
 - ``KeepTalkingContextSyncEnvelope``
 - ``KeepTalkingContextSyncEvent``
-- ``KeepTalkingSideNoteVersion``
+- ``KeepTalkingRegisterVersion``
 - ``KeepTalkingSemanticStore``
 - ``KeepTalkingVoiceSession``
 - ``KeepTalkingBlobStore``

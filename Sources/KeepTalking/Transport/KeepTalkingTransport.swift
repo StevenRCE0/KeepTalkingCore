@@ -162,6 +162,11 @@ protocol KeepTalkingTransportMultiplexer: AnyObject, Sendable {
         _ room: KeepTalkingTransportRoom,
         events: @escaping KeepTalkingTransportEventHandler
     ) async throws -> any KeepTalkingTransportAttachment
+
+    func attachPair(
+        _ room: KeepTalkingTransportPairRoom,
+        events: @escaping KeepTalkingTransportPairEventHandler
+    ) async throws -> any KeepTalkingTransportPairAttachment
 }
 
 /// A context as the transport sees it.
@@ -180,8 +185,6 @@ enum KeepTalkingTransportEvent: Sendable {
     case envelope(any KeepTalkingEnvelope, from: UUID?)
     /// A lossy realtime datagram (voice audio), as its sender sealed it.
     case datagram(Data)
-    /// A member opened a blob transfer to us.
-    case blobStream(any KeepTalkingBlobStreamReader, from: UUID)
     /// A link to the member came up.
     case peerConnected(UUID)
     /// The member's traffic moved to another link. Whatever went into the old
@@ -204,42 +207,50 @@ protocol KeepTalkingTransportAttachment: AnyObject, Sendable {
     /// Lossy realtime bytes to every member a datagram reaches now. Never
     /// queued.
     func sendDatagram(_ datagram: Data) throws
-    /// Opens a blob transfer to `node`, writing `header` first. Blob bytes go
-    /// point to point, never through the SFU.
-    func openBlobStream(to node: UUID, header: Data) async throws -> any KeepTalkingBlobStreamWriter
-    /// We're about to ask `node` for a blob: get a link to it ready, so the
-    /// transfer doesn't wait for one.
-    func expectBlobStream(from node: UUID)
     func status() -> KeepTalkingTransportStatus
     func stats() -> KeepTalkingRuntimeStats
 }
 
-// MARK: - Blob streams
+// MARK: - Pair rooms
 
-/// The sending side of one blob transfer: chunks in order, then `finish`
-/// (complete) or `cancel`. The transport seals each chunk for the context.
-protocol KeepTalkingBlobStreamWriter: AnyObject, Sendable {
-    func write(_ chunk: Data) async throws
-    func finish() async throws
-    func cancel()
-}
+struct KeepTalkingTransportPairRoom: Sendable {
+    let localNodeID: UUID
+    let remoteNodeID: UUID
+    let localPublicKey: Data
+    let remotePublicKey: Data
 
-/// The receiving side of one blob transfer.
-protocol KeepTalkingBlobStreamReader: AnyObject, Sendable {
-    var header: Data { get }
-    /// The next chunk, or nil once the sender finished.
-    func next() async throws -> Data?
-    func cancel()
-}
+    var contextID: UUID {
+        let topic = KeepTalkingDirectCrypto.pairTopic(
+            localNodeID: localNodeID,
+            localPublicKey: localPublicKey,
+            remoteNodeID: remoteNodeID,
+            remotePublicKey: remotePublicKey
+        )
 
-enum KeepTalkingBlobStreamError: LocalizedError {
-    case unreachable(UUID)
-    case cancelled
-
-    var errorDescription: String? {
-        switch self {
-            case .unreachable(let node): return "Node \(node) can't be reached for a blob transfer."
-            case .cancelled: return "The blob transfer was cancelled."
-        }
+        return UUID(rfc4122Bytes: Data(topic.prefix(16)))
     }
+
+    var secret: Data {
+        KeepTalkingDirectCrypto.pairRoomKey(
+            localNodeID: localNodeID,
+            localPublicKey: localPublicKey,
+            remoteNodeID: remoteNodeID,
+            remotePublicKey: remotePublicKey
+        ).withUnsafeBytes { Data($0) }
+    }
+}
+
+typealias KeepTalkingTransportPairEventHandler = @Sendable (KeepTalkingTransportPairEvent) -> Void
+
+enum KeepTalkingTransportPairEvent: Sendable {
+    case frame(Data)
+    case readyToSend
+    case statusChanged(KeepTalkingTransportStatus)
+    case log(String)
+}
+
+protocol KeepTalkingTransportPairAttachment: AnyObject, Sendable {
+    func detach()
+    func send(_ frame: Data, lane: KeepTalkingEnvelopeDelivery.Lane) throws
+    func status() -> KeepTalkingTransportStatus
 }

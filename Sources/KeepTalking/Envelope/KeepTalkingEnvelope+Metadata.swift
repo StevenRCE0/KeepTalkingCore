@@ -37,32 +37,12 @@ extension KeepTalkingEnvelope {
         self as? KeepTalkingActionCallResult
     }
 
-    public var encryptedActionCallRequest: KeepTalkingAsymmetricCipherEnvelope? {
-        (self as? KeepTalkingEncryptedActionCallRequestEnvelope)?.payload
-    }
-
-    public var encryptedRequestAck: KeepTalkingAsymmetricCipherEnvelope? {
-        (self as? KeepTalkingEncryptedRequestAckEnvelope)?.payload
-    }
-
-    public var encryptedActionCallResult: KeepTalkingAsymmetricCipherEnvelope? {
-        (self as? KeepTalkingEncryptedActionCallResultEnvelope)?.payload
-    }
-
     public var actionCatalogRequest: KeepTalkingActionCatalogRequest? {
         self as? KeepTalkingActionCatalogRequest
     }
 
     public var actionCatalogResult: KeepTalkingActionCatalogResult? {
         self as? KeepTalkingActionCatalogResult
-    }
-
-    public var encryptedActionCatalogRequest: KeepTalkingAsymmetricCipherEnvelope? {
-        (self as? KeepTalkingEncryptedActionCatalogRequestEnvelope)?.payload
-    }
-
-    public var encryptedActionCatalogResult: KeepTalkingAsymmetricCipherEnvelope? {
-        (self as? KeepTalkingEncryptedActionCatalogResultEnvelope)?.payload
     }
 
     public var agentTurnContinuationResponse: KeepTalkingAgentTurnContinuationResponse? {

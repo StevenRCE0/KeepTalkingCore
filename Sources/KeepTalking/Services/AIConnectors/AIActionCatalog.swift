@@ -438,7 +438,7 @@ extension KeepTalkingOrchestrationActuator {
         let deliveryNodeID = try await KeepTalkingActionsActuator.deliveryNodeID(
             forRemoteOwnerNodeID: ownerNodeID
         )(kt.context)
-        if deliveryNodeID == kt.config.node || kt.client.isNodeOnline(deliveryNodeID) {
+        if kt.client.isNodeReachable(deliveryNodeID) {
             return true
         }
         return action.blockingAuthorisation == true

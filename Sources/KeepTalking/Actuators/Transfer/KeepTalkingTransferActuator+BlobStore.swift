@@ -3,65 +3,19 @@ import FluentKit
 import Foundation
 
 extension KeepTalkingTransferActuator {
-    static func receiveAttachmentBlob(
+    static func storeReceivedBlob(
         _ kt: KeepTalkingClientContext,
         _ blobID: String,
-        header: KeepTalkingBlobStreamHeader,
-        reader: any KeepTalkingBlobStreamReader,
-        from holder: UUID
-    ) async {
-        guard await kt.blobPulls.isPulling(blobID, from: holder) else {
-            reader.cancel()
-            return
-        }
-        do {
-            try await appendAttachmentStream(kt, blobID, header: header, reader: reader)
-        } catch {
-            reader.cancel()
-            kt.client.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
-        }
-        await kt.blobPulls.finish(blobID)
-    }
-
-    private static func appendAttachmentStream(
-        _ kt: KeepTalkingClientContext,
-        _ blobID: String,
-        header: KeepTalkingBlobStreamHeader,
-        reader: any KeepTalkingBlobStreamReader
+        offer: KeepTalkingBlobTransferEnvelope.Offered
     ) async throws {
-        let mimeType = header.mimeType ?? "application/octet-stream"
-        let byteCount = max(header.byteCount, 0)
-        let restart = header.offset == 0
-        guard restart || header.offset == partialByteCount(kt, blobID: blobID) else {
-            throw KeepTalkingBlobStoreError.blobNotFound(blobID)
-        }
-        var received = header.offset
-        var isFirstChunk = true
-        let progressStep = max(blobStreamChunkSize, byteCount / 100)
-        while let chunk = try await reader.next() {
-            let previous = received
-            received = try kt.blobStore.appendPartial(
-                data: chunk,
-                blobID: blobID,
-                reset: restart && isFirstChunk
-            )
-            isFirstChunk = false
-            guard received <= byteCount else { throw KeepTalkingBlobStoreError.blobNotFound(blobID) }
-            try await upsertBlobRecord(
-                blobID: blobID,
-                relativePath: nil,
-                availability: .partial,
-                mimeType: mimeType,
-                byteCount: byteCount,
-                receivedBytes: received
-            )(kt)
-            if previous == header.offset || received / progressStep != previous / progressStep {
-                kt.client.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
-            }
-        }
-        let pathExtension = normalizedPathExtension(header.pathExtension)
+        let mimeType = offer.mimeType ?? "application/octet-stream"
+        let byteCount = max(offer.byteCount, 0)
+        let pathExtension = normalizedPathExtension(offer.pathExtension)
         let stored: (relativePath: String, fileURL: URL)
         if byteCount == 0 {
+            guard KeepTalkingTransferActuator.hexDigest(for: Data()) == blobID else {
+                throw KeepTalkingBlobStoreError.blobNotFound(blobID)
+            }
             stored = try kt.blobStore.put(data: Data(), blobID: blobID, pathExtension: pathExtension)
         } else {
             let partial = try kt.blobStore.partialData(blobID: blobID)

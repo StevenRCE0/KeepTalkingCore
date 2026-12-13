@@ -63,22 +63,13 @@ extension KeepTalkingActionsActuator {
     }
 
     @KeepTalkingOperation
-    private static func handleIncomingActionCatalogRequest(
+    private static func answerDirectActionCatalogRequest(
         _ kt: KeepTalkingClientContext,
         _ request: KeepTalkingActionCatalogRequest
-    ) async throws {
-        let context = try await KeepTalkingContextActuator.requireContext(
-            request.contextID
-        )(kt.database)
+    ) async -> KeepTalkingActionCatalogResult {
+        let context = try? await KeepTalkingContext.find(request.contextID, on: kt.database)
 
-        let result = await executeActionCatalogRequest(
-            request,
-            context: context
-        )(kt)
-        try await KeepTalkingTransferActuator.sendTrustedEnvelope(
-            result,
-            cryptorSource: KeepTalkingCryptoActuator.trustedEnvelopeCryptorSource()(kt)
-        )(kt)
+        return await executeActionCatalogRequest(request, context: context)(kt)
     }
 
     @KeepTalkingOperation
@@ -89,122 +80,25 @@ extension KeepTalkingActionsActuator {
         context: KeepTalkingContext
     ) async throws -> KeepTalkingActionCatalogResult {
         let deliveryNodeID = try await KeepTalkingActionsActuator.deliveryNodeID(forRemoteOwnerNodeID: targetNodeID)(kt)
-        let request = KeepTalkingActionCatalogRequest(
-            contextID: try context.requireID(),
-            callerNodeID: kt.config.node,
-            targetNodeID: deliveryNodeID,
-            queries: queries
-        )
-
-        if deliveryNodeID == kt.config.node {
+        let contextID = try context.requireID()
+        guard deliveryNodeID != kt.config.node else {
             return await executeActionCatalogRequest(
-                request,
+                KeepTalkingActionCatalogRequest(
+                    contextID: contextID,
+                    callerNodeID: kt.config.node,
+                    targetNodeID: deliveryNodeID,
+                    queries: queries
+                ),
                 context: context
             )(kt)
         }
 
-        try await KeepTalkingTransferActuator.sendTrustedEnvelope(
-            request,
-            cryptorSource: KeepTalkingCryptoActuator.trustedEnvelopeCryptorSource()(kt)
-        )(kt)
-
-        return try await waitForActionCatalogResult(
-            requestID: request.id,
-            timeoutSeconds: actionCatalogResultTimeoutSeconds
-        )(kt)
-    }
-
-    @KeepTalkingOperation
-    private static func waitForActionCatalogResult(
-        _ kt: KeepTalkingClientContext,
-        requestID: UUID,
-        timeoutSeconds: TimeInterval
-    ) async throws -> KeepTalkingActionCatalogResult {
-        try await withTaskCancellationHandler {
-            try await withThrowingTaskGroup(of: KeepTalkingActionCatalogResult.self) { group in
-                group.addTask { [weak client = kt.client] in
-                    guard let client else {
-                        throw KeepTalkingClientError.actionCatalogTimeout(requestID)
-                    }
-
-                    return try await withCheckedThrowingContinuation {
-                        (continuation: CheckedContinuation<KeepTalkingActionCatalogResult, Error>) in
-                        client.actionCallCoordinator.registerCatalogWaiter(
-                            requestID: requestID,
-                            continuation: continuation
-                        )
-                    }
-                }
-
-                group.addTask {
-                    try await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                    failPendingActionCatalogRequest(
-                        requestID: requestID,
-                        error: KeepTalkingClientError.actionCatalogTimeout(requestID)
-                    )(kt)
-                    throw KeepTalkingClientError.actionCatalogTimeout(requestID)
-                }
-
-                let first = try await group.next()
-                group.cancelAll()
-                guard let first else {
-                    throw KeepTalkingClientError.actionCatalogTimeout(requestID)
-                }
-
-                return first
-            }
-        } onCancel: { [weak client = kt.client] in
-            client?.actionCallCoordinator.failCatalogRequest(requestID: requestID, error: CancellationError())
-        }
-    }
-
-    @KeepTalkingOperation
-    private static func resolvePendingActionCatalogResult(
-        _ kt: KeepTalkingClientContext,
-        _ result: KeepTalkingActionCatalogResult
-    ) -> Bool {
-
-        return kt.actionCallCoordinator.resolveCatalogResult(result)
-    }
-
-    @KeepTalkingOperation
-    private static func failPendingActionCatalogRequest(
-        _ kt: KeepTalkingClientContext,
-        requestID: UUID,
-        error: Error
-    ) {
-        kt.actionCallCoordinator.failCatalogRequest(requestID: requestID, error: error)
-    }
-
-    @KeepTalkingOperation
-    private static func failAllPendingActionCatalogRequests(
-        _ kt: KeepTalkingClientContext,
-        error: Error
-    ) {
-        kt.actionCallCoordinator.failAllPending(error: error)
-    }
-
-    @KeepTalkingOperation
-    private static func enqueueIncomingActionCatalogRequest(
-        _ kt: KeepTalkingClientContext,
-        _ request: KeepTalkingActionCatalogRequest
-    ) {
-        guard request.targetNodeID == kt.config.node else {
-            return
-        }
-        Task { [weak client = kt.client] in
-            guard let client else { return }
-
-            await withKeepTalkingClient(client.context) { kt in
-                do {
-                    try await handleIncomingActionCatalogRequest(request)(kt)
-                } catch {
-                    kt.onLog?(
-                        "[action-catalog] incoming request failed id=\(request.id.uuidString.prefix(8)) error=\(error.localizedDescription)"
-                    )
-                }
-            }
-        }
+        return try await kt.runtime.requireDirect().requestActionCatalog(
+            from: deliveryNodeID,
+            queries: queries,
+            contextID: contextID,
+            timeout: .seconds(actionCatalogResultTimeoutSeconds)
+        )
     }
 
     private static func deduplicatedCatalogQueries(

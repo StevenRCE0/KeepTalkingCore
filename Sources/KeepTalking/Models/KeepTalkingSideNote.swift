@@ -57,8 +57,8 @@ public final class KeepTalkingSideNote: Model, @unchecked Sendable {
     static let unknownWriter = UUID(
         uuidString: "00000000-0000-0000-0000-000000000000")!
 
-    var version: KeepTalkingSideNoteVersion {
-        KeepTalkingSideNoteVersion(counter: versionCounter, writer: versionWriter)
+    var version: KeepTalkingRegisterVersion {
+        KeepTalkingRegisterVersion(counter: versionCounter, writer: versionWriter)
     }
 }
 
@@ -82,8 +82,8 @@ public struct KeepTalkingSideNoteDTO: Codable, Sendable, Equatable {
     public let createdAt: Date?
     public let updatedAt: Date?
 
-    public var version: KeepTalkingSideNoteVersion {
-        KeepTalkingSideNoteVersion(counter: versionCounter, writer: versionWriter)
+    public var version: KeepTalkingRegisterVersion {
+        KeepTalkingRegisterVersion(counter: versionCounter, writer: versionWriter)
     }
 
     public init(

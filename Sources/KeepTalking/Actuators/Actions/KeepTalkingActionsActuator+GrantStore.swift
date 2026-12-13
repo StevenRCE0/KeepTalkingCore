@@ -184,7 +184,7 @@ extension KeepTalkingActionsActuator {
                 switch entry.change {
                     case .grant(let scope):
                         if let contextID = entry.key.contextID {
-                            try await stageActionPermissionWithTrustInvitation(
+                            try await stageActionPermission(
                                 contextID: contextID,
                                 actionID: entry.key.actionID,
                                 toNodeID: entry.key.nodeID,
@@ -226,7 +226,7 @@ extension KeepTalkingActionsActuator {
     }
 
     @KeepTalkingOperation(.public)
-    private static func stageActionPermissionWithTrustInvitation(
+    private static func stageActionPermission(
         _ database: any Database,
         contextID: UUID,
         actionID: UUID,
@@ -255,12 +255,10 @@ extension KeepTalkingActionsActuator {
             )(database) != nil
 
         if !alreadyTrusted {
-            try await KeepTalkingTrustActuator.upsertTrustInvitation(
-                contextID: contextID,
-                inviterNodeID: hostNodeID,
-                recipientNodeID: toNodeID,
-                direction: .outgoing,
-                status: .pending
+            try await KeepTalkingNodesActuator.stagePeerIntent(
+                node: toNodeID,
+                host: hostNodeID,
+                in: contextID
             )(database)
         }
 
@@ -398,7 +396,7 @@ extension KeepTalkingActionsActuator {
             try await actionRelation.delete(on: database)
         }
 
-        try await KeepTalkingTrustActuator.reconcilePendingTrustInvitations(
+        try await KeepTalkingNodesActuator.reconcilePeerIntents(
             from: hostNodeID,
             to: fromNodeID,
             in: context
@@ -436,7 +434,7 @@ extension KeepTalkingActionsActuator {
     }
 
     @KeepTalkingOperation
-    private static func reconcilePendingTrustInvitations(
+    private static func reconcilePeerIntents(
         _ database: any Database,
         forRelation relationID: UUID,
         in contexts: [KeepTalkingContext]?
@@ -448,7 +446,7 @@ extension KeepTalkingActionsActuator {
 
             let targets: [KeepTalkingContext?] = contexts ?? [nil]
             for context in targets {
-                try await KeepTalkingTrustActuator.reconcilePendingTrustInvitations(
+                try await KeepTalkingNodesActuator.reconcilePeerIntents(
                     from: relation.$from.id,
                     to: relation.$to.id,
                     in: context

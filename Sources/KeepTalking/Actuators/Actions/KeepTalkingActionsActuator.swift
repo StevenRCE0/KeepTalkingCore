@@ -37,11 +37,8 @@ public enum KeepTalkingActionsActuator {
         guard let deliveryNodeID = try? await Self.deliveryNodeID(for: action)(kt) else {
             return false
         }
-        if deliveryNodeID == kt.config.node {
-            return true
-        }
 
-        return kt.client.isNodeOnline(deliveryNodeID)
+        return kt.client.isNodeReachable(deliveryNodeID)
     }
 
     /// Live MCP runtime health for a locally-owned action.
@@ -51,29 +48,6 @@ public enum KeepTalkingActionsActuator {
         for actionID: UUID
     ) async throws -> MCPActionHealth {
         await kt.mcpManager.actionHealth(actionID: actionID)
-    }
-
-    @KeepTalkingOperation
-    private static func enqueueIncomingActionCallRequest(
-        _ kt: KeepTalkingClientContext,
-        _ request: KeepTalkingActionCallRequest
-    ) {
-        guard request.targetNodeID == kt.config.node else {
-            return
-        }
-        Task { [weak client = kt.client] in
-            guard let client else { return }
-
-            await withKeepTalkingClient(client.context) { kt in
-                do {
-                    try await handleIncomingActionCallRequest(request)(kt)
-                } catch {
-                    kt.onLog?(
-                        "[action-call/request] failed request=\(request.id.uuidString.lowercased()) action=\(request.call.action.uuidString.lowercased()) error=\(error.localizedDescription)"
-                    )
-                }
-            }
-        }
     }
 
     @KeepTalkingOperation
@@ -285,7 +259,15 @@ public enum KeepTalkingActionsActuator {
                         contextID: request.contextID,
                         callerNodeID: request.callerNodeID,
                         isLocalExecution: isLocalExecution,
-                        inputFiles: inputFiles
+                        inputFiles: inputFiles,
+                        transferBridge: FilesystemTransferBridge { fileURL, filename, mimeType, recipient in
+                            try await KeepTalkingTransferActuator.sendOneTimeBlob(
+                                fileURL: fileURL,
+                                filename: filename,
+                                mimeType: mimeType,
+                                to: recipient
+                            )(kt)
+                        }
                     )
                     callResult = (content: fsResult.content, isError: fsResult.isError)
                     outputTransfers =

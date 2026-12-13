@@ -15,29 +15,12 @@ extension KeepTalkingSyncActuator {
             )(kt)
         }
         let snapshot = try await contextSyncSnapshot(for: request.context)(kt)
-        var sideNotes:
-            (
-                items: [KeepTalkingSideNoteDTO], nextBefore: KeepTalkingSideNotePageKey?
-            )?
-        if request.sideNoteDigest
-            != (try await KeepTalkingMessagingActuator.sideNoteDigest(in: request.context)(kt))
-        {
-            sideNotes = try await sideNotesPage(kt, in: request.context, before: nil)
-        }
-        let deletionDigest = try await KeepTalkingMessagingActuator.messageDeletionDigest(
-            in: request.context
-        )(kt)
-        var messageDeletions:
-            (
-                items: [KeepTalkingMessageTombstone], nextBefore: KeepTalkingContextSyncPageKey?
-            )?
-        if request.messageDeletionDigest != deletionDigest {
-            messageDeletions = try await messageDeletionsPage(
-                kt,
-                in: request.context,
-                before: nil
-            )
-        }
+        let sideNotes = try await KeepTalkingMessagingActuator.sideNoteSet(kt, in: request.context)
+            .firstPage(unlessMatching: request.sideNoteDigest)
+        let messageDeletions =
+            try await KeepTalkingMessagingActuator
+            .messageDeletionSet(kt, in: request.context)
+            .firstPage(unlessMatching: request.messageDeletionDigest)
 
         return KeepTalkingContextSyncSummaryResult(
             request: request.request,
@@ -49,54 +32,19 @@ extension KeepTalkingSyncActuator {
             sideNotesNextBefore: sideNotes?.nextBefore,
             messageDeletions: messageDeletions?.items,
             messageDeletionsNextBefore: messageDeletions?.nextBefore,
-            messageDeletionDigest: deletionDigest,
             alias: try? await KeepTalkingNodesActuator.ownScopedAlias()(kt)
         )
     }
 
     // MARK: - Whole-set pages
 
-    private static func sideNotesPage(
-        _ kt: KeepTalkingClientContext,
-        in contextID: UUID,
-        before: KeepTalkingSideNotePageKey?
-    ) async throws -> (
-        items: [KeepTalkingSideNoteDTO], nextBefore: KeepTalkingSideNotePageKey?
-    ) {
-        KeepTalkingContextSyncPage.newestFirst(
-            KeepTalkingSideNoteDigest.canonicallyOrdered(
-                try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt.context)
-            ),
-            before: before,
-            key: KeepTalkingSideNotePageKey.init
-        )
-    }
-
-    private static func messageDeletionsPage(
-        _ kt: KeepTalkingClientContext,
-        in contextID: UUID,
-        before: KeepTalkingContextSyncPageKey?
-    ) async throws -> (
-        items: [KeepTalkingMessageTombstone], nextBefore: KeepTalkingContextSyncPageKey?
-    ) {
-        KeepTalkingContextSyncPage.newestFirst(
-            try await KeepTalkingMessagingActuator.messageTombstones(in: contextID)(kt.localStore.database)
-                .sorted { $0.pageKey < $1.pageKey },
-            before: before,
-            key: \.pageKey
-        )
-    }
-
     @KeepTalkingOperation
     private static func executeSideNotesPageRequest(
         _ kt: KeepTalkingClientContext,
         _ request: KeepTalkingContextSyncSideNotesPageRequest
     ) async throws -> KeepTalkingContextSyncSideNotesPageResult {
-        let page = try await sideNotesPage(
-            kt,
-            in: request.context,
-            before: request.before
-        )
+        let page = try await KeepTalkingMessagingActuator.sideNoteSet(kt, in: request.context)
+            .page(before: request.before)
 
         return .init(
             request: request.request,
@@ -113,11 +61,8 @@ extension KeepTalkingSyncActuator {
         _ kt: KeepTalkingClientContext,
         _ request: KeepTalkingContextSyncMessageDeletionsPageRequest
     ) async throws -> KeepTalkingContextSyncMessageDeletionsPageResult {
-        let page = try await messageDeletionsPage(
-            kt,
-            in: request.context,
-            before: request.before
-        )
+        let page = try await KeepTalkingMessagingActuator.messageDeletionSet(kt, in: request.context)
+            .page(before: request.before)
 
         return .init(
             request: request.request,
@@ -217,50 +162,20 @@ extension KeepTalkingSyncActuator {
             )(kt)
         }
         if let firstPage = result.messageDeletions {
-            let remote = try await collectSyncSetPages(
+            try await KeepTalkingMessagingActuator.messageDeletionSet(kt, in: result.context).absorb(
                 firstPage: firstPage,
                 nextBefore: result.messageDeletionsNextBefore,
                 request: { setPageRequest(kt, for: result, before: $0) },
                 dispatch: pages.messageDeletions
             )
-            try await KeepTalkingMessagingActuator.mergeMessageDeletions(
-                remote,
-                contextID: result.context
-            )(kt)
-
-            // The responder sent its whole set, so whatever we hold beyond it is
-            // exactly what it lacks. Push that now, so it stops serving those
-            // rows back to us this round rather than one heartbeat later.
-            if let responderDigest = result.messageDeletionDigest,
-                responderDigest
-                    != (try await KeepTalkingMessagingActuator.messageDeletionDigest(
-                        in: result.context
-                    )(kt))
-            {
-                let remoteIDs = Set(remote.map(\.messageID))
-                let missing = try await KeepTalkingMessagingActuator.messageTombstones(
-                    in: result.context
-                )(kt.database).filter { !remoteIDs.contains($0.messageID) }
-                KeepTalkingMessagingActuator.publishMessageDeletions(
-                    missing,
-                    in: result.context
-                )(kt)
-            }
         }
-
         if let firstPage = result.sideNotes {
-            let notes = try await collectSyncSetPages(
+            try await KeepTalkingMessagingActuator.sideNoteSet(kt, in: result.context).absorb(
                 firstPage: firstPage,
                 nextBefore: result.sideNotesNextBefore,
                 request: { setPageRequest(kt, for: result, before: $0) },
                 dispatch: pages.sideNotes
             )
-            if try await KeepTalkingMessagingActuator.mergeSideNotes(
-                notes,
-                contextID: result.context
-            )(kt) {
-                await KeepTalkingMessagingActuator.notifySideNotesChanged(result.context)(kt)
-            }
         }
     }
 

@@ -479,20 +479,20 @@ struct IrohRoomStatusTests {
 
 /// What every peer-link stream starts with, and how lanes rank.
 struct IrohPeerStreamTests {
-    @Test("A stream's first byte names its lane or a blob transfer")
+    @Test("A stream's first byte names its lane")
     func preambles() {
         for lane in KeepTalkingEnvelopeDelivery.Lane.allCases {
             let type = KeepTalkingIrohPeerFrame.StreamType.lane(lane)
             #expect(KeepTalkingIrohPeerFrame.StreamType(preamble: type.preamble) == type)
         }
-        #expect(KeepTalkingIrohPeerFrame.StreamType(preamble: 0x10) == .blob)
+        #expect(KeepTalkingIrohPeerFrame.StreamType(preamble: 0x10) == nil)
         #expect(KeepTalkingIrohPeerFrame.StreamType(preamble: 0x7F) == nil)
     }
 
-    @Test("Control outranks interactive, which outranks bulk; blobs go last")
+    @Test("Control outranks interactive, which outranks bulk")
     func priorities() {
         let ranked: [KeepTalkingIrohPeerFrame.StreamType] = [
-            .lane(.control), .lane(.interactive), .lane(.bulk), .blob,
+            .lane(.control), .lane(.interactive), .lane(.bulk),
         ]
         let priorities = ranked.map(KeepTalkingIrohPeerFrame.priority)
         #expect(priorities == priorities.sorted(by: >))
