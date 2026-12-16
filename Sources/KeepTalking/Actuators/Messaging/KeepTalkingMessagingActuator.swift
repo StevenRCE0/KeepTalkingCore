@@ -208,25 +208,14 @@ public enum KeepTalkingMessagingActuator {
             for: persistedContext.requireID()
         )(kt)
 
-        let messageID = try message.requireID()
-        await enqueueOutboxEntry(
-            contextMessage: message,
-            context: persistedContext
-        )(kt)
-        do {
-            try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
-            for attachment in savedAttachments {
-                guard let attachmentDTO = KeepTalkingContextAttachmentDTO(attachment) else {
-                    continue
+        await sendThroughOutbox(
+            message, in: persistedContext,
+            send: {
+                try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
+                for attachment in savedAttachments.compactMap(KeepTalkingContextAttachmentDTO.init) {
+                    try KeepTalkingTransferActuator.sendEnvelope(attachment)(kt)
                 }
-                try KeepTalkingTransferActuator.sendEnvelope(attachmentDTO)(kt)
-            }
-            await clearOutboxEntry(contextMessageID: messageID)(kt)
-        } catch {
-            kt.onLog?(
-                "[client/send] initial transport push failed messageID=\(messageID.uuidString.lowercased()) error=\(error.localizedDescription) — left in outbox"
-            )
-        }
+            })(kt)
         guard message.type == .message else {
             return
         }

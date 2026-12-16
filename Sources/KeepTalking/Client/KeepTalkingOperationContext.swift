@@ -9,6 +9,7 @@ extension KeepTalkingOperationContext {
     public var database: any Database { identity.database }
     public var keychain: any KeepTalkingKeychainStore { identity.keychain }
     public var node: UUID { identity.node }
+    public var queues: KeepTalkingQueues { identity.queues }
 }
 
 public protocol KeepTalkingConversationContext: KeepTalkingOperationContext {

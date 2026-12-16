@@ -277,6 +277,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             CreateKeepTalkingPeerIntentsMigration(),
             RetireTrustInvitationsMigration(),
             RetireContextTrustMigration(),
+            AddOutboxQueueStateMigration(),
             to: databaseID
         )
     }

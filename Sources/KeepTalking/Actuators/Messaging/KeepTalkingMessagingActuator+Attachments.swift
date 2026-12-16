@@ -169,20 +169,15 @@ extension KeepTalkingMessagingActuator {
             saved.append(attachment)
         }
 
-        await enqueueOutboxEntry(contextMessage: message, context: context)(kt)
-        do {
-            try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
-            for attachment in saved {
-                if let dto = KeepTalkingContextAttachmentDTO(attachment) {
-                    try KeepTalkingTransferActuator.sendEnvelope(dto)(kt)
+        let outgoing = saved.compactMap(KeepTalkingContextAttachmentDTO.init)
+        await sendThroughOutbox(
+            message, in: context,
+            send: {
+                try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
+                for attachment in outgoing {
+                    try KeepTalkingTransferActuator.sendEnvelope(attachment)(kt)
                 }
-            }
-            await clearOutboxEntry(contextMessageID: parentMessageID)(kt)
-        } catch {
-            kt.onLog?(
-                "[io/summon] transport push failed messageID=\(parentMessageID.uuidString.lowercased()) error=\(error.localizedDescription) — left in outbox"
-            )
-        }
+            })(kt)
         kt.onLog?(
             "[io/summon] context=\(contextID.uuidString.prefix(8)) summoned=\(saved.count) attachment(s) on carrier message=\(parentMessageID.uuidString.prefix(8))"
         )

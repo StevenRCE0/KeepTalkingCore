@@ -9,6 +9,7 @@ public final class KeepTalkingIdentity: Sendable {
     public let localStore: any KeepTalkingLocalStore
     public let keychain: any KeepTalkingKeychainStore
     public let blobStore: KeepTalkingBlobStore
+    public let queues: KeepTalkingQueues
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
 
     private let makeRuntime: @Sendable () -> KeepTalkingActionRuntime
@@ -28,6 +29,7 @@ public final class KeepTalkingIdentity: Sendable {
         self.localStore = localStore
         self.keychain = keychain
         blobStore = KeepTalkingBlobStore.makeDefault(for: localStore)
+        queues = KeepTalkingQueues(localStore: localStore)
         threadWorkspaces = KeepTalkingThreadWorkspaceManager.makeDefault(for: localStore)
         makeRuntime = {
             KeepTalkingActionRuntime(
