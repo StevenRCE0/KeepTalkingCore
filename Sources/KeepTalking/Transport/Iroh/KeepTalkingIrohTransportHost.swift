@@ -541,7 +541,8 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
                 guard old?.carrier != new?.carrier || old?.stableID != new?.stableID,
                     let nodeID = (new ?? old)?.nodeID
                 else { continue }
-                moved[key.topic, default: []].insert(nodeID)
+                // With no link before, its frames are still queued for this one.
+                if old?.carrier != nil { moved[key.topic, default: []].insert(nodeID) }
                 if let carrier = new?.carrier, let io = state.io[carrier] {
                     doorbells.append(contentsOf: io.doorbells.values)
                 }

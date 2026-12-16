@@ -102,13 +102,17 @@ final class KeepTalkingBackgroundConversation: KeepTalkingReceivingContext {
     }
 
     private func catchUp(with nodes: Set<UUID>, arrived: Bool, generation: UInt64) async {
-        if arrived {
-            await KeepTalkingNodesActuator.greet(nodes)(self)
-        }
-        for node in nodes {
-            await KeepTalkingSyncActuator.catchUp(with: node, generation: generation)(self)
-            guard sync.isOpen(generation) else { return }
-            await KeepTalkingNodesActuator.requestMissingAttachmentRecords(from: node)(self)
+        await withKeepTalkingClient(self, lane: .background) { kt in
+            for (index, node) in nodes.enumerated() {
+                guard kt.sync.isOpen(generation) else { return }
+                await kt.catchUps.run(with: node, for: kt.contextID) {
+                    guard !Task.isCancelled else { return }
+                    if arrived, index == 0 { await KeepTalkingNodesActuator.greet(nodes)(kt) }
+                    guard kt.onlineNodeIDs().contains(node) else { return }
+                    await KeepTalkingSyncActuator.syncCurrentContext(with: node, generation: generation)(kt)
+                    await KeepTalkingNodesActuator.requestMissingAttachmentRecords(from: node)(kt)
+                }
+            }
         }
     }
 }
