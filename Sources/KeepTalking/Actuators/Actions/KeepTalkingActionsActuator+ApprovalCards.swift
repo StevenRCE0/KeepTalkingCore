@@ -1,3 +1,4 @@
+import FluentKit
 import Foundation
 import MCP
 
@@ -207,6 +208,40 @@ extension KeepTalkingActionsActuator {
         }
 
         return await continuationCallParameters(for: card)(kt)
+    }
+
+    /// Cards waiting for an answer this device may give, oldest first: any
+    /// about its own actions, and those another of the user's devices posted
+    /// about its own.
+    @KeepTalkingOperation(.public)
+    private static func pendingApprovalCards(
+        _ database: any Database,
+        localNodeID: UUID,
+        now: Date = Date()
+    ) async throws -> [KeepTalkingContextMessage] {
+        let since = now.addingTimeInterval(-KeepTalkingContextMessage.approvalWindow)
+        let recent = try await KeepTalkingContext.query(on: database)
+            .filter(\.$updatedAt >= since)
+            .all(\.$id)
+        var owned: [UUID: Bool] = [localNodeID: true]
+        var cards: [KeepTalkingContextMessage] = []
+        for contextID in recent {
+            let messages = try await KeepTalkingContextMessage.query(on: database)
+                .filter(\.$context.$id == contextID)
+                .filter(\.$timestamp > since)
+                .all()
+            for message in messages {
+                guard case .agentTurnContinuation(_, _, let host, _, _, .pending) = message.type,
+                    host == localNodeID || message.sender.nodeID == host
+                else { continue }
+                if owned[host] == nil {
+                    owned[host] = try await KeepTalkingNodesActuator.isOwnedDevice(
+                        host, localNodeID: localNodeID, on: database)
+                }
+                if owned[host] == true { cards.append(message) }
+            }
+        }
+        return cards.sorted { $0.timestamp < $1.timestamp }
     }
 
     static func clippedParameters(_ arguments: [String: Value]) -> [String: String] {

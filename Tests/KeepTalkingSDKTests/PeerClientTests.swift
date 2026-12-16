@@ -373,6 +373,56 @@ struct PeerClientTests {
         await bob.stop()
     }
 
+    @Test("owner devices see each other's running calls and can stop them; a trusted caller sees only its own")
+    func executionsShared() async throws {
+        let sfu = FakePairSFU()
+        let caller = try await Node.started(on: sfu)
+        let phone = try await Node.started(on: sfu)
+        let mac = try await Node.started(
+            on: sfu,
+            primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                callAction: { _, _, _, _ in
+                    try await Task.sleep(for: .seconds(30))
+                    return KeepTalkingPrimitiveActionResponse(text: "opened")
+                }
+            )
+        )
+        try await caller.trust(mac)
+        try await mac.trust(caller)
+        try await phone.trust(mac, as: .owner)
+        try await mac.trust(phone, as: .owner)
+        #expect(try await Self.eventually { phone.client.ownedDeviceStates[mac.id] != nil })
+        let contextID = UUID()
+        try await KeepTalkingContext(id: contextID).save(on: caller.store.database)
+        try await KeepTalkingContext(id: contextID).save(on: mac.store.database)
+        let action = try await Self.primitive(.openWithURL, on: mac)
+        let actionID = try action.requireID()
+        try await Self.grant(action, from: mac, to: caller.id, in: .all)
+
+        let call = Task {
+            try await KeepTalkingActionsActuator.dispatchActionCall(
+                actionOwner: mac.id,
+                call: KeepTalkingActionCall(action: actionID, arguments: ["url": .string("https://example.com")]),
+                context: KeepTalkingContext(id: contextID)
+            )(caller.executor)
+        }
+        let onPhone = phone.client.signals.ownedDeviceExecutions
+        #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.actionID) == [actionID] })
+        #expect(caller.client.signals.ownedDeviceExecutions.current.isEmpty)
+
+        let requestID = try #require(onPhone.current[mac.id]?.first?.id)
+        try await phone.client.manage(.stopExecution(requestID: requestID), on: mac.id)
+        #expect(try await call.value.isError)
+        #expect(try await Self.eventually { onPhone.current.isEmpty })
+        await #expect(throws: (any Error).self) {
+            try await caller.client.manage(.stopExecution(requestID: requestID), on: mac.id)
+        }
+        await caller.stop()
+        await phone.stop()
+        await mac.stop()
+    }
+
     @Test("a one-time blob crosses the direct link to its recipient, and only to it")
     func oneTimeBlobCrossesDirectLink() async throws {
         let sfu = FakePairSFU()

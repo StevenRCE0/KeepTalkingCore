@@ -69,7 +69,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func openSealedCallParameters(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ sealed: Data
     ) async -> [String: String]? {
         guard
@@ -91,7 +91,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func continuationCallParameters(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for message: KeepTalkingContextMessage
     ) async -> [String: String]? {
         guard
@@ -135,7 +135,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func openAsymmetricPayloadFromEitherEnd(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         purpose: String
     ) async -> Data? {

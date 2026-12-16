@@ -115,7 +115,6 @@ struct FollowedConversationsTests {
         let contextID = fixture.contextIDs[0]
         try await fixture.conversations.follow([contextID])
         let room = try #require(fixture.multiplexer.attachment(for: contextID))
-        room.online([UUID()])
         weak var released: KeepTalkingClient?
         do {
             let client = fixture.client(for: contextID)

@@ -223,6 +223,8 @@ extension KeepTalkingNodesActuator {
                     throw KeepTalkingClientError.missingActionGrant(grantID)
                 }
                 actionID = row.$action.id
+            case .stopExecution(let requestID):
+                return KeepTalkingExecutionQueueActuator.stop(requestID)(kt)
         }
         guard let action = try await KeepTalkingAction.find(actionID, on: database),
             action.$node.id == kt.config.node
@@ -249,6 +251,8 @@ extension KeepTalkingNodesActuator {
                 try await KeepTalkingActionsActuator.revokeActionPermissionGrant(grantID: grantID)(kt)
             case .setGrantPermission(let grantID, let permission):
                 try await KeepTalkingActionsActuator.updateGrantPermission(grantID: grantID, grantScope: permission)(kt)
+            case .stopExecution:
+                return
         }
     }
 

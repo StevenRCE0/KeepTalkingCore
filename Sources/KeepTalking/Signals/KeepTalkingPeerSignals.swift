@@ -31,6 +31,8 @@ public final class KeepTalkingPeerSignals: Sendable {
     public let ownedContextChanges = KeepTalkingSignal<KeepTalkingOwnedContextChange>()
     public let connections = KeepTalkingSignal<KeepTalkingPeerConnection>()
     public let ownedDeviceStates = KeepTalkingStateSignal<[UUID: KeepTalkingOwnedDeviceState]>([:])
+    /// What the user's other devices are running, by device.
+    public let ownedDeviceExecutions = KeepTalkingStateSignal<[UUID: [KeepTalkingExecutionQueueEntry.Snapshot]]>([:])
     public let approvalSettlements = KeepTalkingSignal<KeepTalkingApprovalSettlement>()
     public let log = KeepTalkingSignal<String>()
 }

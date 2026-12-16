@@ -122,6 +122,8 @@ extension KeepTalkingPeerClient {
                 return "revoke grant \(short(grantID))" + (contextID.map { " in \(short($0))" } ?? "")
             case .setGrantPermission(let grantID, _):
                 return "change grant \(short(grantID))"
+            case .stopExecution(let requestID):
+                return "stop call \(short(requestID))"
         }
     }
 }

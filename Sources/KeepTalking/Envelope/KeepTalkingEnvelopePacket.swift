@@ -128,6 +128,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 try container.encode(try cast(KeepTalkingOwnedDeviceManageEnvelope.self), forKey: .payload)
             case .ownedDeviceApproval:
                 try container.encode(try cast(KeepTalkingOwnedApprovalEnvelope.self), forKey: .payload)
+            case .ownedDeviceExecutions:
+                try container.encode(try cast(KeepTalkingOwnedDeviceExecutions.self), forKey: .payload)
             case .peerInvite:
                 try container.encode(try cast(KeepTalkingPeerInviteEnvelope.self), forKey: .payload)
             case .oneTimeBlob:
@@ -261,6 +263,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 return try container.decode(KeepTalkingOwnedDeviceManageEnvelope.self, forKey: .payload)
             case .ownedDeviceApproval:
                 return try container.decode(KeepTalkingOwnedApprovalEnvelope.self, forKey: .payload)
+            case .ownedDeviceExecutions:
+                return try container.decode(KeepTalkingOwnedDeviceExecutions.self, forKey: .payload)
             case .peerInvite:
                 return try container.decode(KeepTalkingPeerInviteEnvelope.self, forKey: .payload)
             case .oneTimeBlob:

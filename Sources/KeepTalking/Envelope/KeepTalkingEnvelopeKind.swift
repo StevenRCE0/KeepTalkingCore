@@ -37,6 +37,7 @@ public enum KeepTalkingEnvelopeKind: String, Codable, Sendable {
     case ownedDeviceState
     case ownedDeviceManage
     case ownedDeviceApproval
+    case ownedDeviceExecutions
     case peerInvite
     case oneTimeBlob
     case oneTimeBlobChunk

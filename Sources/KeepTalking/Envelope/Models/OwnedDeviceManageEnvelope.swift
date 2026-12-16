@@ -5,6 +5,7 @@ public enum KeepTalkingOwnedDeviceCommand: Codable, Sendable, Equatable {
     case revoke(actionID: UUID, nodeID: UUID, contextID: UUID?)
     case revokeGrant(grantID: UUID, contextID: UUID?)
     case setGrantPermission(grantID: UUID, permission: KeepTalkingActionScope?)
+    case stopExecution(requestID: UUID)
 }
 
 public struct KeepTalkingOwnedDeviceManageResult: Codable, Sendable, Equatable {

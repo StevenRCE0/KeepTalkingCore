@@ -48,7 +48,8 @@ extension KeepTalkingEnvelopeKind {
                 .ownedContextJoinBundle,
                 .directTransactionSync,
                 .ownedDeviceManage,
-                .ownedDeviceApproval:
+                .ownedDeviceApproval,
+                .ownedDeviceExecutions:
                 return .init(lane: .interactive, isIdempotent: true)
             case .node,
                 .nodeStatus,
