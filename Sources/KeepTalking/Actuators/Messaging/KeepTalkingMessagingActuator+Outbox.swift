@@ -10,6 +10,7 @@ extension KeepTalkingMessagingActuator {
         in context: KeepTalkingContext,
         send: @escaping @Sendable () throws -> Void
     ) async {
+        let drains = outboxDrains(kt)
         var id: UUID?
         do {
             let entry = try KeepTalkingOutboxEntry(contextMessage: message, context: context, state: .running)
@@ -31,6 +32,7 @@ extension KeepTalkingMessagingActuator {
             kt.onLog?(
                 "[outbox] not sent messageID=\(message.id?.uuidString.lowercased() ?? "?") error=\(error.localizedDescription) — kept"
             )
+            if outboxDrains(kt) != drains { await sendWaiting(kt) }
         }
     }
 
@@ -38,6 +40,26 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func drainOutbox(_ kt: any KeepTalkingReceivingContext) async {
+        kt.queues.outboxDrains.withLockedValue { $0[kt.contextID, default: 0] += 1 }
+        await sendWaiting(kt)
+    }
+
+    private static func outboxDrains(_ kt: any KeepTalkingReceivingContext) -> Int {
+        kt.queues.outboxDrains.withLockedValue { $0[kt.contextID, default: 0] }
+    }
+
+    /// Goes over the rows again when a send failed and another drain was asked
+    /// for meanwhile.
+    private static func sendWaiting(_ kt: any KeepTalkingReceivingContext) async {
+        var drains: Int
+        repeat {
+            drains = outboxDrains(kt)
+        } while await !sendWaitingOnce(kt) && outboxDrains(kt) != drains
+    }
+
+    /// False when a row went back to waiting.
+    private static func sendWaitingOnce(_ kt: any KeepTalkingReceivingContext) async -> Bool {
+        var sentAll = true
         let rows: [KeepTalkingOutboxEntry]
         do {
             rows = try await KeepTalkingOutboxEntry.query(on: kt.database)
@@ -48,9 +70,9 @@ extension KeepTalkingMessagingActuator {
         } catch {
             kt.onLog?("[outbox] drain query failed error=\(error.localizedDescription)")
 
-            return
+            return false
         }
-        guard !rows.isEmpty else { return }
+        guard !rows.isEmpty else { return true }
         kt.onLog?("[outbox] draining \(rows.count) entries")
 
         for row in rows {
@@ -72,7 +94,7 @@ extension KeepTalkingMessagingActuator {
                         "[outbox] drain paused messageID=\(messageID.uuidString.lowercased()) error=\(error.localizedDescription)"
                     )
 
-                    return
+                    return false
                 }
                 kt.onLog?(
                     "[outbox] dropping undeliverable entry messageID=\(messageID.uuidString.lowercased()) bytes=\(bytes) limit=\(limit) — exceeds the envelope ceiling and cannot succeed on retry"
@@ -85,8 +107,10 @@ extension KeepTalkingMessagingActuator {
                 kt.onLog?(
                     "[outbox] redelivery failed messageID=\(messageID.uuidString.lowercased()) error=\(error.localizedDescription)"
                 )
+                sentAll = false
             }
         }
+        return sentAll
     }
 
     private static func redeliverOutboxEntry(

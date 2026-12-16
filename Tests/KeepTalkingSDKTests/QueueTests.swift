@@ -132,4 +132,93 @@ struct QueueTests {
         await client.awaitStartupWork()
         await fixture.identity.localStore.shutdown()
     }
+
+    /// Refuses the first message, and has the room become ready while that's
+    /// being dealt with.
+    private static func readyDuringFirstSend() -> @Sendable (FakeAttachment) throws -> Void {
+        let isFirst = NIOLockedValueBox(true)
+        return { attachment in
+            guard
+                isFirst.withLockedValue({ first in
+                    defer { first = false }
+                    return first
+                })
+            else { return }
+            attachment.emit(.readyToSend)
+            Thread.sleep(forTimeInterval: 0.3)
+            throw KeepTalkingTransportError.noRoute
+        }
+    }
+
+    private func isSent(_ message: KeepTalkingContextMessage, over multiplexer: FakeMultiplexer) async -> Bool {
+        for _ in 0..<100 {
+            let sent = multiplexer.all.flatMap(\.envelopes).compactMap { ($0 as? KeepTalkingContextMessage)?.id }
+            if sent.contains(where: { $0 == message.id }) { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    @Test("a message refused just as its room becomes ready still goes out")
+    func refusedSendIsRetried() async throws {
+        let fixture = try await Self.fixture()
+        let multiplexer = FakeMultiplexer()
+        let client = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: try fixture.contexts[0].requireID(), node: fixture.identity.node),
+            identity: fixture.identity,
+            transport: multiplexer.transport
+        )
+        try await client.connect()
+        await client.awaitStartupWork()
+        multiplexer.current?.beforeSend = Self.readyDuringFirstSend()
+        let message = fixture.messages[0]
+        await KeepTalkingMessagingActuator.sendThroughOutbox(message, in: fixture.contexts[0]) {
+            try client.send(message)
+        }(client)
+        #expect(await isSent(message, over: multiplexer))
+        #expect(fixture.identity.queues.outbox.current.isEmpty)
+        client.disconnect()
+        await client.awaitStartupWork()
+        await fixture.identity.localStore.shutdown()
+    }
+
+    @Test("a drain that fails just as the room becomes ready starts over, with no client open")
+    func refusedDrainIsRetried() async throws {
+        let fixture = try await Self.fixture()
+        try await KeepTalkingQueueActuator.enqueue(entry(fixture))(fixture.identity)
+        let multiplexer = FakeMultiplexer()
+        multiplexer.beforeSend = Self.readyDuringFirstSend()
+        let conversations = KeepTalkingFollowedConversations(
+            identity: fixture.identity, transport: multiplexer.transport,
+            config: { [node = fixture.identity.node] in KeepTalkingConfig(contextID: $0, node: node) },
+            openClient: { _ in })
+        try await conversations.follow([fixture.contexts[0].requireID()])
+        #expect(await isSent(fixture.messages[0], over: multiplexer))
+        conversations.close()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(fixture.identity.queues.outbox.current.isEmpty)
+        await fixture.identity.localStore.shutdown()
+    }
+
+    @Test("a room that stays shut is tried once, not over and over")
+    func shutRoomIsLeftAlone() async throws {
+        let fixture = try await Self.fixture()
+        try await KeepTalkingQueueActuator.enqueue(entry(fixture))(fixture.identity)
+        let attempts = NIOLockedValueBox(0)
+        let multiplexer = FakeMultiplexer()
+        multiplexer.beforeSend = { _ in
+            attempts.withLockedValue { $0 += 1 }
+            throw KeepTalkingTransportError.noRoute
+        }
+        let conversations = KeepTalkingFollowedConversations(
+            identity: fixture.identity, transport: multiplexer.transport,
+            config: { [node = fixture.identity.node] in KeepTalkingConfig(contextID: $0, node: node) },
+            openClient: { _ in })
+        try await conversations.follow([fixture.contexts[0].requireID()])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(attempts.withLockedValue { $0 } == 1)
+        #expect(fixture.identity.queues.outbox.current.map(\.state) == [.waiting])
+        conversations.close()
+        await fixture.identity.localStore.shutdown()
+    }
 }

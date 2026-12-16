@@ -13,6 +13,8 @@ final class FakeMultiplexer: KeepTalkingTransportMultiplexer, @unchecked Sendabl
     var attachGate: TestGate?
     /// What a fresh attachment reports.
     var initialStatus = KeepTalkingTransportStatus(state: .ready, path: .sfu)
+    /// Runs before a fresh attachment takes an envelope; throwing refuses it.
+    var beforeSend: (@Sendable (FakeAttachment) throws -> Void)?
 
     var transport: KeepTalkingTransport { KeepTalkingTransport(multiplexer: self) }
 
@@ -33,7 +35,10 @@ final class FakeMultiplexer: KeepTalkingTransportMultiplexer, @unchecked Sendabl
     ) async throws -> [any KeepTalkingTransportAttachment] {
         if let attachError { throw attachError }
         let new = rooms.map { room in
-            FakeAttachment(room: room, events: { events(room.contextID, $0) }, status: initialStatus)
+            let attachment = FakeAttachment(
+                room: room, events: { events(room.contextID, $0) }, status: initialStatus)
+            attachment.beforeSend = beforeSend
+            return attachment
         }
         lock.withLock {
             attachments += new
@@ -63,6 +68,7 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
     private var currentPresence = KeepTalkingRoomPresence()
     private var listening = false
     var sendError: (any Error)?
+    var beforeSend: (@Sendable (FakeAttachment) throws -> Void)?
 
     init(
         room: KeepTalkingTransportRoom, events: @escaping KeepTalkingTransportEventHandler,
@@ -107,18 +113,13 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
         events(.statusChanged(status))
     }
 
-    /// Moves the room's status without reporting it, as a change no host
-    /// callback announced.
-    func drift(to status: KeepTalkingTransportStatus) {
-        lock.withLock { currentStatus = status }
-    }
-
     func detach() {
         lock.withLock { detaches += 1 }
     }
 
     func send(_ envelope: any KeepTalkingEnvelope) throws {
         if let sendError { throw sendError }
+        try beforeSend?(self)
         lock.withLock { sentEnvelopes.append(envelope) }
     }
 

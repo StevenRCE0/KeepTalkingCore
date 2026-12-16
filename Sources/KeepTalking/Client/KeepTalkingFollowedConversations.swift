@@ -297,7 +297,10 @@ public final class KeepTalkingFollowedConversations: Sendable {
                     let idle = state.withLockedValue { state in
                         state.rooms.values.filter { $0.client == nil }.map(\.background)
                     }
-                    idle.forEach { $0.catchUp() }
+                    for background in idle {
+                        background.catchUp()
+                        await KeepTalkingMessagingActuator.drainOutbox()(background)
+                    }
                 }
             }
         }

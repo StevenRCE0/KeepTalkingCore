@@ -78,6 +78,8 @@ extension KeepTalkingNodesActuator {
                 await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
 
             case .heartbeat(let syncs):
+                await KeepTalkingMessagingActuator.drainOutbox()(kt)
+                guard maintenanceIsActive(kt, generation) else { return }
                 let nodes = kt.onlineNodeIDs().subtracting([kt.config.node])
                 if syncs, !nodes.isEmpty {
                     await sync(kt, with: nodes, generation: generation)
