@@ -67,7 +67,9 @@ actor KeepTalkingAIQueueRunner {
             try? await KeepTalkingQueueActuator.recover(
                 KeepTalkingOutboxEntry.self, from: [.running], to: .waiting)(kt)
             try? await KeepTalkingQueueActuator.clear(
-                KeepTalkingExecutionQueueEntry.self, createdBefore: createdAt)(kt)
+                KeepTalkingExecutionQueueEntry.self,
+                in: Set(KeepTalkingQueueState.allCases).subtracting([.finished]), updatedBefore: createdAt)(kt)
+            await KeepTalkingExecutionQueueActuator.clearEnded()(kt)
         }
         await startWaiting(in: kt)
     }

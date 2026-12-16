@@ -368,12 +368,15 @@ struct PeerClientTests {
         KeepTalkingExecutionQueueActuator.stop(requestID)(bob.executor.identity)
         let result = try await call.value
         #expect(result.isError)
-        #expect(try await Self.eventually { aliceQueue.current.isEmpty && bobQueue.current.isEmpty })
+        #expect(
+            try await Self.eventually {
+                aliceQueue.current.map(\.state) == [.finished] && bobQueue.current.map(\.state) == [.finished]
+            })
         await alice.stop()
         await bob.stop()
     }
 
-    @Test("owner devices see each other's running calls and can stop them; a trusted caller sees only its own")
+    @Test("owner devices see and stop each other's calls, ended ones too; others see only their own")
     func executionsShared() async throws {
         let sfu = FakePairSFU()
         let caller = try await Node.started(on: sfu)
@@ -414,13 +417,15 @@ struct PeerClientTests {
         let requestID = try #require(onPhone.current[mac.id]?.first?.id)
         try await phone.client.manage(.stopExecution(requestID: requestID), on: mac.id)
         #expect(try await call.value.isError)
-        #expect(try await Self.eventually { onPhone.current.isEmpty })
+        #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.state) == [.finished] })
         await #expect(throws: (any Error).self) {
             try await caller.client.manage(.stopExecution(requestID: requestID), on: mac.id)
         }
         await caller.stop()
-        await phone.stop()
         await mac.stop()
+        phone.client.dropExecutions(exceptFrom: [])
+        #expect(onPhone.current[mac.id]?.map(\.id) == [requestID])
+        await phone.stop()
     }
 
     @Test("a one-time blob crosses the direct link to its recipient, and only to it")

@@ -299,8 +299,9 @@ table, republished after every change:
 
 - the AI queue — ``KeepTalkingAgentRunSnapshot`` per prompt;
 - the execution queue — a ``KeepTalkingExecutionQueueEntry/Snapshot`` per action call this
-  device runs or waits for. ``KeepTalkingPeerSignals/ownedDeviceExecutions`` has what the
-  user's other devices run.
+  device runs or waits for, kept for ``KeepTalkingExecutionQueueActuator/keepsEnded`` after
+  it ends. ``KeepTalkingPeerSignals/ownedDeviceExecutions`` has the same for the user's other
+  devices.
 
 ## Conversations without a client
 

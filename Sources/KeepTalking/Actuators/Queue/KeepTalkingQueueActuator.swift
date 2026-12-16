@@ -90,14 +90,17 @@ public enum KeepTalkingQueueActuator {
         return finished
     }
 
-    /// Deletes what a stopped process left behind and can't be continued.
     @KeepTalkingOperation
     private static func clear<Entry: KeepTalkingQueueEntry>(
         _ kt: any KeepTalkingOperationContext,
         _ type: Entry.Type,
-        createdBefore date: Date
+        in states: Set<KeepTalkingQueueState>,
+        updatedBefore date: Date
     ) async throws {
-        try await Entry.query(on: kt.database).filter(Entry.createdAtField < date).delete()
+        try await Entry.query(on: kt.database)
+            .filter(Entry.stateField ~~ Array(states))
+            .filter(Entry.updatedAtField < date)
+            .delete()
         await Entry.signal(in: kt.queues).refresh()
     }
 

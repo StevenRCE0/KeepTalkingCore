@@ -210,8 +210,10 @@ struct ActionCallActivityTests {
             #expect(Set(activities.map(\.requestID)).count == 2)
             #expect(activities.allSatisfy { $0.actionID == actionID })
             #expect(
-                try await KeepTalkingExecutionQueueEntry.query(on: kt.database).count() == 0,
-                "a cancelled call takes its row with it")
+                try await KeepTalkingExecutionQueueEntry.query(on: kt.database).all().allSatisfy {
+                    $0.state == .finished
+                },
+                "a cancelled call ends its row")
         }
     }
 
@@ -239,7 +241,42 @@ struct ActionCallActivityTests {
             await KeepTalkingExecutionQueueActuator.follow(card: card(.fulfilled))(fixture.identity)
             #expect(queue.current.map(\.state) == [.running])
         }
+        #expect(queue.current.map(\.state) == [.finished])
+        #expect(queue.current.first?.endedAt != nil)
+        await fixture.identity.localStore.shutdown()
+    }
+
+    @Test("a call that never got its approval leaves no row, and old rows go when the next call ends")
+    func endedRows() async throws {
+        let fixture = try await QueueTests.fixture()
+        let contextID = try fixture.contexts[0].requireID()
+        func request() -> KeepTalkingActionCallRequest {
+            KeepTalkingActionCallRequest(
+                contextID: contextID, callerNodeID: UUID(), targetNodeID: fixture.identity.node,
+                call: KeepTalkingActionCall(action: UUID()))
+        }
+        let queue = fixture.identity.queues.execution
+        let refused = request()
+        await KeepTalkingExecutionQueueActuator.whileExecuting(fixture.identity, refused) {
+            for state in [KeepTalkingContextMessage.AgentTurnContinuationState.pending, .rejected] {
+                let card = KeepTalkingContextMessage(
+                    context: fixture.contexts[0], sender: .node(node: fixture.identity.node), content: "open",
+                    type: .agentTurnContinuation(
+                        toolCallID: refused.id.uuidString.lowercased(), actionID: refused.call.action,
+                        targetNodeID: refused.targetNodeID, kind: "open", encryptedPayload: Data(), state: state))
+                await KeepTalkingExecutionQueueActuator.follow(card: card)(fixture.identity)
+            }
+            #expect(queue.current.map(\.state) == [.waitingForApproval])
+        }
         #expect(queue.current.isEmpty)
+
+        let (old, new) = (request(), request())
+        await KeepTalkingExecutionQueueActuator.whileExecuting(fixture.identity, old) {}
+        try await KeepTalkingQueueActuator.update(old.id, of: KeepTalkingExecutionQueueEntry.self) {
+            $0.updatedAt = Date().addingTimeInterval(-KeepTalkingExecutionQueueActuator.keepsEnded - 1)
+        }(fixture.identity)
+        await KeepTalkingExecutionQueueActuator.whileExecuting(fixture.identity, new) {}
+        #expect(queue.current.map(\.id) == [new.id])
         await fixture.identity.localStore.shutdown()
     }
 

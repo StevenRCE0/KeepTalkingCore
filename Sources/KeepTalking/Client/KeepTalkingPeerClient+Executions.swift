@@ -62,12 +62,15 @@ extension KeepTalkingPeerClient {
         }
     }
 
-    /// A device that's gone can't say its calls ended.
+    /// A device that's gone can't say its running calls ended.
     func dropExecutions(exceptFrom online: Set<UUID>) {
         signals.ownedDeviceExecutions.mutate { executions in
-            let gone = executions.keys.filter { !online.contains($0) }
-            gone.forEach { executions[$0] = nil }
-            return ((), !gone.isEmpty)
+            let before = executions
+            for device in before.keys where !online.contains(device) {
+                let ended = before[device]?.filter { $0.endedAt != nil } ?? []
+                executions[device] = ended.isEmpty ? nil : ended
+            }
+            return ((), executions != before)
         }
     }
 }

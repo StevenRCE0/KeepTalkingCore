@@ -10,6 +10,7 @@ public enum KeepTalkingQueueState: String, Codable, Sendable, CaseIterable {
     /// Was running when the app stopped.
     case interrupted
     case failed
+    case finished
 }
 
 /// A row in one of the identity's queues. Only `KeepTalkingQueueActuator`

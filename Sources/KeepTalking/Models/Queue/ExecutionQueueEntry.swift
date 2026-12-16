@@ -1,8 +1,8 @@
 import FluentKit
 import Foundation
 
-/// An action call in progress: one this device runs, or one it asked another
-/// device to run. Its ID is the call's request ID.
+/// An action call in progress or ended a moment ago: one this device runs, or
+/// one it asked another device to run. Its ID is the call's request ID.
 public final class KeepTalkingExecutionQueueEntry: KeepTalkingQueueEntry, @unchecked Sendable {
     public static let schema = "kt_execution_queue"
 
@@ -58,10 +58,11 @@ public final class KeepTalkingExecutionQueueEntry: KeepTalkingQueueEntry, @unche
         public let targetNodeID: UUID
         public let state: KeepTalkingQueueState
         public let createdAt: Date
+        public let endedAt: Date?
 
         public init(
             id: UUID, contextID: UUID, actionID: UUID, callerNodeID: UUID, targetNodeID: UUID,
-            state: KeepTalkingQueueState, createdAt: Date
+            state: KeepTalkingQueueState, createdAt: Date, endedAt: Date? = nil
         ) {
             self.id = id
             self.contextID = contextID
@@ -70,6 +71,7 @@ public final class KeepTalkingExecutionQueueEntry: KeepTalkingQueueEntry, @unche
             self.targetNodeID = targetNodeID
             self.state = state
             self.createdAt = createdAt
+            self.endedAt = endedAt
         }
     }
 
@@ -77,7 +79,8 @@ public final class KeepTalkingExecutionQueueEntry: KeepTalkingQueueEntry, @unche
         id.map {
             Snapshot(
                 id: $0, contextID: contextID, actionID: actionID, callerNodeID: callerNodeID,
-                targetNodeID: targetNodeID, state: state, createdAt: createdAt)
+                targetNodeID: targetNodeID, state: state, createdAt: createdAt,
+                endedAt: state == .finished ? updatedAt : nil)
         }
     }
 
