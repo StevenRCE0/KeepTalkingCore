@@ -34,7 +34,8 @@ struct SyncRevisionTests {
         }
         let first = message(at: Date())
 
-        // Without a single change there's no revision to trust yet.
+        #expect(try await scans {} == 1)
+        #expect(try await scans {} == 0)
         #expect(try await scans { try await first.create(on: db) } == 1)
         #expect(try await scans {} == 0)
         #expect(try await scans { try await message(at: Date()).create(on: db) } == 1)

@@ -27,18 +27,17 @@ final class KeepTalkingSyncSummaryCache: Sendable {
         scan: () async throws -> KeepTalkingContextSyncMetadata
     ) async throws -> KeepTalkingContextSyncMetadata {
         let key = Key(context: context, chunkSize: chunkSize)
+        // Null until the first change after the migration, which makes it 1.
         let revision =
             try await KeepTalkingContext.query(on: database)
             .filter(\.$id == context)
-            .all(\.$syncRevision).first ?? nil
-        if let revision, let entry = entries.withLockedValue({ $0[key] }), entry.revision == revision {
+            .all(\.$syncRevision).first.flatMap(\.self) ?? 0
+        if let entry = entries.withLockedValue({ $0[key] }), entry.revision == revision {
             return entry.summary
         }
         let summary = try await scan()
         scans.withLockedValue { $0 += 1 }
-        if let revision {
-            entries.withLockedValue { $0[key] = Entry(revision: revision, summary: summary) }
-        }
+        entries.withLockedValue { $0[key] = Entry(revision: revision, summary: summary) }
         return summary
     }
 }
