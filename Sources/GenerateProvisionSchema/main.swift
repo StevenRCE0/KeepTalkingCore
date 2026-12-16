@@ -57,7 +57,6 @@ func sampleBundle() -> KeepTalkingProvisionBundle {
         // Every `policies` array below must stay non-empty, regardless of what a
         // realistic profile would set — the generator needs at least one element
         // to introspect the array's item type (ProvisionPolicy).
-        maxConnectedContexts: ProvisionedValue(4, policies: [.userConfigurable]),
         attachmentSyncLookbackDays: ProvisionedValue(14, policies: [.userConfigurable]),
         analyticsEnabled: ProvisionedValue(true, policies: [.userConfigurable])
     )

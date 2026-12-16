@@ -191,7 +191,6 @@ public nonisolated struct KeepTalkingProvisionBundle: Codable, Sendable, Identif
 
     public var voiceWakeKeyword: ProvisionedValue<String>?
     public var responseLanguages: ProvisionedValue<[String]>?
-    public var maxConnectedContexts: ProvisionedValue<Int>?
     public var attachmentSyncLookbackDays: ProvisionedValue<Int>?
     public var analyticsEnabled: ProvisionedValue<Bool>?
 
@@ -206,7 +205,6 @@ public nonisolated struct KeepTalkingProvisionBundle: Codable, Sendable, Identif
         webSearch: ProvisionedValue<ProvisionedWebSearch>? = nil,
         voiceWakeKeyword: ProvisionedValue<String>? = nil,
         responseLanguages: ProvisionedValue<[String]>? = nil,
-        maxConnectedContexts: ProvisionedValue<Int>? = nil,
         attachmentSyncLookbackDays: ProvisionedValue<Int>? = nil,
         analyticsEnabled: ProvisionedValue<Bool>? = nil
     ) {
@@ -220,7 +218,6 @@ public nonisolated struct KeepTalkingProvisionBundle: Codable, Sendable, Identif
         self.webSearch = webSearch
         self.voiceWakeKeyword = voiceWakeKeyword
         self.responseLanguages = responseLanguages
-        self.maxConnectedContexts = maxConnectedContexts
         self.attachmentSyncLookbackDays = attachmentSyncLookbackDays
         self.analyticsEnabled = analyticsEnabled
     }

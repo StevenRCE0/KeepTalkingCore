@@ -109,6 +109,26 @@ struct FollowedConversationsTests {
         #expect(fixture.conversations.onlineNodeIDs(in: contextID) == [peer])
     }
 
+    @Test("A connected client nobody holds goes away, and its conversation keeps receiving")
+    func releasedClient() async throws {
+        let fixture = try await Fixture(rooms: 1)
+        let contextID = fixture.contextIDs[0]
+        try await fixture.conversations.follow([contextID])
+        let room = try #require(fixture.multiplexer.attachment(for: contextID))
+        room.online([UUID()])
+        weak var released: KeepTalkingClient?
+        do {
+            let client = fixture.client(for: contextID)
+            released = client
+            try await client.connect()
+        }
+        #expect(await eventually { released == nil })
+        #expect(room.detachCount == 0)
+        let message = fixture.message(in: contextID, "after")
+        room.emit(.envelope(message, from: nil))
+        #expect(try await eventually { try await fixture.stored(message) })
+    }
+
     @Test("Coming online is reported once, with a catch-up; leaving clears it")
     func arrivals() async throws {
         let fixture = try await Fixture(rooms: 1)

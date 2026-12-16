@@ -338,10 +338,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         node == config.node || signals.presence.current.onlineNodeIDs.contains(node)
     }
 
-    func isNodeReachable(_ node: UUID) -> Bool {
-        node == config.node || runtime.direct?.isLinked(to: node) == true || isNodeOnline(node)
-    }
-
     public func onlineNodeIDs() -> Set<UUID> {
         signals.presence.current.onlineNodeIDs.union([config.node])
     }

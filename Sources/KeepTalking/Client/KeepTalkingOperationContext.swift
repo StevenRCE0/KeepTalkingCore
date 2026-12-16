@@ -117,6 +117,10 @@ extension KeepTalkingReceivingContext {
         trackBackgroundTask(priority: nil, operation)
     }
 
+    func isNodeReachable(_ node: UUID) -> Bool {
+        runtime.direct?.isLinked(to: node) == true || onlineNodeIDs().contains(node)
+    }
+
     func notifyContextSync(_ event: KeepTalkingContextSyncEvent) {
         signals.contextSyncEvents.send(event)
     }

@@ -11,7 +11,7 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func deliveryNodeID(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         forRemoteOwnerNodeID ownerNodeID: UUID
     ) async throws -> UUID {
         ownerNodeID
@@ -19,7 +19,7 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func deliveryNodeID(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for action: KeepTalkingAction
     ) async throws -> UUID? {
         guard let ownerNodeID = action.$node.id else {
@@ -31,7 +31,7 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func isActionReachable(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ action: KeepTalkingAction
     ) async -> Bool {
         guard let deliveryNodeID = try? await Self.deliveryNodeID(for: action)(kt) else {
@@ -44,7 +44,7 @@ public enum KeepTalkingActionsActuator {
     /// Live MCP runtime health for a locally-owned action.
     @KeepTalkingOperation(.public)
     private static func mcpHealth(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         for actionID: UUID
     ) async throws -> MCPActionHealth {
         await kt.mcpManager.actionHealth(actionID: actionID)
