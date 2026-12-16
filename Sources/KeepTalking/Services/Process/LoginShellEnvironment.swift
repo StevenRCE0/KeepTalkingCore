@@ -289,7 +289,8 @@ public enum KeepTalkingLoginShellEnvironment {
             throw POSIXError(POSIXErrorCode(rawValue: status) ?? .EIO)
         }
 
-        var argv = [shell, "-i", "-l", "-c", script].map { strdup($0) }
+        let arguments = [shell, "-i", "-l", "-c", script]
+        var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) }
         argv.append(nil)
         defer {
             for ptr in argv where ptr != nil { free(ptr) }
