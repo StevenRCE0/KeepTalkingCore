@@ -8,9 +8,11 @@ name: Documentation
 # Package.swift resolves two dependencies by relative path, so the build needs
 # AIProxySwift-MultiPlatform and iroh-ffi checked out as siblings.
 #
-# iroh-ffi's Iroh.xcframework is a gitignored local build (the KeepTalking fork
-# always uses it; see its KEEPTALKING.md), so a plain checkout has no binary
-# and this job cannot build until the fork provides a prebuilt xcframework.
+# iroh-ffi's Iroh.xcframework is a gitignored local build (see its
+# KEEPTALKING.md), so this job builds the macOS slice from the checkout and
+# caches it by iroh-ffi commit. Bluetooth stays off: it doesn't change the
+# Swift API, but cargo still reads iroh-ble-transport's manifest, which is why
+# that repository is checked out too.
 
 on:
   push:
@@ -38,8 +40,8 @@ jobs:
       VERCEL_PROJECT_ID: prj_MYBW4cRhnIPfAwcuc5knZj542a8q
 
     steps:
-      # The three checkouts must be siblings under $GITHUB_WORKSPACE, and the
-      # two dependency directories must keep these exact names — Package.swift
+      # The checkouts must be siblings under $GITHUB_WORKSPACE, and the
+      # dependency directories must keep these exact names — Package.swift
       # references them as ../AIProxySwift-MultiPlatform and ../iroh-ffi.
       - name: Check out KeepTalkingCore
         uses: actions/checkout@v4
@@ -58,8 +60,63 @@ jobs:
           repository: StevenRCE0/iroh-ffi
           path: iroh-ffi
 
+      - name: Check out iroh-ble-transport
+        uses: actions/checkout@v4
+        with:
+          repository: mcginty/iroh-ble-transport
+          ref: 77b5eb9405d235cf5afd7fe1e76ec77f6edfd474
+          path: iroh-ble-transport
+
       - name: Report toolchain
-        run: swift --version
+        run: |
+          swift --version
+          cargo --version
+
+      - name: Read the iroh-ffi commit
+        id: iroh
+        run: echo "commit=$(git -C iroh-ffi rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Iroh.xcframework
+        id: iroh-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: iroh-ffi/Iroh.xcframework
+          key: iroh-macos-${{ steps.iroh.outputs.commit }}
+
+      - name: Build Iroh.xcframework
+        if: steps.iroh-cache.outputs.cache-hit != 'true'
+        working-directory: iroh-ffi
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '14.5'
+        run: |
+          bindings="$RUNNER_TEMP/iroh-bindings"
+          headers="$RUNNER_TEMP/iroh-headers"
+          cargo build --locked --release --lib
+          cargo run --locked --release --bin uniffi-bindgen generate \
+            --language swift --out-dir "$bindings" \
+            --library target/release/libiroh_ffi.dylib --config uniffi.toml
+          if ! sed 's/iroh_ffiFFI/Iroh/g' "$bindings/iroh_ffi.swift" \
+            | cmp -s - IrohLib/Sources/IrohLib/IrohLib.swift; then
+            echo "::error::iroh-ffi's IrohLib.swift doesn't match its Rust; run make_swift.sh there."
+            exit 1
+          fi
+          mkdir -p "$headers"
+          cp "$bindings/iroh_ffiFFI.h" "$headers/"
+          echo '#include "iroh_ffiFFI.h"' > "$headers/Export.h"
+          printf 'module Iroh {\n    umbrella header "Export.h"\n    export *\n    module * { export * }\n}\n' \
+            > "$headers/module.modulemap"
+          xcodebuild -create-xcframework \
+            -library target/release/libiroh_ffi.a -headers "$headers" \
+            -output Iroh.xcframework
+
+      # Saved here rather than at the end of the job, so a failed docs build
+      # doesn't throw it away.
+      - name: Save Iroh.xcframework
+        if: steps.iroh-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: iroh-ffi/Iroh.xcframework
+          key: ${{ steps.iroh-cache.outputs.cache-primary-key }}
 
       # Restores the compiled dependency graph (NIO, Fluent, Crypto, …), which
       # is the bulk of a cold build. A miss just means a slower run.
