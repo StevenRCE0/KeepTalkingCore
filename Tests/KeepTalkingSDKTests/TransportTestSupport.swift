@@ -105,6 +105,17 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
 
 final class FakePairSFU: KeepTalkingTransportMultiplexer, @unchecked Sendable {
     private let rooms = NIOLockedValueBox<[UUID: [FakePairAttachment]]>([:])
+    private let networkObservers = NIOLockedValueBox<[UUID: @Sendable () async -> Void]>([:])
+
+    var networkObserverCount: Int { networkObservers.withLockedValue { $0.count } }
+
+    func observeNetworkChanges(_ id: UUID, _ observer: (@Sendable () async -> Void)?) {
+        networkObservers.withLockedValue { $0[id] = observer }
+    }
+
+    func changeNetwork() async {
+        for observer in networkObservers.withLockedValue({ Array($0.values) }) { await observer() }
+    }
 
     var transport: KeepTalkingTransport { KeepTalkingTransport(multiplexer: self) }
 

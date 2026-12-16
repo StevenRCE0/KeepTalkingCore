@@ -17,6 +17,7 @@ public final class KeepTalkingActionRuntime: Sendable {
     #endif
     let oneTimeBlobOutbox = KeepTalkingOneTimeBlobOutbox()
     let oneTimeBlobAssembler = KeepTalkingOneTimeBlobAssembler()
+    let oneTimeBlobPulls = KeepTalkingOneTimeBlobPulls()
     let stagedFileStore = KeepTalkingStagingIOStore()
     let actionCallCoordinator = ActionCallStateCoordinator()
     private let directSlot = NIOLockedValueBox(DirectSlot())

@@ -5,13 +5,11 @@ import Foundation
 extension KeepTalkingPeerClient {
     struct PendingInvite: Sendable {
         let invite: KeepTalkingPeerInvite
-        let scope: KeepTalkingNodeTrustScope
         let contextID: UUID?
     }
 
     public func createInvite(
         for invitee: UUID,
-        scope: KeepTalkingNodeTrustScope,
         in contextID: UUID? = nil,
         lifetime: Duration = .seconds(600)
     ) async throws -> KeepTalkingPeerInvite {
@@ -30,7 +28,7 @@ extension KeepTalkingPeerClient {
             expiresAt: .now.addingTimeInterval(TimeInterval(lifetime.components.seconds))
         )
         state.withLockedValue {
-            $0.invites[invite.id] = PendingInvite(invite: invite, scope: scope, contextID: contextID)
+            $0.invites[invite.id] = PendingInvite(invite: invite, contextID: contextID)
         }
         spawn { client in
             try? await Task.sleep(for: lifetime)
@@ -42,7 +40,6 @@ extension KeepTalkingPeerClient {
 
     public func acceptInvite(
         _ invite: KeepTalkingPeerInvite,
-        scope: KeepTalkingNodeTrustScope,
         in contextID: UUID? = nil
     ) async throws {
         guard invite.invitee == localNodeID else { throw KeepTalkingPeerClientError.inviteNotForThisDevice }
@@ -63,7 +60,6 @@ extension KeepTalkingPeerClient {
         guard welcome.nodeID == invite.inviter else { throw KeepTalkingPeerInviteCrypto.InviteError.wrongNode }
         try await KeepTalkingNodesActuator.connectPeer(
             node: invite.inviter,
-            scope: scope,
             localPrivateKey: localKey,
             remotePublicKey: welcome.publicKey,
             localNodeID: localNodeID,
@@ -86,7 +82,6 @@ extension KeepTalkingPeerClient {
             let localKey = Curve25519.KeyAgreement.PrivateKey()
             try await KeepTalkingNodesActuator.connectPeer(
                 node: hello.nodeID,
-                scope: pending.scope,
                 localPrivateKey: localKey,
                 remotePublicKey: hello.publicKey,
                 localNodeID: localNodeID,

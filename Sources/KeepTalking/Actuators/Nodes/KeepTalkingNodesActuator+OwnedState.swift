@@ -159,7 +159,7 @@ extension KeepTalkingNodesActuator {
 
         let rows = try await KeepTalkingNodeRelation.rows(from: senderNodeID, to: selfNodeID, on: database)
         let reported = state.trustedNodes.first { $0.nodeID == selfNodeID }?.relationship
-        var incoming = rows.first { $0.relationship.isTrustedOrOwner } ?? rows.first { $0.relationship == .pending }
+        var incoming = rows.first
         if let relation = incoming, let reported, reported.isTrustedOrOwner, relation.relationship != reported {
             relation.relationship = reported
             try await relation.save(on: database)

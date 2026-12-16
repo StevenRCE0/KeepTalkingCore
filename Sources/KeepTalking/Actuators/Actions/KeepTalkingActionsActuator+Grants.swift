@@ -489,6 +489,28 @@ extension KeepTalkingActionsActuator {
     }
 
     @KeepTalkingOperation(.public)
+    private static func excludeContext(
+        _ kt: KeepTalkingClientContext,
+        _ contextID: UUID,
+        fromGrantsTo nodeID: UUID,
+        lane: KeepTalkingGrantLane = .other
+    ) async throws {
+        let changed = try await excludeContext(
+            contextID,
+            fromGrantsTo: nodeID,
+            hostNodeID: kt.config.node
+        )(kt.database)
+        guard changed > 0 else { return }
+        await emitGrantCommits(
+            [.init(contextID: contextID, toNodeID: nodeID, change: .actionRevoked, lane: lane)]
+        )(kt)
+        await KeepTalkingNodesActuator.broadcastLocalNodeState(
+            reason:
+                "exclude-context node=\(nodeID.uuidString.lowercased()) context=\(contextID.uuidString.lowercased())"
+        )(kt)
+    }
+
+    @KeepTalkingOperation(.public)
     private static func revokeContextFromGrant(
         _ kt: KeepTalkingClientContext,
         grantID: UUID,

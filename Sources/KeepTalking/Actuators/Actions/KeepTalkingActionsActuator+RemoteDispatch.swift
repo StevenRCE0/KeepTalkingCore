@@ -15,7 +15,7 @@ extension KeepTalkingActionsActuator {
         let requestID = request.id.uuidString.lowercased()
         let actionID = call.action.uuidString.lowercased()
 
-        if await shouldUseWakeAssistedDelivery(kt, for: call.action), let agentTurnID {
+        if let agentTurnID, await shouldUseWakeAssistedDelivery(kt, for: call.action, to: deliveryNodeID) {
             return try await dispatchBlockingActionCallViaContinuation(
                 kt,
                 request: request,
@@ -85,32 +85,13 @@ extension KeepTalkingActionsActuator {
             request
         )(kt.context)
 
-        let kind: String
-        if let action = try? await KeepTalkingAction.find(call.action, on: kt.localStore.database) {
-            kind =
-                switch action.payload {
-                    case .primitive(let b): b.action.rawValue
-                    case .mcpBundle: "mcp"
-                    case .skill: "skill"
-                    case .filesystem: "filesystem"
-                    case .semanticRetrieval: "semantic_retrieval"
-                    case .actionCreation: "action_creation"
-                    case .acp: "acp"
-                    case .plugin: "plugin"
-                }
-        } else {
-            kind = actionID
-        }
+        let kind =
+            (try? await KeepTalkingAction.find(call.action, on: kt.localStore.database))
+            .map(continuationKind(of:)) ?? actionID
 
         let selfNode = try await KeepTalkingNodesActuator.getCurrentNodeInstance()(kt)
         let selfNodeID = try selfNode.requireID()
         let sender = KeepTalkingContextMessage.Sender.node(node: selfNodeID)
-
-        await KeepTalkingTransferActuator.sendActionWakeIfNeeded(
-            actionOwner: targetNodeID,
-            call: call,
-            context: context
-        )(kt.context)
 
         let continuationResult = try await KeepTalkingOrchestrationActuator.suspendAgentTurnForContinuation(
             agentTurnID: agentTurnID,
@@ -289,9 +270,11 @@ extension KeepTalkingActionsActuator {
 
     private static func shouldUseWakeAssistedDelivery(
         _ kt: KeepTalkingClientContext,
-        for actionID: UUID
+        for actionID: UUID,
+        to hostNodeID: UUID
     ) async -> Bool {
         guard
+            !kt.client.isNodeReachable(hostNodeID),
             let action = try? await KeepTalkingAction.query(on: kt.localStore.database)
                 .filter(\.$id, .equal, actionID)
                 .first()

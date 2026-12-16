@@ -144,12 +144,21 @@ extension KeepTalkingOrchestrationActuator {
                 ) = message.type,
                 state == .pending,
                 case .node(let senderID) = message.sender,
-                senderID == kt.config.node,
-                let turnID = message.agentTurnID
+                senderID == kt.config.node
             else { continue }
 
-            let isActive = await kt.agentCoordinator.hasActiveTurn(agentTurnID: turnID)
-            guard !isActive else { continue }
+            let isLive: Bool
+            if targetNodeID == kt.config.node {
+                isLive =
+                    UUID(uuidString: toolCallID).map {
+                        kt.actionCallCoordinator.isAwaitingApproval(requestID: $0)
+                    } ?? false
+            } else if let turnID = message.agentTurnID {
+                isLive = await kt.agentCoordinator.hasActiveTurn(agentTurnID: turnID)
+            } else {
+                continue
+            }
+            guard !isLive else { continue }
 
             message.type = .agentTurnContinuation(
                 toolCallID: toolCallID,
@@ -293,6 +302,36 @@ extension KeepTalkingOrchestrationActuator {
         )(kt)
     }
 
+    private static func expireContinuation(
+        _ kt: KeepTalkingClientContext,
+        continuationID: UUID,
+        agentTurnID: UUID,
+        contextID: UUID,
+        targetNodeID: UUID
+    ) async {
+        guard
+            let message = try? await KeepTalkingContextMessage.find(continuationID, on: kt.localStore.database),
+            case .agentTurnContinuation(_, _, _, _, _, .pending) = message.type
+        else { return }
+
+        await updateContinuationMessageState(kt, continuationMessageID: continuationID, state: .cancelled)
+        if let expired = try? await KeepTalkingContextMessage.find(continuationID, on: kt.localStore.database) {
+            try? KeepTalkingTransferActuator.sendEnvelope(expired)(kt)
+        }
+        kt.onLog?("[continuation] expired agentTurnID=\(agentTurnID.uuidString.lowercased())")
+        await kt.agentCoordinator.deliverContinuationResponse(
+            KeepTalkingAgentTurnContinuationResponse(
+                continuationMessageID: continuationID,
+                agentTurnID: agentTurnID,
+                contextID: contextID,
+                responderNodeID: targetNodeID,
+                originNodeID: kt.config.node,
+                state: .cancelled,
+                encryptedPayload: Data()
+            )
+        )
+    }
+
     // MARK: - Suspension helper (called from dispatchActionCall)
 
     @KeepTalkingOperation
@@ -326,6 +365,9 @@ extension KeepTalkingOrchestrationActuator {
         try await continuationMessage.save(on: kt.localStore.database)
         let continuationID = try continuationMessage.requireID()
         try KeepTalkingTransferActuator.sendEnvelope(continuationMessage)(kt)
+        Task {
+            await KeepTalkingTransferActuator.wakeHost(targetNodeID, for: continuationMessage, actionID: actionID)(kt)
+        }
 
         kt.onLog?(
             "[continuation] suspended agentTurnID=\(agentTurnID.uuidString.lowercased()) action=\(actionID.uuidString.lowercased()) target=\(targetNodeID.uuidString.lowercased()) context=\(contextID.uuidString.lowercased())"
@@ -340,6 +382,20 @@ extension KeepTalkingOrchestrationActuator {
                 targetNodeID: targetNodeID
             )
         )
+
+        let expiry = continuationMessage.approvalExpiry ?? Date()
+        let expiryTimer = Task {
+            try? await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            await expireContinuation(
+                kt,
+                continuationID: continuationID,
+                agentTurnID: agentTurnID,
+                contextID: contextID,
+                targetNodeID: targetNodeID
+            )
+        }
+        defer { expiryTimer.cancel() }
 
         let response = try await kt.agentCoordinator.awaitContinuation(
             continuationID: continuationID,

@@ -49,9 +49,7 @@ extension KeepTalkingNodesActuator {
         var outgoingRelations = try await selfNode.$outgoingNodeRelations.get(
             on: kt.localStore.database
         )
-        outgoingRelations = outgoingRelations.filter { outgoingRelation in
-            outgoingRelation.allows(context: context)
-        }
+        outgoingRelations = outgoingRelations.filter(\.relationship.isTrustedOrOwner)
 
         let scopedNodeIDs = Set((nodes ?? []).compactMap(\.id))
         if !scopedNodeIDs.isEmpty {
@@ -179,27 +177,37 @@ extension KeepTalkingNodesActuator {
         recipient: KeepTalkingNode? = nil,
         context: KeepTalkingContext? = nil
     ) async -> KeepTalkingAdvertisedAction? {
-        let grantScope: KeepTalkingActionScope?
-        if let recipient,
+        let database = kt.localStore.database
+        guard let recipient,
             let resolved = try? await KeepTalkingActionsActuator.allowedActionScope(
                 node: recipient,
                 action: action,
                 context: context
-            )(kt.localStore.database)
-        {
-            grantScope = resolved.isUnrestricted ? nil : resolved
-        } else {
-            grantScope = nil
+            )(database)
+        else {
+            return await advertisedAction(kt, from: action, appearance: appearance, grantScope: nil)
         }
+        let everywhere = try? await KeepTalkingActionsActuator.allowedActionScope(
+            node: recipient,
+            action: action,
+            context: nil
+        )(database)
 
-        return await advertisedAction(kt, from: action, appearance: appearance, grantScope: grantScope)
+        return await advertisedAction(
+            kt,
+            from: action,
+            appearance: appearance,
+            grantScope: resolved.isUnrestricted ? nil : resolved,
+            grantedEverywhere: everywhere == resolved
+        )
     }
 
     static func advertisedAction(
         _ kt: KeepTalkingClientContext,
         from action: KeepTalkingAction,
         appearance: KeepTalkingMappingAppearance?,
-        grantScope: KeepTalkingActionScope?
+        grantScope: KeepTalkingActionScope?,
+        grantedEverywhere: Bool = false
     ) async -> KeepTalkingAdvertisedAction? {
         let payload = action.payload
         guard let actionID = action.id else {
@@ -302,6 +310,7 @@ extension KeepTalkingNodesActuator {
             remoteAuthorisable: action.remoteAuthorisable ?? true,
             blockingAuthorisation: action.blockingAuthorisation ?? false,
             grantScope: grantScope,
+            grantedEverywhere: grantedEverywhere,
             availability: availability,
             tools: advertisedTools,
             createdAt: action.createdAt,

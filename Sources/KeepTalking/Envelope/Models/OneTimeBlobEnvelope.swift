@@ -18,3 +18,11 @@ public struct KeepTalkingOneTimeBlobChunk: Codable, Sendable, Equatable {
 extension KeepTalkingOneTimeBlobChunk: KeepTalkingEnvelope {
     public static var kind: KeepTalkingEnvelopeKind { .oneTimeBlobChunk }
 }
+
+extension KeepTalkingOneTimeBlobChunk: KeepTalkingBinaryBodyEnvelope {
+    var body: Data { data }
+
+    func withBody(_ body: Data) -> Self {
+        Self(transferID: transferID, index: index, data: body)
+    }
+}

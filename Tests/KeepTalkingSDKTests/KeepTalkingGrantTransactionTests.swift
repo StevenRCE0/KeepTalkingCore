@@ -143,7 +143,7 @@ struct KeepTalkingGrantTransactionTests {
             ).count() == 0)
 
         #expect(
-            try await KeepTalkingNodeRelation.query(on: store.database).all().map(\.relationship) == [.pending])
+            try await KeepTalkingNodeRelation.query(on: store.database).all().map(\.relationship) == [.seen])
         #expect(
             try await KeepTalkingPeerIntent.query(on: store.database)
                 .count() == 0)
@@ -151,7 +151,7 @@ struct KeepTalkingGrantTransactionTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
         transaction = KeepTalkingGrantTransaction()

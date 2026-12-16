@@ -167,6 +167,12 @@ protocol KeepTalkingTransportMultiplexer: AnyObject, Sendable {
         _ room: KeepTalkingTransportPairRoom,
         events: @escaping KeepTalkingTransportPairEventHandler
     ) async throws -> any KeepTalkingTransportPairAttachment
+
+    func observeNetworkChanges(_ id: UUID, _ observer: (@Sendable () async -> Void)?)
+}
+
+extension KeepTalkingTransportMultiplexer {
+    func observeNetworkChanges(_ id: UUID, _ observer: (@Sendable () async -> Void)?) {}
 }
 
 /// A context as the transport sees it.

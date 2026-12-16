@@ -189,7 +189,6 @@ struct ClientArchitectureTests {
                 group.addTask {
                     client.localVoiceAgentName = "agent-\(idx)"
                     client.setSemanticSearchCallback { _, _ in [] }
-                    client.setActionApprovalHandler { _, _, _ in idx.isMultiple(of: 2) }
                     client.setACPAuthHandler { _, _ in .cancelled }
                     #if os(macOS)
                     client.setActionCreationApprovalHandler { _ in
@@ -202,10 +201,8 @@ struct ClientArchitectureTests {
 
         client.localVoiceAgentName = "final-agent"
         client.setSemanticSearchCallback(nil)
-        client.setActionApprovalHandler(nil)
 
         #expect(client.localVoiceAgentName == "final-agent")
         #expect(client.semanticSearchCallback == nil)
-        #expect(client.actionApprovalHandler == nil)
     }
 }

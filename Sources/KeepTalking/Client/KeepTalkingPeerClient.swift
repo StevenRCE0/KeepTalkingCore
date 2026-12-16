@@ -12,6 +12,8 @@ public enum KeepTalkingPeerClientError: LocalizedError {
     case noExecutor
     case notOwnedDevice(UUID)
     case manageRefused(String)
+    case hostOffline(UUID)
+    case approvalRefused(String)
 
     public var errorDescription: String? {
         switch self {
@@ -23,6 +25,8 @@ public enum KeepTalkingPeerClientError: LocalizedError {
             case .noExecutor: return "No executor is ready on this device."
             case .notOwnedDevice(let id): return "\(id) isn't one of this account's devices."
             case .manageRefused(let reason): return reason
+            case .hostOffline(let id): return "\(id) can't be reached."
+            case .approvalRefused(let reason): return reason
         }
     }
 }
@@ -52,6 +56,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     let transactionDigestResults = KeepTalkingSyncResponseRegistry<KeepTalkingDirectTransactionDigestResult>()
     let transactionPageResults = KeepTalkingSyncResponseRegistry<KeepTalkingDirectTransactionPageResult>()
     let manageResults = KeepTalkingSyncResponseRegistry<KeepTalkingOwnedDeviceManageResult>()
+    let approvalResults = KeepTalkingSyncResponseRegistry<KeepTalkingOwnedApprovalResult>()
 
     struct State {
         var host: Host?
@@ -63,6 +68,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         var invites: [UUID: PendingInvite] = [:]
         var ownedStates: [UUID: KeepTalkingOwnedDeviceState] = [:]
         var ownedStatePending = false
+        var deviceWakeHandles: [KeepTalkingPushWakeHandle] = []
         var stopped = false
     }
 
@@ -128,6 +134,9 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 return true
             }
             guard installed else { return }
+            transport.multiplexer?.observeNetworkChanges(localNodeID) { [weak host] in
+                await host?.networkChanged()
+            }
             try await host.start()
             runtime.attach(self)
             try await reloadPeers()
@@ -159,12 +168,14 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         transactionDigestResults.close(error: KeepTalkingPeerClientError.stopped)
         transactionPageResults.close(error: KeepTalkingPeerClientError.stopped)
         manageResults.close(error: KeepTalkingPeerClientError.stopped)
+        approvalResults.close(error: KeepTalkingPeerClientError.stopped)
         signals.ownedDeviceStates.send([:])
         events?.cancel()
         for task in work {
             task.cancel()
             await task.value
         }
+        transport.multiplexer?.observeNetworkChanges(localNodeID, nil)
         await host?.shutdown()
         signals.lifecycle.send(.init(state: .stopped))
     }
@@ -258,7 +269,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     // MARK: - Sending and receiving
 
     func send(_ envelope: any KeepTalkingEnvelope, to nodeID: UUID) throws {
-        let payload = try JSONEncoder().encode(KeepTalkingEnvelopePacket(envelope))
+        let payload = try KeepTalkingEnvelopePacket.encode(envelope)
         try requireHost().send(payload, to: nodeID, lane: envelope.kind.delivery.lane)
     }
 
@@ -290,7 +301,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     }
 
     private func receive(_ payload: Data, from nodeID: UUID, via path: Host.Path) {
-        guard let envelope = try? JSONDecoder().decode(KeepTalkingEnvelopePacket.self, from: payload).envelope else {
+        guard let envelope = try? KeepTalkingEnvelopePacket.decode(payload) else {
             log("undecodable envelope from \(Self.short(nodeID))")
             return
         }
@@ -363,6 +374,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 spawn { await $0.receiveOwnedState(ownedState, from: nodeID) }
             case let manage as KeepTalkingOwnedDeviceManageEnvelope:
                 spawn { await $0.receiveOwnedManage(manage, from: nodeID) }
+            case let approval as KeepTalkingOwnedApprovalEnvelope:
+                spawn { await $0.receiveOwnedApproval(approval, from: nodeID) }
             default:
                 log("no direct handler for \(envelope.kind.rawValue) via \(path.rawValue)")
         }
@@ -374,7 +387,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         await executor(nil)
     }
 
-    private func executor(for contextID: UUID) async -> KeepTalkingClient? {
+    func executor(for contextID: UUID) async -> KeepTalkingClient? {
         guard contextID != Self.noContext,
             (try? await KeepTalkingContext.find(contextID, on: localStore.database)) != nil
         else { return await executor(nil) }
@@ -597,7 +610,7 @@ extension KeepTalkingPeerClient {
             .map { status in
                 KeepTalkingPeerLabSnapshot.Peer(
                     nodeID: status.nodeID,
-                    relationship: relationships[status.nodeID].map(Self.label) ?? "unknown",
+                    relationship: relationships[status.nodeID]?.rawValue ?? "unknown",
                     localEndpointID: status.localEndpointID.map(Self.hex),
                     remoteEndpointID: status.remoteEndpointID.map(Self.hex),
                     epochs: status.epochs,
@@ -696,15 +709,6 @@ extension KeepTalkingPeerClient {
                     default: return nil
                 }
             }
-    }
-
-    private static func label(_ relationship: KeepTalkingRelationship) -> String {
-        switch relationship {
-            case .owner: return "owner"
-            case .trustedInAllContext: return "trusted everywhere"
-            case .trusted(let contexts): return "trusted in \(contexts.count) context(s)"
-            case .pending: return "pending"
-        }
     }
 
     private static func hex(_ bytes: Data) -> String {

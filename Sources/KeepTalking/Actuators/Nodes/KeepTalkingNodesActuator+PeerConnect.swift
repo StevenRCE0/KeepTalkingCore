@@ -7,7 +7,6 @@ extension KeepTalkingNodesActuator {
     private static func connectPeer(
         _ database: any Database,
         node peerID: UUID,
-        scope: KeepTalkingNodeTrustScope,
         localPrivateKey: Curve25519.KeyAgreement.PrivateKey,
         remotePublicKey: Data,
         localNodeID: UUID,
@@ -17,24 +16,9 @@ extension KeepTalkingNodesActuator {
         let outgoingID = try await database.transaction { db -> UUID in
             try await KeepTalkingNode.findOrCreate(localNodeID, on: db)
             try await KeepTalkingNode.findOrCreate(peerID, on: db)
-            let outgoing = try await KeepTalkingNodeRelation.firstOrCreate(
-                from: localNodeID,
-                to: peerID,
-                initial: mergedTrustRelationship(current: .pending, requestedScope: scope),
-                on: db
-            )
-            let merged = mergedTrustRelationship(current: outgoing.relationship, requestedScope: scope)
-            if merged != outgoing.relationship {
-                outgoing.relationship = merged
-                try await outgoing.save(on: db)
-            }
+            let outgoing = try await trustedRelation(from: localNodeID, to: peerID, on: db)
             try await replaceIdentityKey(of: outgoing, with: Data(localPrivateKey.publicKey.rawRepresentation), on: db)
-            let incoming = try await KeepTalkingNodeRelation.firstOrCreate(
-                from: peerID,
-                to: localNodeID,
-                initial: .pending,
-                on: db
-            )
+            let incoming = try await trustedRelation(from: peerID, to: localNodeID, on: db)
             try await replaceIdentityKey(of: incoming, with: remotePublicKey, on: db)
             return try outgoing.requireID()
         }
@@ -42,6 +26,24 @@ extension KeepTalkingNodesActuator {
             .nodeIdentityPriv(relationID: outgoingID),
             value: Data(localPrivateKey.rawRepresentation)
         )
+    }
+
+    private static func trustedRelation(
+        from fromID: UUID,
+        to toID: UUID,
+        on database: any Database
+    ) async throws -> KeepTalkingNodeRelation {
+        let relation = try await KeepTalkingNodeRelation.firstOrCreate(
+            from: fromID,
+            to: toID,
+            initial: .trusted,
+            on: database
+        )
+        if relation.relationship == .seen {
+            relation.relationship = .trusted
+            try await relation.save(on: database)
+        }
+        return relation
     }
 
     private static func replaceIdentityKey(

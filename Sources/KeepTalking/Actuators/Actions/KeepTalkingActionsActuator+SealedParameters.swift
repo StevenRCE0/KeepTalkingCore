@@ -96,11 +96,16 @@ extension KeepTalkingActionsActuator {
     ) async -> [String: String]? {
         guard
             case .agentTurnContinuation(
-                _, _, let targetNodeID, _, let encryptedPayload, _
+                let toolCallID, _, let targetNodeID, _, let encryptedPayload, _
             ) = message.type,
             let originNodeID = message.sender.nodeID
         else {
             return nil
+        }
+        if let requestID = UUID(uuidString: toolCallID),
+            let live = kt.actionCallCoordinator.approvalParameters(requestID: requestID)
+        {
+            return live.isEmpty ? nil : live
         }
 
         let envelope = KeepTalkingAsymmetricCipherEnvelope(

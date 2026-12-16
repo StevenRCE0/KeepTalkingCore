@@ -7,11 +7,6 @@ public enum KeepTalkingActionPermissionScope: Sendable {
     case context(KeepTalkingContext)
 }
 
-public enum KeepTalkingNodeTrustScope: Sendable {
-    case allContexts
-    case context(KeepTalkingContext)
-}
-
 public struct KeepTalkingActionGrantSummary: Sendable {
     public let toNodeID: UUID
     public let approvingContext: KeepTalkingNodeRelationActionRelation.ApprovingContext?
@@ -56,51 +51,23 @@ public enum KeepTalkingNodesActuator {
         return try await kvService.loadNodeIDs()
     }
 
-    /// Replace the current node-trust scope for an existing relation.
-    @KeepTalkingOperation(.public)
-    private static func updateTrustedContexts(
-        _ kt: KeepTalkingClientContext,
-        node targetNodeID: UUID,
-        allContexts: Bool,
-        contextIDs: Set<UUID>
-    ) async throws {
-        try await KeepTalkingNodesActuator.updateTrustedContexts(
-            node: targetNodeID,
-            allContexts: allContexts,
-            contextIDs: contextIDs,
-            localNodeID: kt.config.node
-        )(kt.database)
-        await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
-            contextID: nil,
-            reason: "update_trust_scope target=\(targetNodeID.uuidString.lowercased())"
-        )(kt)
-    }
-
     /// Marks a remote node as trusted or owned and returns the local public key for that relation.
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func trust(
         _ kt: KeepTalkingClientContext,
         node targetNodeID: UUID,
-        scope: KeepTalkingNodeTrustScope = .allContexts,
         own: Bool = false
     ) async throws -> String {
         let localNode = try await getCurrentNodeInstance()(kt)
         let publicKey = try await KeepTalkingNodesActuator.trust(
             node: targetNodeID,
-            scope: scope,
             own: own,
             localNode: localNode,
             keychain: kt.keychain
         )(kt.database)
-        let contextID: UUID? = {
-            switch scope {
-                case .allContexts: return nil
-                case .context(let ctx): return ctx.id
-            }
-        }()
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
-            contextID: contextID,
+            contextID: nil,
             reason: "trust_node target=\(targetNodeID.uuidString.lowercased())"
         )(kt)
 
@@ -194,7 +161,7 @@ public enum KeepTalkingNodesActuator {
             (try await KeepTalkingNodeRelation.query(on: database)
             .filter(\.$from.$id, .equal, kt.config.node)
             .all())
-            .filter { $0.relationship.allows(context: context) }
+            .filter(\.relationship.isTrustedOrOwner)
 
         var relationStatuses: [KeepTalkingNodeRelationStatus] = []
         relationStatuses.reserveCapacity(relations.count)
@@ -207,10 +174,6 @@ public enum KeepTalkingNodesActuator {
             if let recipientNodeID, relatedNodeID != recipientNodeID {
                 continue
             }
-            if case .pending = relation.relationship {
-                continue
-            }
-
             let relationActions = KeepTalkingActionsActuator.deduplicatedAndSortedActions(
                 try await KeepTalkingActionsActuator.grantedActions(
                     sortedLocalActions,
@@ -435,9 +398,7 @@ public enum KeepTalkingNodesActuator {
         )
 
         let incomingRelation: KeepTalkingNodeRelation
-        if let existingIncomingRelation = incomingRelations.first(where: {
-            $0.relationship.isTrustedOrOwner || $0.relationship == .pending
-        }) {
+        if let existingIncomingRelation = incomingRelations.first {
             incomingRelation = existingIncomingRelation
         } else if !desiredActions.isEmpty {
             try await KeepTalkingNode.findOrCreate(remoteNodeID, on: database)
@@ -445,8 +406,7 @@ public enum KeepTalkingNodesActuator {
             let createdRelation = try await KeepTalkingNodeRelation.firstOrCreate(
                 from: remoteNodeID,
                 to: kt.config.node,
-                initial: .pending,
-                accepting: { $0.isTrustedOrOwner || $0 == .pending },
+                initial: .seen,
                 on: database
             )
             incomingRelation = createdRelation
@@ -458,21 +418,9 @@ public enum KeepTalkingNodesActuator {
             return
         }
 
-        if !grantsForLocal.isEmpty {
-            switch incomingRelation.relationship {
-                case .pending:
-                    incomingRelation.relationship = .trusted([statusContext])
-                    try await incomingRelation.save(on: database)
-                case .trusted(let existingContexts):
-                    if !existingContexts.contains(statusContext) {
-                        incomingRelation.relationship = .trusted(
-                            existingContexts + [statusContext]
-                        )
-                        try await incomingRelation.save(on: database)
-                    }
-                case .owner, .trustedInAllContext:
-                    break
-            }
+        if !grantsForLocal.isEmpty, incomingRelation.relationship == .seen {
+            incomingRelation.relationship = .trusted
+            try await incomingRelation.save(on: database)
         }
 
         let relationIDs = incomingRelations.compactMap(\.id)
@@ -518,7 +466,7 @@ public enum KeepTalkingNodesActuator {
                 let link = try KeepTalkingNodeRelationActionRelation(
                     relation: incomingRelation,
                     action: action,
-                    approvingContext: .contexts([statusContext]),
+                    approvingContext: advertised.grantedEverywhere ? .all : .contexts([statusContext]),
                     permission: advertised.grantScope
                 )
                 link.wakeHandles = sealed ? wakeRouteSnapshot[actionID] : keptWakeRoutes[actionID]

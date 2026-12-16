@@ -13,11 +13,10 @@ struct DirectPeerGateTests {
     func gateAdmits() {
         let anyTrusted = KeepTalkingDirectPeerGate.anyTrusted
         #expect(anyTrusted.admits(.owner))
-        #expect(anyTrusted.admits(.trustedInAllContext))
-        #expect(anyTrusted.admits(.trusted([])))
-        #expect(!anyTrusted.admits(.pending))
+        #expect(anyTrusted.admits(.trusted))
+        #expect(!anyTrusted.admits(.seen))
         #expect(KeepTalkingDirectPeerGate.ownerOnly.admits(.owner))
-        #expect(!KeepTalkingDirectPeerGate.ownerOnly.admits(.trustedInAllContext))
+        #expect(!KeepTalkingDirectPeerGate.ownerOnly.admits(.trusted))
     }
 
     @Test("calls, catalog and one-time blobs ride direct links; conversation traffic doesn't")
@@ -35,6 +34,7 @@ struct DirectPeerGateTests {
         #expect(KeepTalkingEnvelopeKind.directTransactionSync.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.ownedDeviceState.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.ownedDeviceManage.directPeerGate == .ownerOnly)
+        #expect(KeepTalkingEnvelopeKind.ownedDeviceApproval.directPeerGate == .ownerOnly)
     }
 }
 
@@ -64,7 +64,7 @@ private struct Seed {
                 publicKey: Data(localKey.publicKey.rawRepresentation).base64EncodedString()
             ).create(on: database)
         }
-        let incoming = KeepTalkingNodeRelation(fromID: remoteID, toID: localID, relationship: .pending)
+        let incoming = KeepTalkingNodeRelation(fromID: remoteID, toID: localID, relationship: .seen)
         try await incoming.create(on: database)
         try await KeepTalkingNodeIdentityKey(
             relation: incoming,
@@ -83,13 +83,13 @@ struct DirectPeerAllowlistTests {
         let trustedKey = Curve25519.KeyAgreement.PrivateKey()
         let owner = UUID()
         try await seed.trust(
-            trusted, remoteKey: trustedKey, relationship: .trustedInAllContext,
+            trusted, remoteKey: trustedKey, relationship: .trusted,
             on: store.database, keychain: keychain)
         try await seed.trust(
             owner, remoteKey: .init(), relationship: .owner,
             on: store.database, keychain: keychain)
         try await seed.trust(
-            UUID(), remoteKey: .init(), relationship: .pending,
+            UUID(), remoteKey: .init(), relationship: .seen,
             on: store.database, keychain: keychain)
         try await seed.trust(
             UUID(), remoteKey: .init(), relationship: .owner,
@@ -101,25 +101,25 @@ struct DirectPeerAllowlistTests {
         )(store.database)
         #expect(Set(entries.map(\.nodeID)) == [trusted, owner])
         let entry = try #require(entries.first { $0.nodeID == trusted })
-        #expect(entry.relationship == .trustedInAllContext)
+        #expect(entry.relationship == .trusted)
         #expect(entry.remotePublicKey == Data(trustedKey.publicKey.rawRepresentation))
         #expect(entry.localPrivateKey.publicKey.rawRepresentation == seed.localKey.publicKey.rawRepresentation)
         await store.shutdown()
     }
 
-    @Test("revoking demotes the relation to pending and drops the peer from the allowlist")
+    @Test("revoking demotes the relation to seen and drops the peer from the allowlist")
     func revokeDemotes() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let keychain = KeepTalkingInMemoryKeychainStore()
         let seed = Seed(localID: UUID(), localKey: .init())
         let remote = UUID()
         try await seed.trust(
-            remote, remoteKey: .init(), relationship: .trustedInAllContext,
+            remote, remoteKey: .init(), relationship: .trusted,
             on: store.database, keychain: keychain)
 
         try await KeepTalkingNodesActuator.revokeDirectTrust(of: remote, localNodeID: seed.localID)(store.database)
         let relation = try await KeepTalkingNodeRelation.strongest(from: seed.localID, to: remote, on: store.database)
-        #expect(relation?.relationship == .pending)
+        #expect(relation?.relationship == .seen)
         let entries = try await KeepTalkingNodesActuator.directPeers(
             localNodeID: seed.localID,
             keychain: keychain
@@ -167,13 +167,15 @@ struct PeerClientTests {
         static func started(
             on sfu: FakePairSFU,
             addressBook: KeepTalkingIrohDirectAddressBook? = nil,
-            primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil
+            primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
+            wakeService: KeepTalkingWakeService? = nil
         ) async throws -> Node {
             let seed = Seed(localID: UUID(), localKey: .init())
             let store = try await KeepTalkingInMemoryStore.make()
             let keychain = KeepTalkingInMemoryKeychainStore()
             let executor = KeepTalkingClient(
                 config: KeepTalkingConfig(node: seed.localID),
+                wakeService: wakeService,
                 runtime: KeepTalkingActionRuntime(
                     node: seed.localID,
                     localStore: store,
@@ -212,7 +214,7 @@ struct PeerClientTests {
             )
         }
 
-        func trust(_ other: Node, as relationship: KeepTalkingRelationship = .trustedInAllContext) async throws {
+        func trust(_ other: Node, as relationship: KeepTalkingRelationship = .trusted) async throws {
             try await seed.trust(
                 other.id,
                 remoteKey: other.seed.localKey,
@@ -642,7 +644,7 @@ struct PeerClientTests {
         let alice = try await Node.started(on: sfu)
         let bob = try await Node.started(on: sfu)
         try await alice.trust(bob)
-        try await bob.trust(alice, as: .pending)
+        try await bob.trust(alice, as: .seen)
 
         await #expect(throws: KeepTalkingPeerClientError.self) {
             try await alice.client.requestActionCatalog(
@@ -805,7 +807,7 @@ struct PeerClientTests {
         try await alice.seed.trust(
             carol,
             remoteKey: .init(),
-            relationship: .trustedInAllContext,
+            relationship: .trusted,
             on: alice.store.database,
             keychain: alice.keychain
         )
@@ -826,7 +828,7 @@ struct PeerClientTests {
         #expect(view.grants.count == 3)
         let carolEntry = try #require(view.trustedNodes.first { $0.nodeID == carol })
         #expect(carolEntry.name == "Carol")
-        #expect(carolEntry.relationship == .trustedInAllContext)
+        #expect(carolEntry.relationship == .trusted)
         #expect(try await KeepTalkingAction.find(try reading.requireID(), on: bob.store.database) == nil)
 
         try await Self.grant(reading, from: alice, to: bob.id, in: .contexts([trip]))
@@ -849,7 +851,7 @@ struct PeerClientTests {
         try await alice.seed.trust(
             carol,
             remoteKey: .init(),
-            relationship: .trustedInAllContext,
+            relationship: .trusted,
             on: alice.store.database,
             keychain: alice.keychain
         )
@@ -921,6 +923,499 @@ struct PeerClientTests {
         await bob.stop()
     }
 
+    @Test("an owner device approves a card on the host over the link, sees its parameters, and hears it settle")
+    func ownedApprovalAnswered() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(
+            on: sfu,
+            addressBook: addresses,
+            primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
+            )
+        )
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        let contextID = UUID()
+        try await KeepTalkingContext(id: contextID).save(on: alice.store.database)
+        try await KeepTalkingContext(id: contextID).save(on: bob.store.database)
+        let action = try await KeepTalkingActionsActuator.registerAction(
+            payload: .primitive(
+                KeepTalkingPrimitiveBundle(name: "open-with-url", indexDescription: "Open a URL", action: .openWithURL)
+            ),
+            blockingAuthorisation: true,
+            node: try await KeepTalkingNode.findOrCreate(bob.id, on: bob.store.database)
+        )(bob.store.database)
+        try await Self.grant(action, from: bob, to: alice.id, in: .contexts([KeepTalkingContext(id: contextID)]))
+        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+
+        let settlements = NIOLockedValueBox<[KeepTalkingApprovalSettlement]>([])
+        let watching = alice.client.signals.approvalSettlements.observe { settlement in
+            settlements.withLockedValue { $0.append(settlement) }
+        }
+        defer { _ = watching }
+
+        let call = Task {
+            try await withKeepTalkingClient(alice.executor.context) { kt in
+                try await KeepTalkingActionsActuator.dispatchActionCall(
+                    actionOwner: bob.id,
+                    call: KeepTalkingActionCall(
+                        action: try action.requireID(),
+                        arguments: ["url": .string("https://example.com")],
+                        metadata: .init()
+                    ),
+                    context: KeepTalkingContext(id: contextID)
+                )(kt)
+            }
+        }
+
+        var cardID: UUID?
+        #expect(
+            try await Self.eventually {
+                cardID = try await KeepTalkingContextMessage.query(on: bob.store.database).all().first {
+                    if case .agentTurnContinuation(_, _, bob.id, _, _, .pending) = $0.type { return true }
+                    return false
+                }?.id
+                return cardID != nil
+            }
+        )
+        let card = try #require(cardID)
+
+        let parameters = try await alice.client.approvalParameters(card: card, contextID: contextID, on: bob.id)
+        #expect(parameters["url"] == "https://example.com")
+
+        try await alice.client.answerApproval(card: card, contextID: contextID, on: bob.id, approve: true)
+        let result = try await call.value
+        #expect(!result.isError, "\(result.errorMessage ?? "")")
+        #expect(result.content == [.text(text: "opened", annotations: nil, _meta: nil)])
+
+        #expect(try await Self.eventually { !settlements.withLockedValue { $0 }.isEmpty })
+        let settled = try #require(settlements.withLockedValue { $0 }.first)
+        #expect(settled.card == card)
+        #expect(settled.hostNodeID == bob.id)
+        #expect(settled.state == .fulfilled)
+        #expect(settled.decidedBy == alice.id)
+
+        await #expect(throws: KeepTalkingPeerClientError.self) {
+            try await alice.client.answerApproval(card: card, contextID: contextID, on: bob.id, approve: false)
+        }
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test(
+        "the host pushes its card's ask to every owner device, settles linked ones over the link, and withdraws every push"
+    )
+    func ownedApprovalPushes() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let wake = FakeWakeServer()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let carol = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(
+            on: sfu,
+            addressBook: addresses,
+            primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
+            ),
+            wakeService: wake.service
+        )
+        for (a, b) in [(alice, bob), (bob, alice), (carol, bob), (bob, carol)] {
+            try await a.trust(b, as: .owner)
+        }
+        func handles(_ name: String) -> [KeepTalkingPushWakeHandle] {
+            [
+                KeepTalkingPushWakeHandle(
+                    id: UUID(),
+                    purpose: .actionAuthorisation,
+                    opaqueValue: "apns:" + Data("\(name)-ask".utf8).base64EncodedString()
+                ),
+                KeepTalkingPushWakeHandle(
+                    id: UUID(),
+                    purpose: .contextMessage,
+                    opaqueValue: "apns:" + Data("\(name)-settle".utf8).base64EncodedString()
+                ),
+            ]
+        }
+        alice.client.setDeviceWakeHandles(handles("alice"))
+        carol.client.setDeviceWakeHandles(handles("carol"))
+        #expect(
+            try await Self.eventually {
+                bob.client.ownedDeviceStates[alice.id]?.deviceWakeHandles?.count == 2
+                    && bob.client.ownedDeviceStates[carol.id]?.deviceWakeHandles?.count == 2
+            }
+        )
+
+        let contextID = UUID()
+        for node in [alice, bob, carol] {
+            try await KeepTalkingContext(id: contextID).save(on: node.store.database)
+        }
+        let action = try await KeepTalkingActionsActuator.registerAction(
+            payload: .primitive(
+                KeepTalkingPrimitiveBundle(name: "open-with-url", indexDescription: "Open a URL", action: .openWithURL)
+            ),
+            blockingAuthorisation: true,
+            node: try await KeepTalkingNode.findOrCreate(bob.id, on: bob.store.database)
+        )(bob.store.database)
+        try await Self.grant(action, from: bob, to: alice.id, in: .contexts([KeepTalkingContext(id: contextID)]))
+
+        let settlements = NIOLockedValueBox<[UUID: KeepTalkingApprovalSettlement]>([:])
+        let watchers = [alice, carol].map { node in
+            node.client.signals.approvalSettlements.observe { settlement in
+                settlements.withLockedValue { $0[node.id] = settlement }
+            }
+        }
+        defer { _ = watchers }
+
+        let call = Task {
+            try await withKeepTalkingClient(alice.executor.context) { kt in
+                try await KeepTalkingActionsActuator.dispatchActionCall(
+                    actionOwner: bob.id,
+                    call: KeepTalkingActionCall(
+                        action: try action.requireID(),
+                        arguments: ["url": .string("https://example.com")],
+                        metadata: .init()
+                    ),
+                    context: KeepTalkingContext(id: contextID)
+                )(kt)
+            }
+        }
+
+        #expect(try await Self.eventually { await wake.sent.filter { $0.kind == .action }.count == 2 })
+        let asks = await wake.sent.filter { $0.kind == .action }
+        #expect(Set(asks.map(\.handle)) == [Data("alice-ask".utf8), Data("carol-ask".utf8)])
+        let toAlice = try #require(asks.first { $0.handle == Data("alice-ask".utf8) })
+        let sealed = try JSONDecoder().decode(KeepTalkingAsymmetricCipherEnvelope.self, from: toAlice.payload)
+        let ask = try await KeepTalkingTransferActuator.decryptPushWakeApprovalAsk(
+            sealed,
+            localNodeID: alice.id,
+            keychain: alice.keychain
+        )(alice.store.database)
+        #expect(ask.hostNodeID == bob.id)
+        #expect(ask.callerNodeID == alice.id)
+        #expect(ask.contextID == contextID)
+        #expect(ask.parameters["url"] == "https://example.com")
+        let text = try await KeepTalkingPushWakeActionResolver.resolveApproval(ask, on: alice.store.database)
+        #expect(text.contextID == contextID)
+        #expect(text.body.contains("url: https://example.com"))
+        let target = KeepTalkingApprovalTarget(card: ask.card, contextID: contextID, hostNodeID: bob.id)
+        #expect(KeepTalkingApprovalTarget(userInfo: target.userInfo) == target)
+
+        try await carol.client.answerApproval(card: ask.card, contextID: contextID, on: bob.id, approve: true)
+        let result = try await call.value
+        #expect(!result.isError, "\(result.errorMessage ?? "")")
+
+        #expect(try await Self.eventually { settlements.withLockedValue { $0.count } == 2 })
+        #expect(
+            settlements.withLockedValue { $0.values.allSatisfy { $0.decidedBy == carol.id && $0.state == .fulfilled } })
+        #expect(
+            try await Self.eventually {
+                Set(await wake.sent.filter { $0.kind == .revocation }.map(\.handle))
+                    == [Data("alice-settle".utf8), Data("carol-settle".utf8)]
+            }
+        )
+
+        await alice.stop()
+        await bob.stop()
+        await carol.stop()
+    }
+
+    @Test("an owner device that went offline gets the settle as a sealed withdrawal push")
+    func ownedApprovalWithdrawnByPush() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let wake = FakeWakeServer()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let carol = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(
+            on: sfu,
+            addressBook: addresses,
+            primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
+            ),
+            wakeService: wake.service
+        )
+        for (a, b) in [(alice, bob), (bob, alice), (carol, bob), (bob, carol)] {
+            try await a.trust(b, as: .owner)
+        }
+        carol.client.setDeviceWakeHandles([
+            KeepTalkingPushWakeHandle(
+                id: UUID(),
+                purpose: .actionAuthorisation,
+                opaqueValue: "apns:" + Data("carol-ask".utf8).base64EncodedString()
+            ),
+            KeepTalkingPushWakeHandle(
+                id: UUID(),
+                purpose: .contextMessage,
+                opaqueValue: "apns:" + Data("carol-settle".utf8).base64EncodedString()
+            ),
+        ])
+        #expect(try await Self.eventually { bob.client.ownedDeviceStates[carol.id]?.deviceWakeHandles?.count == 2 })
+        await carol.client.stop()
+
+        let contextID = UUID()
+        for node in [alice, bob, carol] {
+            try await KeepTalkingContext(id: contextID).save(on: node.store.database)
+        }
+        let action = try await KeepTalkingActionsActuator.registerAction(
+            payload: .primitive(
+                KeepTalkingPrimitiveBundle(name: "open-with-url", indexDescription: "Open a URL", action: .openWithURL)
+            ),
+            blockingAuthorisation: true,
+            node: try await KeepTalkingNode.findOrCreate(bob.id, on: bob.store.database)
+        )(bob.store.database)
+        try await Self.grant(action, from: bob, to: alice.id, in: .contexts([KeepTalkingContext(id: contextID)]))
+
+        let call = Task {
+            try await withKeepTalkingClient(alice.executor.context) { kt in
+                try await KeepTalkingActionsActuator.dispatchActionCall(
+                    actionOwner: bob.id,
+                    call: KeepTalkingActionCall(
+                        action: try action.requireID(),
+                        arguments: ["url": .string("https://example.com")],
+                        metadata: .init()
+                    ),
+                    context: KeepTalkingContext(id: contextID)
+                )(kt)
+            }
+        }
+        var cardID: UUID?
+        #expect(
+            try await Self.eventually {
+                cardID = try await KeepTalkingContextMessage.query(on: bob.store.database).all().first {
+                    if case .agentTurnContinuation(_, _, bob.id, _, _, .pending) = $0.type { return true }
+                    return false
+                }?.id
+                return cardID != nil
+            }
+        )
+        let card = try #require(cardID)
+        try await alice.client.answerApproval(card: card, contextID: contextID, on: bob.id, approve: false)
+        let result = try await call.value
+        #expect(result.isError)
+
+        #expect(try await Self.eventually { await wake.sent.contains { $0.kind == .revocation } })
+        let withdrawal = try #require(await wake.sent.first { $0.kind == .revocation })
+        #expect(withdrawal.handle == Data("carol-settle".utf8))
+        let sealed = try JSONDecoder().decode(KeepTalkingAsymmetricCipherEnvelope.self, from: withdrawal.payload)
+        let settlement = try await KeepTalkingTransferActuator.decryptPushWakeApprovalSettlement(
+            sealed,
+            localNodeID: carol.id,
+            keychain: carol.keychain
+        )(carol.store.database)
+        #expect(settlement.card == card)
+        #expect(settlement.state == .rejected)
+        #expect(settlement.decidedBy == alice.id)
+        #expect(
+            KeepTalkingAsymmetricCipherEnvelope.decodePushWakeRevocationEnvelope(
+                from: ["kt_context_revoke": String(decoding: withdrawal.payload, as: UTF8.self)]
+            )?.ciphertext == sealed.ciphertext
+        )
+
+        await alice.stop()
+        await bob.stop()
+        await carol.store.shutdown()
+    }
+
+    @Test(
+        "a wake carries its card to an offline host, which keeps it only for a caller it granted",
+        arguments: [true, false])
+    func wakeCarriesItsCard(granted: Bool) async throws {
+        let sfu = FakePairSFU()
+        let wake = FakeWakeServer()
+        let alice = try await Node.started(on: sfu, wakeService: wake.service)
+        let bob = try await Node.started(on: sfu)
+        try await alice.trust(bob)
+        try await bob.trust(alice)
+        let contextID = UUID()
+        let context = KeepTalkingContext(id: contextID)
+        try await context.save(on: alice.store.database)
+        try await KeepTalkingContext(id: contextID).save(on: bob.store.database)
+        let action = try await Self.primitive(.openWithURL, on: bob)
+        let actionID = try action.requireID()
+        if granted { try await Self.grant(action, from: bob, to: alice.id, in: .all) }
+
+        let known = KeepTalkingAction(payload: action.payload, remoteAuthorisable: true, blockingAuthorisation: true)
+        known.id = actionID
+        known.$node.id = bob.id
+        known.descriptor = action.descriptor
+        try await known.save(on: alice.store.database)
+        let back = try KeepTalkingNodeRelation(
+            from: try await KeepTalkingNode.findOrCreate(bob.id, on: alice.store.database),
+            to: try await KeepTalkingNode.findOrCreate(alice.id, on: alice.store.database),
+            relationship: .trusted
+        )
+        try await back.save(on: alice.store.database)
+        let received = try KeepTalkingNodeRelationActionRelation(
+            relation: back,
+            action: known,
+            approvingContext: .all
+        )
+        received.wakeHandles = [
+            KeepTalkingPushWakeHandle(
+                id: UUID(),
+                purpose: .actionAuthorisation,
+                actionID: actionID,
+                opaqueValue: "apns:" + Data("bob-wake".utf8).base64EncodedString()
+            )
+        ]
+        try await received.save(on: alice.store.database)
+
+        let request = KeepTalkingActionCallRequest(
+            contextID: contextID,
+            callerNodeID: alice.id,
+            targetNodeID: bob.id,
+            call: KeepTalkingActionCall(action: actionID, arguments: ["url": .string("https://example.com")])
+        )
+        let card = try await withKeepTalkingClient(alice.executor.context) { kt in
+            let sealed = try await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(request)(kt)
+            let card = KeepTalkingContextMessage(
+                context: context,
+                sender: .node(node: alice.id),
+                content: "open-url-in-browser",
+                type: .agentTurnContinuation(
+                    toolCallID: request.id.uuidString.lowercased(),
+                    actionID: actionID,
+                    targetNodeID: bob.id,
+                    kind: "open-url-in-browser",
+                    encryptedPayload: sealed.ciphertext,
+                    state: .pending
+                ),
+                agentTurnID: UUID()
+            )
+            await KeepTalkingTransferActuator.wakeHost(bob.id, for: card, actionID: actionID)(kt)
+            return card
+        }
+
+        let sent = try #require(await wake.sent.first)
+        #expect(sent.kind == .action)
+        #expect(sent.handle == Data("bob-wake".utf8))
+        #expect(sent.payload.count <= 4096 - 256)
+        let envelope = try JSONDecoder().decode(KeepTalkingAsymmetricCipherEnvelope.self, from: sent.payload)
+        let arrived = try await KeepTalkingTransferActuator.receiveActionWake(
+            envelope,
+            localNodeID: bob.id,
+            keychain: bob.keychain
+        )(bob.store.database)
+        #expect(arrived.cardID == card.id)
+        #expect(arrived.card != nil)
+        let stored = try await KeepTalkingContextMessage.find(card.id, on: bob.store.database)
+        #expect((stored != nil) == granted)
+        if let stored {
+            #expect(
+                KeepTalkingApprovalTarget(card: stored)
+                    == KeepTalkingApprovalTarget(card: arrived.cardID, contextID: contextID, hostNodeID: bob.id)
+            )
+        }
+
+        let text = try #require(
+            try await KeepTalkingPushWakeActionResolver.resolveNotification(
+                arrived,
+                localNodeID: bob.id,
+                on: bob.store.database,
+                keychain: bob.keychain
+            )
+        )
+        #expect(text.body.contains("url: https://example.com"))
+        await #expect(throws: (any Error).self) {
+            try await KeepTalkingTransferActuator.decryptPushWakeApprovalAsk(
+                envelope,
+                localNodeID: bob.id,
+                keychain: bob.keychain
+            )(bob.store.database)
+        }
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test("an answer reaches a host that came back behind a stale link")
+    func ownedApprovalAfterHostRestart() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(on: sfu, addressBook: addresses)
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+
+        await bob.client.stop()
+        let returned = KeepTalkingPeerClient(
+            localNodeID: bob.id,
+            localStore: bob.store,
+            keychain: bob.keychain,
+            transport: sfu.transport,
+            configuration: .init(
+                dialTimeout: .seconds(2),
+                handshakeTimeout: .seconds(5),
+                pairHelloInterval: .milliseconds(200),
+                addressBook: addresses
+            ),
+            runtime: bob.executor.runtime,
+            executor: { _ in bob.executor }
+        )
+        try await returned.start()
+
+        do {
+            try await alice.client.answerApproval(card: UUID(), contextID: UUID(), on: bob.id, approve: true)
+            Issue.record("answered a card that doesn't exist")
+        } catch KeepTalkingPeerClientError.approvalRefused {
+        }
+
+        await alice.stop()
+        await returned.stop()
+        await bob.store.shutdown()
+    }
+
+    @Test("a network change reaches the direct links, which keep carrying requests")
+    func networkChangeReachesDirectLinks() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(on: sfu, addressBook: addresses)
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+        #expect(sfu.networkObserverCount == 2)
+
+        await sfu.changeNetwork()
+        do {
+            try await alice.client.answerApproval(card: UUID(), contextID: UUID(), on: bob.id, approve: true)
+            Issue.record("answered a card that doesn't exist")
+        } catch KeepTalkingPeerClientError.approvalRefused {
+        }
+        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+
+        await alice.stop()
+        await bob.stop()
+        #expect(sfu.networkObserverCount == 0)
+    }
+
+    @Test("answering a card on an owner device that can't be reached fails fast as offline")
+    func ownedApprovalHostOffline() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        try await alice.trust(bob, as: .owner)
+        await bob.stop()
+
+        let started = ContinuousClock.now
+        do {
+            try await alice.client.answerApproval(card: UUID(), contextID: UUID(), on: bob.id, approve: true)
+            Issue.record("answered an offline host")
+        } catch KeepTalkingPeerClientError.hostOffline(let host) {
+            #expect(host == bob.id)
+        }
+        #expect(ContinuousClock.now - started < .seconds(10))
+
+        await alice.stop()
+    }
+
     @Test("a trusted peer that isn't an owner device can't send owned state, and room status skips owner devices")
     func ownedStateStaysOwned() async throws {
         let sfu = FakePairSFU()
@@ -988,11 +1483,15 @@ struct PeerClientTests {
     }
 
     private static func relationship(from node: Node, to other: Node) async throws -> KeepTalkingRelationship? {
-        try await KeepTalkingNodeRelation.query(on: node.store.database)
-            .filter(\.$from.$id == node.id)
-            .filter(\.$to.$id == other.id)
-            .first()?
-            .relationship
+        try await relationship(from: node.id, to: other.id, storedBy: node)
+    }
+
+    private static func relationship(
+        from fromID: UUID,
+        to toID: UUID,
+        storedBy node: Node
+    ) async throws -> KeepTalkingRelationship? {
+        try await KeepTalkingNodeRelation.strongest(from: fromID, to: toID, on: node.store.database)?.relationship
     }
 
     @Test("an invite made in a conversation connects two strangers, and the direct link carries a catalog round trip")
@@ -1009,11 +1508,13 @@ struct PeerClientTests {
             bobSubscription.cancel()
         }
 
-        let invite = try await alice.client.createInvite(for: bob.id, scope: .allContexts)
-        try await bob.client.acceptInvite(invite, scope: .allContexts)
+        let invite = try await alice.client.createInvite(for: bob.id)
+        try await bob.client.acceptInvite(invite)
 
-        #expect(try await Self.relationship(from: alice, to: bob) == .trustedInAllContext)
-        #expect(try await Self.relationship(from: bob, to: alice) == .trustedInAllContext)
+        #expect(try await Self.relationship(from: alice, to: bob) == .trusted)
+        #expect(try await Self.relationship(from: bob, to: alice) == .trusted)
+        #expect(try await Self.relationship(from: bob.id, to: alice.id, storedBy: alice) == .trusted)
+        #expect(try await Self.relationship(from: alice.id, to: bob.id, storedBy: bob) == .trusted)
         #expect(try await Self.eventually { aliceSeen.all.count == 1 && bobSeen.all.count == 1 })
         #expect(
             aliceSeen.all.first
@@ -1040,9 +1541,9 @@ struct PeerClientTests {
         let bob = try await Node.started(on: sfu)
         let carol = try await Node.started(on: sfu)
 
-        let forBob = try await alice.client.createInvite(for: bob.id, scope: .allContexts)
+        let forBob = try await alice.client.createInvite(for: bob.id)
         await #expect(throws: KeepTalkingPeerClientError.self) {
-            try await carol.client.acceptInvite(forBob, scope: .allContexts)
+            try await carol.client.acceptInvite(forBob)
         }
         let tampered = KeepTalkingPeerInvite(
             id: forBob.id,
@@ -1055,13 +1556,13 @@ struct PeerClientTests {
             expiresAt: forBob.expiresAt
         )
         await #expect(throws: (any Error).self) {
-            try await bob.client.acceptInvite(tampered, scope: .allContexts)
+            try await bob.client.acceptInvite(tampered)
         }
         #expect(try await Self.relationship(from: alice, to: bob) == nil)
 
-        try await bob.client.acceptInvite(forBob, scope: .allContexts)
+        try await bob.client.acceptInvite(forBob)
         await #expect(throws: (any Error).self) {
-            try await bob.client.acceptInvite(forBob, scope: .allContexts)
+            try await bob.client.acceptInvite(forBob)
         }
 
         await alice.stop()

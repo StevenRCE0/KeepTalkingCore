@@ -234,14 +234,11 @@ extension KeepTalkingNodesActuator {
             for: action,
             authorizingNode: node
         )(database)
-        let context = scope.context
-
         guard
             let hostNodeID = hostNode.id,
             let relation = try await KeepTalkingActionsActuator.preferredTrustedRelation(
                 from: hostNodeID,
                 to: toNodeID,
-                allowing: context,
                 eligibility: eligibility
             )(database)
         else {

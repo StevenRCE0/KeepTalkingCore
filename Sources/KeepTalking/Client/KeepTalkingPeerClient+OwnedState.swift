@@ -33,9 +33,10 @@ extension KeepTalkingPeerClient {
             return
         }
         do {
-            let snapshot = try await withKeepTalkingClient(client.context) { kt in
+            var snapshot = try await withKeepTalkingClient(client.context) { kt in
                 try await KeepTalkingNodesActuator.ownedDeviceState(for: nodeID)(kt)
             }
+            snapshot.deviceWakeHandles = state.withLockedValue { $0.deviceWakeHandles }
             try send(snapshot, to: nodeID)
         } catch {
             log("owned state to \(Self.short(nodeID)) failed: \(error.localizedDescription)")

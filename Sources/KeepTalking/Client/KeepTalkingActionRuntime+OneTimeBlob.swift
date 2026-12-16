@@ -1,10 +1,14 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 extension KeepTalkingActionRuntime {
-    static let oneTimeBlobWindow = 4
     static let oneTimeBlobMaxServe = 16
     static let oneTimeBlobStallCheck: Duration = .seconds(2)
-    static let oneTimeBlobMaxStalls = 5
+    static let oneTimeBlobChunkLimit = KeepTalkingOneTimeBlobCrypto.plaintextChunkSize + 64
+
+    public func oneTimeBlobPullStats() async -> KeepTalkingBlobPullStats {
+        await oneTimeBlobPulls.stats
+    }
 
     func prefetchOneTimeBlobs(_ refs: [KeepTalkingOneTimeBlobRef], from holder: UUID) {
         guard !refs.isEmpty else { return }
@@ -17,12 +21,15 @@ extension KeepTalkingActionRuntime {
     }
 
     func pullOneTimeBlob(_ ref: KeepTalkingOneTimeBlobRef, from holder: UUID) async {
+        let total = KeepTalkingOneTimeBlobCrypto.chunkCount(byteCount: ref.byteCount)
         guard
-            let window = await oneTimeBlobAssembler.beginPull(
+            let stored = await oneTimeBlobAssembler.prepare(ref.transferID, chunkCount: total),
+            let window = await oneTimeBlobPulls.begin(
                 ref.transferID,
+                info: (),
                 from: holder,
-                chunkCount: KeepTalkingOneTimeBlobCrypto.chunkCount(byteCount: ref.byteCount),
-                window: Self.oneTimeBlobWindow
+                total: total,
+                received: stored
             )
         else { return }
         await requestOneTimeBlob(ref.transferID, window, from: holder)
@@ -30,20 +37,27 @@ extension KeepTalkingActionRuntime {
     }
 
     func oneTimeBlobUnavailable(_ transferID: UUID, from holder: UUID) async {
-        guard await oneTimeBlobAssembler.isPulling(transferID, from: holder) else { return }
+        guard await oneTimeBlobPulls.isPulling(transferID, from: holder) else { return }
+        await oneTimeBlobPulls.finish(transferID)
         await oneTimeBlobAssembler.pullFailed(transferID, error: KeepTalkingOneTimeBlobError.unavailable(transferID))
     }
 
     func receiveOneTimeBlobChunk(_ chunk: KeepTalkingOneTimeBlobChunk, from holder: UUID) async {
+        guard chunk.data.count <= Self.oneTimeBlobChunkLimit else { return }
+        let delivered = NIOLockedValueBox<[(index: Int, data: Data)]>([])
         guard
-            let window = await oneTimeBlobAssembler.appendChunk(
-                transferID: chunk.transferID,
-                chunkIndex: chunk.index,
-                payload: chunk.data,
-                from: holder
+            let receipt = try? await oneTimeBlobPulls.receive(
+                chunk.transferID,
+                index: chunk.index,
+                data: chunk.data,
+                from: holder,
+                deliver: { index, data in delivered.withLockedValue { $0.append((index, data)) } }
             )
         else { return }
-        await requestOneTimeBlob(chunk.transferID, window, from: holder)
+        await oneTimeBlobAssembler.store(chunk.transferID, delivered.withLockedValue { $0 })
+        if let next = receipt.next {
+            await requestOneTimeBlob(chunk.transferID, next, from: holder)
+        }
     }
 
     func serveOneTimeBlob(
@@ -75,16 +89,17 @@ extension KeepTalkingActionRuntime {
 
     private func requestOneTimeBlob(
         _ transferID: UUID,
-        _ window: KeepTalkingOneTimeBlobWindow,
+        _ window: KeepTalkingOneTimeBlobPulls.Window,
         from holder: UUID
     ) async {
         do {
             try requireDirect().send(
                 KeepTalkingOneTimeBlobEnvelope.pull(
-                    transferID: transferID, fromChunk: window.fromChunk, count: window.count),
+                    transferID: transferID, fromChunk: window.first, count: window.count),
                 to: holder
             )
         } catch KeepTalkingClientError.directChannelUnavailable {
+            await oneTimeBlobPulls.finish(transferID)
             await oneTimeBlobAssembler.pullFailed(
                 transferID,
                 error: KeepTalkingOneTimeBlobError.transferFailed(
@@ -96,26 +111,22 @@ extension KeepTalkingActionRuntime {
     }
 
     private func watchOneTimeBlob(_ transferID: UUID, from holder: UUID) async {
-        var received = 0
-        var stalls = 0
-        while true {
+        while !Task.isCancelled {
             try? await Task.sleep(for: Self.oneTimeBlobStallCheck)
-            guard let now = await oneTimeBlobAssembler.receivedCount(transferID, from: holder) else { return }
-            if now > received {
-                received = now
-                stalls = 0
-                continue
+            switch await oneTimeBlobPulls.checkStall(transferID, from: holder) {
+                case nil:
+                    return
+                case .moving?:
+                    continue
+                case .retry(let window)?:
+                    await requestOneTimeBlob(transferID, window, from: holder)
+                case .gaveUp?:
+                    await oneTimeBlobAssembler.pullFailed(
+                        transferID,
+                        error: KeepTalkingOneTimeBlobError.transferFailed(transferID, "no chunks arrived")
+                    )
+                    return
             }
-            stalls += 1
-            guard stalls <= Self.oneTimeBlobMaxStalls else {
-                await oneTimeBlobAssembler.pullFailed(
-                    transferID,
-                    error: KeepTalkingOneTimeBlobError.transferFailed(transferID, "no chunks arrived")
-                )
-                return
-            }
-            guard let window = await oneTimeBlobAssembler.resumeWindow(transferID, from: holder) else { return }
-            await requestOneTimeBlob(transferID, window, from: holder)
         }
     }
 }

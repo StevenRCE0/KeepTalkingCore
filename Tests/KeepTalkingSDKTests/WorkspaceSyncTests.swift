@@ -4,20 +4,6 @@ import Testing
 
 @testable import KeepTalkingSDK
 
-private struct ExportingWorkspace: KeepTalkingWorkspaceProviding {
-    let manifest = KeepTalkingWorkspaceManifest(
-        title: "Canvas", kind: .canvas, schema: "excalidraw-scene", granularities: [.full])
-    let state: String
-
-    func snapshot(granularity: KeepTalkingWorkspaceGranularity) async throws -> KeepTalkingWorkspaceSnapshot {
-        .init(granularity: granularity, stats: .init(), liftedText: state)
-    }
-
-    func export() async throws -> KeepTalkingWorkspaceExport {
-        .init(data: Data(state.utf8), mimeType: "application/json", pathExtension: "excalidraw")
-    }
-}
-
 struct WorkspaceSyncTests {
     private struct Node {
         let store: KeepTalkingInMemoryStore
@@ -131,18 +117,15 @@ struct WorkspaceSyncTests {
                             == [first])
                 }
 
-                try await withKeepTalkingClient(bob.client.context) { kt in
-                    try await KeepTalkingWorkspaceActuator.markWorkspaceStageMerged(first)(kt)
-                }
-                try await withKeepTalkingClient(bob.client.context) { kt async throws in
-                    #expect(
-                        try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
-                }
                 let bobs = try await withKeepTalkingClient(bob.client.context) { kt in
                     try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
                         schema: Self.schema, export: export("scene v1"))(kt)
                 }
                 #expect(bobs.blobID == first.blobID)
+                try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                    #expect(
+                        try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
+                }
                 try await KeepTalkingTransferActuator.handleIncomingEnvelope(
                     try #require(sent(bob.room, KeepTalkingWorkspaceStagePayload.self).last))(kt)
                 #expect(try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
@@ -195,6 +178,130 @@ struct WorkspaceSyncTests {
                     #expect(
                         try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
                 }
+            }
+        }
+    }
+
+    private func wanted(_ room: FakeMultiplexer, _ blobID: String) -> Int {
+        sent(room, KeepTalkingBlobTransferEnvelope.self).filter {
+            guard case .wanted(let items) = $0.step else { return false }
+            return items.contains(.attachment(blobID: blobID))
+        }.count
+    }
+
+    @Test("a stage whose bytes never came is asked for again: announced again, on opening, and on the heartbeat")
+    func stageBlobAskedAgain() async throws {
+        try await withNodes(2) { nodes in
+            let (alice, bob) = (nodes[0], nodes[1])
+            let stage = try await withKeepTalkingClient(alice.client.context) { kt in
+                try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("scene v1"))(kt)
+            }
+            let announced = try #require(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).last)
+
+            try await withKeepTalkingClient(bob.client.context) { kt in
+                #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(announced)(kt))
+                #expect(wanted(bob.room, stage.blobID) == 1)
+
+                await bob.client.blobPulls.finish(stage.blobID)
+                #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(announced)(kt) == false)
+                #expect(wanted(bob.room, stage.blobID) == 2)
+
+                await bob.client.blobPulls.finish(stage.blobID)
+                #expect(try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt).isEmpty)
+                #expect(wanted(bob.room, stage.blobID) == 3)
+
+                await bob.client.blobPulls.finish(stage.blobID)
+                await KeepTalkingWorkspaceActuator.reconcileWorkspaceStages()(kt)
+                #expect(wanted(bob.room, stage.blobID) == 4)
+
+                _ = try await KeepTalkingTransferActuator.storeBlob(
+                    Data("scene v1".utf8), mimeType: "application/json", blobStore: bob.client.blobStore)(
+                        bob.store.database)
+                await bob.client.blobPulls.finish(stage.blobID)
+                #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(announced)(kt) == false)
+                await KeepTalkingWorkspaceActuator.reconcileWorkspaceStages()(kt)
+                #expect(wanted(bob.room, stage.blobID) == 4)
+            }
+        }
+    }
+
+    @Test("the same bytes announced again a moment later are not news, and the heartbeat re-announces own stages")
+    func sameStageAgain() async throws {
+        try await withNodes(2) { nodes in
+            let (alice, bob) = (nodes[0], nodes[1])
+            let stage = try await withKeepTalkingClient(alice.client.context) { kt in
+                try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("scene v1"))(kt)
+            }
+            #expect(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).count == 1)
+            await withKeepTalkingClient(alice.client.context) { kt in
+                await KeepTalkingWorkspaceActuator.reconcileWorkspaceStages()(kt)
+            }
+            let reannounced = sent(alice.room, KeepTalkingWorkspaceStagePayload.self)
+            #expect(reannounced.count == 2 && reannounced.last?.stage == stage)
+
+            var later = stage
+            later.updatedAt = stage.updatedAt.addingTimeInterval(0.000_001)
+            try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                #expect(
+                    try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(
+                        KeepTalkingWorkspaceStagePayload(from: alice.nodeID, contextID: contextID, stage: stage))(kt))
+                #expect(
+                    try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(
+                        KeepTalkingWorkspaceStagePayload(from: alice.nodeID, contextID: contextID, stage: later))(kt)
+                        == false)
+            }
+        }
+    }
+
+    @Test("a held stage of an absent peer is passed on once its bytes are here, and its holder ignores it")
+    func heldStagePassedOn() async throws {
+        try await withNodes(3) { nodes in
+            let (alice, bob, carol) = (nodes[0], nodes[1], nodes[2])
+            let stage = try await withKeepTalkingClient(alice.client.context) { kt in
+                try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("scene v1"))(kt)
+            }
+            let announced = try #require(sent(alice.room, KeepTalkingWorkspaceStagePayload.self).last)
+
+            try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(announced)(kt))
+                await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
+                #expect(sent(bob.room, KeepTalkingWorkspaceStagePayload.self).isEmpty)
+
+                _ = try await KeepTalkingTransferActuator.storeBlob(
+                    Data("scene v1".utf8), mimeType: "application/json", blobStore: bob.client.blobStore)(
+                        bob.store.database)
+                await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
+            }
+            let passedOn = sent(bob.room, KeepTalkingWorkspaceStagePayload.self)
+            #expect(passedOn.count == 1)
+            let relayed = try #require(passedOn.last)
+            #expect(relayed.from == bob.nodeID)
+            #expect(relayed.stage.holder == alice.nodeID && relayed.stage.blobID == stage.blobID)
+
+            try await withKeepTalkingClient(carol.client.context) { kt async throws in
+                #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(relayed)(kt))
+                #expect(wanted(carol.room, stage.blobID) == 1)
+                _ = try await KeepTalkingTransferActuator.storeBlob(
+                    Data("scene v1".utf8), mimeType: "application/json", blobStore: carol.client.blobStore)(
+                        carol.store.database)
+                let pending = try await KeepTalkingWorkspaceActuator.pendingWorkspaceStages(schema: Self.schema)(kt)
+                #expect(pending.map(\.stage.holder) == [alice.nodeID])
+                #expect(pending.first?.data == Data("scene v1".utf8))
+            }
+            try await withKeepTalkingClient(alice.client.context) { kt async throws in
+                #expect(try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(relayed)(kt) == false)
+            }
+
+            try await withKeepTalkingClient(bob.client.context) { kt async throws in
+                try await KeepTalkingWorkspaceActuator.recordWorkspaceStage(
+                    schema: Self.schema, export: export("scene v1"))(kt)
+                let before = sent(bob.room, KeepTalkingWorkspaceStagePayload.self).count
+                await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
+                let after = sent(bob.room, KeepTalkingWorkspaceStagePayload.self)
+                #expect(after.count == before + 1 && after.last?.stage.holder == bob.nodeID)
             }
         }
     }

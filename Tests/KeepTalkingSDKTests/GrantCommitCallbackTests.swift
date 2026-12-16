@@ -61,7 +61,7 @@ struct GrantCommitCallbackTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
 

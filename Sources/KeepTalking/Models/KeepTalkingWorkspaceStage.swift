@@ -25,9 +25,6 @@ public final class KeepTalkingWorkspaceStageRow: Model, @unchecked Sendable {
     @Field(key: "updated_at")
     public var updatedAt: Date
 
-    @OptionalField(key: "merged_blob_id")
-    public var mergedBlobID: String?
-
     public init() {}
 
     init(contextID: UUID, stage: KeepTalkingWorkspaceStage) {

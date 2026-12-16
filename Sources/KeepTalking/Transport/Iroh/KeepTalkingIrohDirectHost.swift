@@ -576,6 +576,22 @@ final class KeepTalkingIrohDirectHost: @unchecked Sendable {
         ensureLink(to: nodeID)
     }
 
+    func redial(_ nodeID: UUID) throws {
+        drop(nodeID)
+        try dial(nodeID)
+    }
+
+    func networkChanged() async {
+        let bounds = state.withLockedValue { state -> [Bound] in
+            guard state.started, !state.isShutDown else { return [] }
+            state.redialAt = [:]
+
+            return Array(state.bound.values)
+        }
+        for bound in bounds { await bound.endpoint.networkChange() }
+        warmPass()
+    }
+
     func drop(_ nodeID: UUID) {
         guard let link = state.withLockedValue({ $0.links[nodeID] }) else { return }
         close(link, code: .normal, reason: "dropped")

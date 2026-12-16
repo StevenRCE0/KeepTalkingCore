@@ -52,7 +52,6 @@ public enum KeepTalkingClientError: LocalizedError {
     case invalidTurningPoint(UUID)
     case invalidContinuationMessage
     case notAuthorized
-    case invalidTrustScope
     /// In-flight call/sync/request rejected because the client is being
     /// torn down (e.g. `disconnect()`).
     case clientDisconnected
@@ -153,9 +152,6 @@ public enum KeepTalkingClientError: LocalizedError {
                 return "Agent turn continuation message is invalid or expired."
             case .notAuthorized:
                 return "Operation not authorized."
-            case .invalidTrustScope:
-                return
-                    "Trust scope must include at least one context (or use \"all contexts\")."
             case .clientDisconnected:
                 return "Client is disconnecting; in-flight operation cancelled."
             case .alreadyConnected:
@@ -177,8 +173,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     /// methods it advertised. The ACP counterpart of `MCPHTTPAuthURLHandler`.
     public typealias ACPAuthHandler =
         @Sendable (UUID, [KeepTalkingACPAuthMethod]) async -> KeepTalkingACPAuthResult
-    public typealias ActionApprovalHandler =
-        @Sendable (KeepTalkingActionCallRequest, KeepTalkingAction, KeepTalkingContext) async -> Bool
     public typealias PrimitiveActionPostResultHandler =
         @Sendable (KeepTalkingPrimitiveBundle, KeepTalkingActionCall) -> Void
     /// Optional app-provided semantic ranking signal. Canonical scope
@@ -258,7 +252,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         var localVoiceAgentName: String?
         var mcpHTTPAuthURLHandler: MCPHTTPAuthURLHandler?
         var acpAuthHandler: ACPAuthHandler?
-        var actionApprovalHandler: ActionApprovalHandler?
         var actionCreationHandler: ActionCreationHandler?
         var primitiveActionPostResultHandler: PrimitiveActionPostResultHandler?
         var semanticSearchCallback: SemanticSearchCallback?
@@ -283,9 +276,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
     var acpAuthHandler: ACPAuthHandler? {
         handlers.withLockedValue { $0.acpAuthHandler }
-    }
-    var actionApprovalHandler: ActionApprovalHandler? {
-        handlers.withLockedValue { $0.actionApprovalHandler }
     }
     var actionCreationHandler: ActionCreationHandler? {
         handlers.withLockedValue { $0.actionCreationHandler }
@@ -338,7 +328,11 @@ public final class KeepTalkingClient: @unchecked Sendable {
     let messageDeletionGate = KeepTalkingSerialGate()
 
     // MARK: Blob request/response properties
-    let blobPulls = KeepTalkingBlobPullTracker()
+    let blobPulls = KeepTalkingAttachmentPulls()
+
+    public func blobPullStats() async -> KeepTalkingBlobPullStats {
+        await blobPulls.stats
+    }
 
     lazy var connection = KeepTalkingClientConnection(client: self)
     lazy var envelopeHandlers = KeepTalkingTransferActuator.buildEnvelopeHandlers(for: self)
@@ -477,12 +471,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     public func setWorkspaceProviders(_ providers: [any KeepTalkingWorkspaceProviding]) {
         workspaceStore.setProviders(providers)
-    }
-
-    public func setActionApprovalHandler(
-        _ handler: ActionApprovalHandler?
-    ) {
-        handlers.withLockedValue { $0.actionApprovalHandler = handler }
     }
 
     public func setActionCreationHandler(

@@ -131,6 +131,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 try container.encode(try cast(KeepTalkingOwnedDeviceState.self), forKey: .payload)
             case .ownedDeviceManage:
                 try container.encode(try cast(KeepTalkingOwnedDeviceManageEnvelope.self), forKey: .payload)
+            case .ownedDeviceApproval:
+                try container.encode(try cast(KeepTalkingOwnedApprovalEnvelope.self), forKey: .payload)
             case .peerInvite:
                 try container.encode(try cast(KeepTalkingPeerInviteEnvelope.self), forKey: .payload)
             case .oneTimeBlob:
@@ -267,6 +269,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 return try container.decode(KeepTalkingOwnedDeviceState.self, forKey: .payload)
             case .ownedDeviceManage:
                 return try container.decode(KeepTalkingOwnedDeviceManageEnvelope.self, forKey: .payload)
+            case .ownedDeviceApproval:
+                return try container.decode(KeepTalkingOwnedApprovalEnvelope.self, forKey: .payload)
             case .peerInvite:
                 return try container.decode(KeepTalkingPeerInviteEnvelope.self, forKey: .payload)
             case .oneTimeBlob:
@@ -276,5 +280,58 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
             case .blobChunk:
                 return try container.decode(KeepTalkingBlobChunkEnvelope.self, forKey: .payload)
         }
+    }
+}
+
+/// An envelope whose bulk is one opaque byte field. A packet carries it as a
+/// JSON header with that field empty, followed by the raw bytes, so chunk data
+/// isn't inflated by base64.
+protocol KeepTalkingBinaryBodyEnvelope: KeepTalkingEnvelope {
+    var body: Data { get }
+    func withBody(_ body: Data) -> Self
+}
+
+extension KeepTalkingEnvelopePacket {
+    enum BinaryError: Error {
+        case truncated
+        case notBinaryKind(KeepTalkingEnvelopeKind)
+    }
+
+    private static let binaryMarker: UInt8 = 0x01
+
+    /// The bytes a transport carries: JSON, or for an envelope with a binary
+    /// body, `0x01`, the header's length (UInt32, big-endian), the header, then
+    /// the body.
+    public static func encode(_ envelope: any KeepTalkingEnvelope) throws -> Data {
+        guard let binary = envelope as? any KeepTalkingBinaryBodyEnvelope else {
+            return try JSONEncoder().encode(KeepTalkingEnvelopePacket(envelope))
+        }
+        let header = try JSONEncoder().encode(KeepTalkingEnvelopePacket(binary.withBody(Data())))
+        let body = binary.body
+        var data = Data(capacity: 5 + header.count + body.count)
+        data.append(binaryMarker)
+        data.appendBigEndian(UInt32(header.count))
+        data.append(header)
+        data.append(body)
+
+        return data
+    }
+
+    public static func decode(_ data: Data) throws -> any KeepTalkingEnvelope {
+        guard data.first == binaryMarker else {
+            return try JSONDecoder().decode(KeepTalkingEnvelopePacket.self, from: data).envelope
+        }
+        let start = data.startIndex
+        guard data.count >= 5 else { throw BinaryError.truncated }
+        let headerLength = Int(data.readBigEndianUInt32(at: start + 1))
+        guard data.count - 5 >= headerLength else { throw BinaryError.truncated }
+        let headerEnd = start + 5 + headerLength
+        let envelope = try JSONDecoder().decode(KeepTalkingEnvelopePacket.self, from: data[(start + 5)..<headerEnd])
+            .envelope
+        guard let binary = envelope as? any KeepTalkingBinaryBodyEnvelope else {
+            throw BinaryError.notBinaryKind(envelope.kind)
+        }
+
+        return binary.withBody(Data(data[headerEnd...]))
     }
 }

@@ -118,7 +118,6 @@ public struct KeepTalkingWorkspaceMutationResult: Codable, Sendable, Equatable {
 public enum KeepTalkingWorkspaceError: Error, LocalizedError {
     case readOnly(schema: String)
     case noWorkspace(schema: String?)
-    case noExport(schema: String)
     case resourceNotFound(String)
     case resourceNotReady(String)
     case resourceUnsupported(String, mimeType: String)
@@ -126,7 +125,6 @@ public enum KeepTalkingWorkspaceError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
             case .readOnly(let schema): return "The \(schema) workspace accepts no mutations."
-            case .noExport(let schema): return "The \(schema) workspace cannot export its state."
             case .noWorkspace(let schema):
                 return schema.map { "No open workspace with schema \($0)." } ?? "No open workspace."
             case .resourceNotFound(let handle): return "No attachment \(handle) in this context."
@@ -163,7 +161,6 @@ public protocol KeepTalkingWorkspaceProviding: Sendable {
     var manifest: KeepTalkingWorkspaceManifest { get }
     func snapshot(granularity: KeepTalkingWorkspaceGranularity) async throws -> KeepTalkingWorkspaceSnapshot
     func applyMutations(_ mutations: [KeepTalkingWorkspaceMutation]) async throws -> KeepTalkingWorkspaceMutationResult
-    func export() async throws -> KeepTalkingWorkspaceExport
 }
 
 extension KeepTalkingWorkspaceProviding {
@@ -171,10 +168,6 @@ extension KeepTalkingWorkspaceProviding {
         -> KeepTalkingWorkspaceMutationResult
     {
         throw KeepTalkingWorkspaceError.readOnly(schema: manifest.schema)
-    }
-
-    public func export() async throws -> KeepTalkingWorkspaceExport {
-        throw KeepTalkingWorkspaceError.noExport(schema: manifest.schema)
     }
 }
 

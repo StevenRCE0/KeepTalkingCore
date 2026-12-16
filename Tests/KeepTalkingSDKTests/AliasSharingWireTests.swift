@@ -96,14 +96,14 @@ struct AliasSharingWireTests {
 
     // MARK: - Global, in node status
 
-    @Test("the global alias rides node status only to recipients trusted here, where it's shared")
+    @Test("the global alias rides node status only to trusted recipients, where it's shared")
     func globalAliasOnlyToTrusted() async throws {
         let alice = try await makeNode()
         let bob = UUID()
         let carol = UUID()
         try await saveNodes([bob, carol], on: alice.database)
-        try await relate(alice.nodeID, to: bob, .trusted([KeepTalkingContext(id: contextID)]), on: alice.database)
-        try await relate(alice.nodeID, to: carol, .pending, on: alice.database)
+        try await relate(alice.nodeID, to: bob, .trusted, on: alice.database)
+        try await relate(alice.nodeID, to: carol, .seen, on: alice.database)
         try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
 
         let toBob = try await status(from: alice, to: bob)
@@ -125,11 +125,10 @@ struct AliasSharingWireTests {
         let bob = try await makeNode()
         let carol = try await makeNode()
         try await know([alice, bob, carol])
-        let context = KeepTalkingContext(id: contextID)
         for recipient in [bob, carol] {
-            try await relate(alice.nodeID, to: recipient.nodeID, .trusted([context]), on: alice.database)
+            try await relate(alice.nodeID, to: recipient.nodeID, .trusted, on: alice.database)
         }
-        try await relate(bob.nodeID, to: alice.nodeID, .trusted([context]), on: bob.database)
+        try await relate(bob.nodeID, to: alice.nodeID, .trusted, on: bob.database)
         try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
 
         try await withKeepTalkingClient(bob.client.context) { kt in
@@ -161,9 +160,8 @@ struct AliasSharingWireTests {
         let alice = try await makeNode()
         let bob = try await makeNode()
         try await know([alice, bob])
-        let context = KeepTalkingContext(id: contextID)
-        try await relate(alice.nodeID, to: bob.nodeID, .trusted([context]), on: alice.database)
-        try await relate(bob.nodeID, to: alice.nodeID, .trusted([context]), on: bob.database)
+        try await relate(alice.nodeID, to: bob.nodeID, .trusted, on: alice.database)
+        try await relate(bob.nodeID, to: alice.nodeID, .trusted, on: bob.database)
         try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
         try await withKeepTalkingClient(bob.client.context) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(

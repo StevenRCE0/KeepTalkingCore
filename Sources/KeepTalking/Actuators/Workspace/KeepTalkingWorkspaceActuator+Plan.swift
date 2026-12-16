@@ -15,10 +15,9 @@ extension KeepTalkingWorkspaceActuator {
             throw KeepTalkingWorkspacePlanError.contextNotEstablished
         }
         guard
-            try await KeepTalkingNodesActuator.trustCovers(
+            try await KeepTalkingNodesActuator.trusts(
                 from: kt.config.node,
-                to: nodeID,
-                contextID: contextID
+                to: nodeID
             )(kt.database)
         else {
             throw KeepTalkingWorkspacePlanError.nodeNotTrusted(nodeID)

@@ -1,32 +1,32 @@
 import Foundation
 
-/// Receives and reassembles inbound one-time blobs (OTBs) pulled from their
-/// holders. Each transfer gets a private temp directory; each encrypted chunk
-/// is written as its own file (named by chunk index, so ordering and
-/// boundaries are intrinsic). Only a transfer this node is pulling, from the
-/// holder it asked, takes chunks.
-/// Nothing here touches the blob store, blob records, or context attachments —
-/// the bytes stay ciphertext until `KeepTalkingClient` materializes them with
-/// the unsealed key (which also verifies the sender).
-struct KeepTalkingOneTimeBlobWindow: Equatable, Sendable {
-    let fromChunk: Int
-    let count: Int
-}
-
+/// Stores inbound one-time blobs (OTBs) while they're pulled: each transfer
+/// gets a private temp directory and each encrypted chunk its own file, named
+/// by chunk index. The pull itself (holder, windows, retries) is the shared
+/// `KeepTalkingBlobPulls`; this keeps the chunks, says how many of a
+/// transfer's leading chunks are already here, and wakes whoever awaits its
+/// completion. Nothing here touches the blob store, blob records, or context
+/// attachments — the bytes stay ciphertext until `KeepTalkingClient`
+/// materializes them with the unsealed key (which also verifies the sender).
 actor KeepTalkingOneTimeBlobAssembler {
     private struct Transfer {
         let directory: URL
         var receivedIndices: Set<Int> = []
         var expectedChunkCount: Int?
-        var windowSize = 1
-        var requested = 0
         var totalBytes: Int = 0
         var lastActivity: Date = Date()
         var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
 
         var isComplete: Bool {
             guard let expectedChunkCount else { return false }
-            return receivedIndices == Set(0..<expectedChunkCount)
+            return receivedIndices.count == expectedChunkCount
+                && receivedIndices.allSatisfy { (0..<expectedChunkCount).contains($0) }
+        }
+
+        var storedPrefix: Int {
+            var count = 0
+            while receivedIndices.contains(count) { count += 1 }
+            return count
         }
     }
 
@@ -34,7 +34,6 @@ actor KeepTalkingOneTimeBlobAssembler {
     private let maxConcurrentTransfers: Int
     private let maxTransferBytes: Int
     private var transfers: [UUID: Transfer] = [:]
-    private var pulls: [UUID: UUID] = [:]
     private var discarded: Set<UUID> = []
     private static let maxDiscardedTombstones = 4_096
 
@@ -51,106 +50,58 @@ actor KeepTalkingOneTimeBlobAssembler {
         self.maxTransferBytes = maxTransferBytes
     }
 
-    /// Records a chunk of a transfer this node is pulling from `holder`, and
-    /// returns the next window to ask for once enough of the last one arrived.
-    @discardableResult
-    func appendChunk(
-        transferID: UUID,
-        chunkIndex: Int,
-        payload: Data,
-        from holder: UUID
-    ) -> KeepTalkingOneTimeBlobWindow? {
+    /// Gets `transferID` ready to take `chunkCount` chunks and returns how many
+    /// of its leading chunks are already stored, for the pull to start after.
+    /// Nil when it's complete (an empty blob is at once), was discarded, or too
+    /// many transfers are open.
+    func prepare(_ transferID: UUID, chunkCount: Int) -> Int? {
         reapStale()
-        guard pulls[transferID] == holder, var transfer = transfers[transferID],
-            let expected = transfer.expectedChunkCount, (0..<expected).contains(chunkIndex)
-        else { return nil }
-        transfer.lastActivity = Date()
-        guard !transfer.receivedIndices.contains(chunkIndex) else {
-            transfers[transferID] = transfer
-            return nil
-        }
-        guard transfer.totalBytes + payload.count <= maxTransferBytes else {
-            transfers[transferID] = transfer
-            discard(transferID: transferID, error: KeepTalkingOneTimeBlobError.transferTimedOut(transferID))
-            return nil
-        }
-        let chunkURL = transfer.directory.appendingPathComponent(chunkFilename(chunkIndex), isDirectory: false)
-        if (try? payload.write(to: chunkURL, options: .atomic)) != nil {
-            transfer.receivedIndices.insert(chunkIndex)
-            transfer.totalBytes += payload.count
-        }
-        transfers[transferID] = transfer
-        guard !transfer.isComplete else {
-            pulls[transferID] = nil
-            resumeIfComplete(transferID)
-            return nil
-        }
-
-        return nextWindow(transferID)
-    }
-
-    /// Starts pulling `transferID` from `holder`, `chunkCount` chunks asked for
-    /// `window` at a time. Returns the first window, or nil when a pull of it
-    /// is already in flight, it's complete (an empty blob is at once), it was
-    /// discarded, or too many transfers are open.
-    func beginPull(
-        _ transferID: UUID,
-        from holder: UUID,
-        chunkCount: Int,
-        window: Int
-    ) -> KeepTalkingOneTimeBlobWindow? {
-        reapStale()
-        guard !discarded.contains(transferID), pulls[transferID] == nil, transfers[transferID]?.isComplete != true,
+        guard !discarded.contains(transferID), transfers[transferID]?.isComplete != true,
             transfers[transferID] != nil || transfers.count < maxConcurrentTransfers
         else { return nil }
         var transfer = transfers[transferID] ?? makeTransfer(transferID)
         transfer.expectedChunkCount = max(chunkCount, 0)
-        transfer.windowSize = max(window, 1)
-        transfer.requested = 0
         transfer.lastActivity = Date()
         transfers[transferID] = transfer
         guard !transfer.isComplete else {
             resumeIfComplete(transferID)
             return nil
         }
-        pulls[transferID] = holder
 
-        return nextWindow(transferID)
+        return transfer.storedPrefix
     }
 
-    /// Whether `transferID` is being pulled from `holder`.
-    func isPulling(_ transferID: UUID, from holder: UUID) -> Bool {
-        pulls[transferID] == holder
-    }
-
-    /// The pull broke or the holder refused it: drop what it delivered and
-    /// fail the waiters with `error`, so a materialize can pull again.
-    func pullFailed(_ transferID: UUID, error: Error) {
-        pulls[transferID] = nil
-        guard let transfer = transfers.removeValue(forKey: transferID) else { return }
-        try? FileManager.default.removeItem(at: transfer.directory)
-        for (_, continuation) in transfer.waiters { continuation.resume(throwing: error) }
-    }
-
-    /// How many chunks of `transferID` arrived, or nil once it isn't being
-    /// pulled from `holder`.
-    func receivedCount(_ transferID: UUID, from holder: UUID) -> Int? {
-        guard pulls[transferID] == holder else { return nil }
-
-        return transfers[transferID]?.receivedIndices.count
-    }
-
-    /// A window from the first missing chunk, to ask for again after a stall.
-    func resumeWindow(_ transferID: UUID, from holder: UUID) -> KeepTalkingOneTimeBlobWindow? {
-        guard pulls[transferID] == holder, var transfer = transfers[transferID],
-            let expected = transfer.expectedChunkCount,
-            let first = (0..<expected).first(where: { !transfer.receivedIndices.contains($0) })
-        else { return nil }
-        let count = min(transfer.windowSize, expected - first)
-        transfer.requested = max(transfer.requested, first + count)
+    /// Writes chunks the pull handed on, and wakes the waiters once all are in.
+    func store(_ transferID: UUID, _ chunks: [(index: Int, data: Data)]) {
+        guard !chunks.isEmpty, var transfer = transfers[transferID],
+            let expected = transfer.expectedChunkCount
+        else { return }
+        transfer.lastActivity = Date()
+        for chunk in chunks
+        where (0..<expected).contains(chunk.index) && !transfer.receivedIndices.contains(chunk.index) {
+            guard transfer.totalBytes + chunk.data.count <= maxTransferBytes else {
+                transfers[transferID] = transfer
+                discard(transferID: transferID, error: KeepTalkingOneTimeBlobError.transferTimedOut(transferID))
+                return
+            }
+            let chunkURL = transfer.directory.appendingPathComponent(chunkFilename(chunk.index), isDirectory: false)
+            if (try? chunk.data.write(to: chunkURL, options: .atomic)) != nil {
+                transfer.receivedIndices.insert(chunk.index)
+                transfer.totalBytes += chunk.data.count
+            }
+        }
         transfers[transferID] = transfer
+        resumeIfComplete(transferID)
+    }
 
-        return .init(fromChunk: first, count: count)
+    /// The pull broke or the holder refused it: fail the waiters with `error`,
+    /// so a materialize can pull again from the chunks already here.
+    func pullFailed(_ transferID: UUID, error: Error) {
+        guard var transfer = transfers[transferID] else { return }
+        let waiters = transfer.waiters
+        transfer.waiters = [:]
+        transfers[transferID] = transfer
+        for (_, continuation) in waiters { continuation.resume(throwing: error) }
     }
 
     /// Discards transfers idle beyond the bound so an abandoned/unreferenced OTB
@@ -211,7 +162,6 @@ actor KeepTalkingOneTimeBlobAssembler {
     /// waiters.
     func discard(transferID: UUID, error: Error? = nil) {
         rememberDiscarded(transferID)
-        pulls[transferID] = nil
         guard let transfer = transfers.removeValue(forKey: transferID) else { return }
         try? FileManager.default.removeItem(at: transfer.directory)
         let failure = error ?? KeepTalkingOneTimeBlobError.transferTimedOut(transferID)
@@ -248,20 +198,6 @@ actor KeepTalkingOneTimeBlobAssembler {
         transfer.waiters = [:]
         transfers[transferID] = transfer
         for (_, continuation) in waiters { continuation.resume() }
-    }
-
-    private func nextWindow(_ transferID: UUID) -> KeepTalkingOneTimeBlobWindow? {
-        guard var transfer = transfers[transferID], let expected = transfer.expectedChunkCount else { return nil }
-        let outstanding = max(transfer.requested - transfer.receivedIndices.count, 0)
-        guard transfer.requested < expected, outstanding * 2 <= transfer.windowSize else { return nil }
-        let window = KeepTalkingOneTimeBlobWindow(
-            fromChunk: transfer.requested,
-            count: min(transfer.windowSize - outstanding, expected - transfer.requested)
-        )
-        transfer.requested += window.count
-        transfers[transferID] = transfer
-
-        return window
     }
 
     private func chunkFilename(_ index: Int) -> String {

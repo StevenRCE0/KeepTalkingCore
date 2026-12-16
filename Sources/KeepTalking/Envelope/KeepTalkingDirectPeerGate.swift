@@ -19,7 +19,7 @@ extension KeepTalkingEnvelopeKind {
                 .oneTimeBlob, .oneTimeBlobChunk:
                 return .anyTrusted
             case .ownedContextJoinRequest, .ownedContextJoinBundle, .directTransactionSync, .ownedDeviceState,
-                .ownedDeviceManage:
+                .ownedDeviceManage, .ownedDeviceApproval:
                 return .ownerOnly
             case .message, .attachment, .node, .nodeStatus, .encryptedNodeStatus, .contextSync,
                 .encryptedAgentTurnContinuationResponse, .p2pPresence,

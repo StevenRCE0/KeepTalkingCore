@@ -20,7 +20,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .pending
+            relationship: .seen
         )
         try await relation.save(on: store.database)
         let alias = KeepTalkingMapping(
@@ -55,8 +55,8 @@ struct NodeRelationAliasRelationTests {
         #expect(!stored.applicable(in: unrelated))
         #expect(!stored.applicable(in: nil))
 
-        #expect(relation.relationship.allowsGrantStaging(context: approved))
-        #expect(!relation.relationship.allows(context: approved))
+        #expect(KeepTalkingRelationEligibility.grantStaging.admits(relation.relationship))
+        #expect(!KeepTalkingRelationEligibility.trustedOnly.admits(relation.relationship))
     }
 
     @Test("deleting a node relation cascades to alias grants")
@@ -71,7 +71,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
         let alias = KeepTalkingMapping(
@@ -109,7 +109,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .pending
+            relationship: .seen
         )
         try await relation.save(on: store.database)
 
@@ -144,7 +144,7 @@ struct NodeRelationAliasRelationTests {
             )(store.database).isEmpty
         )
 
-        relation.relationship = .trusted([context])
+        relation.relationship = .trusted
         try await relation.save(on: store.database)
         #expect(
             try await KeepTalkingNodesActuator.grantedNodeIDs(
@@ -181,7 +181,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
 
@@ -274,7 +274,7 @@ struct NodeRelationAliasRelationTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
 
@@ -302,31 +302,10 @@ struct NodeRelationAliasRelationTests {
             )(store.database) == .all
         )
 
-        relation.relationship = .trusted([context])
-        try await relation.save(on: store.database)
-        let restrictedScopes = try await KeepTalkingNodesActuator.grantedAliasScopes(
-            forAlias: tagID,
-            node: owner
-        )(store.database)
-        guard case .contexts(let restrictedContexts)? = restrictedScopes[recipientID] else {
-            Issue.record("Expected trust to restrict the effective alias scope")
-            return
-        }
-        #expect(restrictedContexts == [context])
-        #expect(
-            try await KeepTalkingActionsActuator.allowedActionScope(
-                node: recipient,
-                action: action,
-                context: otherContext
-            )(store.database) == nil
-        )
-
-        relation.relationship = .trustedInAllContext
-        try await relation.save(on: store.database)
         let duplicateRelation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trusted([otherContext])
+            relationship: .trusted
         )
         try await duplicateRelation.save(on: store.database)
         try await KeepTalkingNodeRelationAliasRelation(

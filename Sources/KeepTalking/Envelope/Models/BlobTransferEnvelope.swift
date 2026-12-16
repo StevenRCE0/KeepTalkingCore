@@ -76,6 +76,14 @@ extension KeepTalkingBlobChunkEnvelope: KeepTalkingEnvelope {
     public var transportContextID: UUID? { context }
 }
 
+extension KeepTalkingBlobChunkEnvelope: KeepTalkingBinaryBodyEnvelope {
+    var body: Data { data }
+
+    func withBody(_ body: Data) -> Self {
+        Self(context: context, sender: sender, recipient: recipient, item: item, offset: offset, data: body)
+    }
+}
+
 extension KeepTalkingEnvelopeAsyncHandlers {
     /// Blob negotiation never surfaces as an applied envelope.
     mutating func registerBlobTransferHandlers(for client: KeepTalkingClient) {

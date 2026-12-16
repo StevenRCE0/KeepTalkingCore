@@ -54,7 +54,7 @@ extension KeepTalkingIrohTransportHost {
     /// Acts on the last of a burst of changes, once they settle.
     private func noteNetworkChange(_ reason: String) {
         let change = state.withLockedValue { state -> Int? in
-            guard !state.isShutDown, state.endpoint != nil else { return nil }
+            guard !state.isShutDown, state.endpoint != nil || !state.networkObservers.isEmpty else { return nil }
             state.networkChanges += 1
             return state.networkChanges
         }
@@ -65,7 +65,15 @@ extension KeepTalkingIrohTransportHost {
         }
     }
 
+    func observeNetworkChanges(_ id: UUID, _ observer: (@Sendable () async -> Void)?) {
+        state.withLockedValue { $0.networkObservers[id] = observer }
+    }
+
     private func recoverFromNetworkChange(_ change: Int, reason: String) async {
+        let observers = state.withLockedValue { state in
+            state.isShutDown || state.networkChanges != change ? [] : Array(state.networkObservers.values)
+        }
+        for observer in observers { Task { await observer() } }
         let recovery = state.withLockedValue { state -> (Endpoint, AsyncStream<Void>.Continuation?)? in
             guard !state.isShutDown, state.networkChanges == change, let endpoint = state.endpoint else {
                 return nil

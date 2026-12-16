@@ -380,7 +380,7 @@ extension KeepTalkingMessagingActuator {
         try await KeepTalkingNodeRelation.firstOrCreate(
             from: try node.requireID(),
             to: nodeID,
-            initial: .pending,
+            initial: .seen,
             on: database
         )
     }

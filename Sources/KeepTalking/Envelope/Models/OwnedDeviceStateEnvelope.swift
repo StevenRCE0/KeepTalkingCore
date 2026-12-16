@@ -22,6 +22,7 @@ public struct KeepTalkingOwnedDeviceState: Codable, Sendable {
     public let trustedNodes: [TrustedNode]
     public let grants: [Grant]
     public let alias: KeepTalkingSharedAlias?
+    public var deviceWakeHandles: [KeepTalkingPushWakeHandle]?
 }
 
 extension KeepTalkingOwnedDeviceState: KeepTalkingEnvelope {

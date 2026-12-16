@@ -114,6 +114,10 @@ extension KeepTalkingNodesActuator {
             recoverAttachmentsInBackground(kt, with: peer, generation: generation)
         }
         guard maintenanceIsActive(kt, generation) else { return }
+        if !peers.isEmpty {
+            await KeepTalkingWorkspaceActuator.reconcileWorkspaceStages()(kt.context)
+            guard maintenanceIsActive(kt, generation) else { return }
+        }
         await KeepTalkingVoiceActuator.sweepStaleVoiceCalls()(kt.context)
     }
 

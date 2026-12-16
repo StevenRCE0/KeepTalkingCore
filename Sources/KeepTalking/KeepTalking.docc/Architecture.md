@@ -29,7 +29,7 @@ Bringing the transport up and registering local action executors are deliberatel
 
 Thirty-five files under `ClientControllers/` each declare a single `extension KeepTalkingClient` for one concern: messaging, message pagination, threads, thread workspaces, mappings, nodes, node aliases, action calls, action cancellation, action catalogs, sealed call parameters, agent turn continuations, context sync, transcript sync, context maintenance, peer invites, blobs, one-time blobs, the outbox, push wake, staged files, side notes, semantic memory, voice, and the AI controller.
 
-They are extensions rather than separate objects on purpose: each controller reaches the client's state directly. Action calls are the exception. Their bookkeeping — pending continuations, received results, in-flight task handles, caller identity — lives in the identity's ``KeepTalkingActionRuntime`` beside the executors, because calls arrive over direct peer links and complete without any conversation's client. What the controllers add on top are the public value types the host actually handles: ``KeepTalkingAgentRunSnapshot``, ``KeepTalkingAgentTurnSuspension``, ``KeepTalkingActionSummary``, ``KeepTalkingNodeTrustScope``, and their peers.
+They are extensions rather than separate objects on purpose: each controller reaches the client's state directly. Action calls are the exception. Their bookkeeping — pending continuations, received results, in-flight task handles, caller identity — lives in the identity's ``KeepTalkingActionRuntime`` beside the executors, because calls arrive over direct peer links and complete without any conversation's client. What the controllers add on top are the public value types the host actually handles: ``KeepTalkingAgentRunSnapshot``, ``KeepTalkingAgentTurnSuspension``, ``KeepTalkingActionSummary``, ``KeepTalkingRelationship``, and their peers.
 
 ### Services
 
@@ -189,7 +189,7 @@ The consequence for the model is one vocabulary and one path. Handles name files
 - ``KeepTalkingAgentTurnResumption``
 - ``KeepTalkingActionSummary``
 - ``KeepTalkingActionCallActivity``
-- ``KeepTalkingNodeTrustScope``
+- ``KeepTalkingRelationship``
 - ``KeepTalkingMessagePageDirection``
 
 ### Domain Models

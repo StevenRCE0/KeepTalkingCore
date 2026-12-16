@@ -5,6 +5,7 @@ import Foundation
 extension KeepTalkingTransferActuator {
     static let maxBlobChunksPerPull = 16
     static let blobStallCheck: Duration = .seconds(2)
+    static let stalledHolderGrace: Duration = .milliseconds(1500)
 
     @KeepTalkingOperation
     private static func upsertBlobRecord(
@@ -299,21 +300,47 @@ extension KeepTalkingTransferActuator {
                 }
                 continue
             }
-            let partial = partialByteCount(kt, blobID: blobID)
-            let offset = partial < offer.byteCount ? partial : 0
-            guard let window = await kt.blobPulls.begin(blobID, offer: offer, from: holder, offset: offset) else {
+            guard await kt.blobPulls.recentlyStalled(blobID, on: holder) else {
+                await beginPull(kt, blobID, offer: offer, from: holder, in: contextID)
                 continue
             }
-            if offset == 0 { try? kt.blobStore.removePartial(blobID: blobID) }
-            requestBlobWindow(kt, offer.item, window, from: holder, in: contextID)
-            watchBlobPull(kt, blobID, item: offer.item, from: holder, in: contextID)
+            kt.client.trackBackgroundTask { [weak client = kt.client] in
+                try? await Task.sleep(for: stalledHolderGrace)
+                guard !Task.isCancelled, let kt = client?.context else { return }
+                await beginPull(kt, blobID, offer: offer, from: holder, in: contextID)
+            }
         }
+    }
+
+    private static func beginPull(
+        _ kt: KeepTalkingClientContext,
+        _ blobID: String,
+        offer: KeepTalkingBlobTransferEnvelope.Offered,
+        from holder: UUID,
+        in contextID: UUID
+    ) async {
+        let chunkSize = KeepTalkingAttachmentPulls.chunkSize
+        let partial = partialByteCount(kt, blobID: blobID)
+        let resumable = partial < offer.byteCount && partial % chunkSize == 0
+        let received = resumable ? partial / chunkSize : 0
+        guard
+            let window = await kt.blobPulls.begin(
+                blobID,
+                info: offer,
+                from: holder,
+                total: KeepTalkingAttachmentPulls.chunkCount(offer.byteCount),
+                received: received
+            )
+        else { return }
+        if received == 0 { try? kt.blobStore.removePartial(blobID: blobID) }
+        requestBlobWindow(kt, offer.item, window, from: holder, in: contextID)
+        watchBlobPull(kt, blobID, item: offer.item, from: holder, in: contextID)
     }
 
     private static func requestBlobWindow(
         _ kt: KeepTalkingClientContext,
         _ item: KeepTalkingBlobTransferEnvelope.Item,
-        _ window: KeepTalkingBlobPullTracker.Window,
+        _ window: KeepTalkingAttachmentPulls.Window,
         from holder: UUID,
         in contextID: UUID
     ) {
@@ -323,7 +350,7 @@ extension KeepTalkingTransferActuator {
                     context: contextID,
                     sender: kt.config.node,
                     recipient: holder,
-                    step: .pull(item, offset: window.offset, count: window.count)
+                    step: .pull(item, offset: window.first * KeepTalkingAttachmentPulls.chunkSize, count: window.count)
                 )
             )(kt)
         } catch {
@@ -343,7 +370,11 @@ extension KeepTalkingTransferActuator {
                 try? await Task.sleep(for: blobStallCheck)
                 guard let kt = client?.context else { return }
                 switch await kt.blobPulls.checkStall(blobID, from: holder) {
-                    case nil, .gaveUp?:
+                    case nil:
+                        return
+                    case .gaveUp?:
+                        kt.client.debug("blob pull gave up blob=\(blobID) holder=\(holder.uuidString.prefix(8))")
+                        try? await announceWantedBlobs([blobID], in: contextID)(kt)
                         return
                     case .moving?:
                         continue
@@ -391,7 +422,7 @@ extension KeepTalkingTransferActuator {
             let first = max(offset, 0)
             try handle.seek(toOffset: UInt64(first))
             for index in 0..<min(max(count, 0), maxBlobChunksPerPull) {
-                guard let data = try handle.read(upToCount: KeepTalkingBlobPullTracker.chunkSize), !data.isEmpty
+                guard let data = try handle.read(upToCount: KeepTalkingAttachmentPulls.chunkSize), !data.isEmpty
                 else { return }
                 try sendEnvelope(
                     KeepTalkingBlobChunkEnvelope(
@@ -399,7 +430,7 @@ extension KeepTalkingTransferActuator {
                         sender: kt.config.node,
                         recipient: requester,
                         item: item,
-                        offset: first + index * KeepTalkingBlobPullTracker.chunkSize,
+                        offset: first + index * KeepTalkingAttachmentPulls.chunkSize,
                         data: data
                     )
                 )(kt)
@@ -419,15 +450,20 @@ extension KeepTalkingTransferActuator {
         guard chunk.sender != kt.config.node, chunk.recipient == kt.config.node,
             case .attachment(let blobID) = chunk.item
         else { return }
+        let chunkSize = KeepTalkingAttachmentPulls.chunkSize
+        guard chunk.offset >= 0, chunk.offset % chunkSize == 0,
+            let offer = await kt.blobPulls.info(blobID, from: chunk.sender),
+            chunk.data.count == KeepTalkingAttachmentPulls.chunkLength(chunk.offset / chunkSize, of: offer.byteCount)
+        else { return }
         let store = kt.blobStore
-        let receipt: KeepTalkingBlobPullTracker.Receipt?
+        let receipt: KeepTalkingAttachmentPulls.Receipt?
         do {
             receipt = try await kt.blobPulls.receive(
                 blobID,
-                offset: chunk.offset,
+                index: chunk.offset / chunkSize,
                 data: chunk.data,
                 from: chunk.sender
-            ) { data in
+            ) { _, data in
                 try store.appendPartial(data: data, blobID: blobID)
             }
         } catch {
@@ -437,19 +473,22 @@ extension KeepTalkingTransferActuator {
         guard let receipt else { return }
         do {
             guard !receipt.isComplete else {
-                try await storeReceivedBlob(kt, blobID, offer: receipt.offer)
+                try await storeReceivedBlob(kt, blobID, offer: receipt.info)
                 return
             }
+            let byteCount = receipt.info.byteCount
+            let received = min(receipt.received * chunkSize, byteCount)
+            let previous = min(receipt.previous * chunkSize, byteCount)
             try await upsertBlobRecord(
                 blobID: blobID,
                 relativePath: nil,
                 availability: .partial,
-                mimeType: receipt.offer.mimeType ?? "application/octet-stream",
-                byteCount: receipt.offer.byteCount,
-                receivedBytes: receipt.received
+                mimeType: receipt.info.mimeType ?? "application/octet-stream",
+                byteCount: byteCount,
+                receivedBytes: received
             )(kt)
-            let step = max(KeepTalkingBlobPullTracker.chunkSize, receipt.offer.byteCount / 100)
-            if receipt.previous == 0 || receipt.received / step != receipt.previous / step {
+            let step = max(chunkSize, byteCount / 100)
+            if previous == 0 || received / step != previous / step {
                 kt.client.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
             }
             if let next = receipt.next {

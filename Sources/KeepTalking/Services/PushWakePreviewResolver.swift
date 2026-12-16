@@ -202,7 +202,9 @@ public enum KeepTalkingPushWakePreviewResolver {
 public enum KeepTalkingPushWakeActionResolver {
     public static func resolveNotification(
         _ payload: KeepTalkingPushWakeActionPayload,
-        on database: any Database
+        localNodeID: UUID,
+        on database: any Database,
+        keychain: any KeepTalkingKeychainStore
     ) async throws -> KeepTalkingResolvedPushWakeAction? {
         let mappings = try await KeepTalkingMapping.query(on: database)
             .filter(\.$deletedAt == nil)
@@ -216,8 +218,16 @@ public enum KeepTalkingPushWakeActionResolver {
             .first()?
             .wakeDescription
             ?? payload.actionID.uuidString.lowercased()
-
-        actionDescription = "Request to run \(actionDescription)"
+        let parameters = await callParameters(
+            of: payload,
+            localNodeID: localNodeID,
+            on: database,
+            keychain: keychain
+        )
+        actionDescription =
+            (["Request to run \(actionDescription)"]
+            + KeepTalkingActionsActuator.ordered(parameters).map { "\($0.key): \($0.value)" })
+            .joined(separator: "\n")
 
         return KeepTalkingResolvedPushWakeAction(
             title: callerLabel,
@@ -226,6 +236,57 @@ public enum KeepTalkingPushWakeActionResolver {
             callerNodeID: payload.senderNodeID,
             callerResolution: callerResolution,
             conversation: lookup.resolve(.context(payload.contextID))
+        )
+    }
+
+    private static func callParameters(
+        of payload: KeepTalkingPushWakeActionPayload,
+        localNodeID: UUID,
+        on database: any Database,
+        keychain: any KeepTalkingKeychainStore
+    ) async -> [String: String] {
+        guard
+            case .agentTurnContinuation(_, _, _, _, let sealed, _) = payload.card?.type,
+            let opened = try? await KeepTalkingCryptoActuator.decryptAsymmetricPayload(
+                KeepTalkingAsymmetricCipherEnvelope(
+                    senderNodeID: payload.senderNodeID,
+                    recipientNodeID: localNodeID,
+                    ciphertext: sealed
+                ),
+                expectedSenderNodeID: payload.senderNodeID,
+                localNodeID: localNodeID,
+                remoteNodeID: payload.senderNodeID,
+                keychain: keychain,
+                purpose: "action-call-request"
+            )(database),
+            let request = try? JSONDecoder().decode(KeepTalkingActionCallRequest.self, from: opened)
+        else { return [:] }
+
+        return KeepTalkingActionsActuator.clippedParameters(request.call.arguments)
+    }
+
+    public static func resolveApproval(
+        _ ask: KeepTalkingApprovalAsk,
+        on database: any Database
+    ) async throws -> KeepTalkingResolvedPushWakeAction {
+        let mappings = try await KeepTalkingMapping.query(on: database)
+            .filter(\.$deletedAt == nil)
+            .all()
+        let lookup = KeepTalkingAliasLookup(mappings: mappings)
+        let callerResolution = lookup.resolve(.node(ask.callerNodeID), in: ask.contextID)
+        let hostLabel = lookup.resolve(.node(ask.hostNodeID), in: ask.contextID).primary()
+        let parameters = KeepTalkingActionsActuator.ordered(ask.parameters)
+            .map { "\($0.key): \($0.value)" }
+        let body = (["Request to run \(ask.actionDescription) on \(hostLabel)"] + parameters)
+            .joined(separator: "\n")
+
+        return KeepTalkingResolvedPushWakeAction(
+            title: callerResolution.primary(),
+            body: body,
+            contextID: ask.contextID,
+            callerNodeID: ask.callerNodeID,
+            callerResolution: callerResolution,
+            conversation: lookup.resolve(.context(ask.contextID))
         )
     }
 }

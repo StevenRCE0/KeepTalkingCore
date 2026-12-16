@@ -107,7 +107,7 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
 
     func send(_ envelope: any KeepTalkingEnvelope) throws {
         guard isAttached else { throw KeepTalkingTransportError.notAttached }
-        let packet = try JSONEncoder().encode(KeepTalkingEnvelopePacket(envelope))
+        let packet = try KeepTalkingEnvelopePacket.encode(envelope)
         do {
             try host.publish(
                 .envelope,
@@ -231,11 +231,10 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
             events(.frame(opened))
             return
         }
-        guard let packet = try? JSONDecoder().decode(KeepTalkingEnvelopePacket.self, from: opened) else {
+        guard let envelope = try? KeepTalkingEnvelopePacket.decode(opened) else {
             log("undecodable envelope packet")
             return
         }
-        let envelope = packet.envelope
         if let inner = envelope.transportContextID, inner != room.contextID {
             log("dropped envelope for another context")
             return

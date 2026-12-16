@@ -730,6 +730,7 @@ extension KeepTalkingIrohTransportHost {
         var path: String?
         var pathSatisfied = true
         var networkChanges = 0
+        var networkObservers: [UUID: @Sendable () async -> Void] = [:]
         var droppedFrames = 0
         var events: [KeepTalkingIrohInstruments.Event] = []
         var nextEventID = 0

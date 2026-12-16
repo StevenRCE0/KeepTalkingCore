@@ -26,8 +26,7 @@ extension KeepTalkingNodesActuator {
         let alreadyTrusted =
             try await KeepTalkingActionsActuator.preferredTrustedRelation(
                 from: hostNodeID,
-                to: toNodeID,
-                allowing: context
+                to: toNodeID
             )(database) != nil
 
         if !alreadyTrusted {
@@ -72,7 +71,6 @@ extension KeepTalkingNodesActuator {
         let relations = try await KeepTalkingActionsActuator.trustedRelations(
             from: hostNodeID,
             to: fromNodeID,
-            allowing: context,
             eligibility: eligibility
         )(database)
         let grants = try await aliasGrants(
@@ -172,9 +170,8 @@ extension KeepTalkingNodesActuator {
         for grant in grants {
             guard
                 let relation = relationByID[grant.$relation.id],
-                let effectiveScope = grant.approvingContext?.restricted(
-                    to: relation.relationship
-                )
+                relation.relationship.isTrustedOrOwner,
+                let effectiveScope = grant.approvingContext
             else {
                 continue
             }
@@ -322,29 +319,6 @@ extension Optional where Wrapped == KeepTalkingNodeRelationApprovingContext {
                 return .all
             case (.contexts(let lhs), .contexts(let rhs)):
                 return .contexts(Array(Set(lhs + rhs)))
-        }
-    }
-}
-
-extension KeepTalkingNodeRelationApprovingContext {
-    fileprivate func restricted(
-        to relationship: KeepTalkingRelationship
-    ) -> KeepTalkingNodeRelationApprovingContext? {
-        switch self {
-            case .all:
-                switch relationship {
-                    case .owner, .trustedInAllContext:
-                        return .all
-                    case .trusted(let contexts):
-                        return contexts.isEmpty ? nil : .contexts(contexts)
-                    case .pending:
-                        return nil
-                }
-            case .contexts(let contexts):
-                let allowed = contexts.filter {
-                    relationship.allows(context: $0)
-                }
-                return allowed.isEmpty ? nil : .contexts(allowed)
         }
     }
 }

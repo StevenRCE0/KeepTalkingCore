@@ -35,28 +35,6 @@ extension KeepTalkingActionsActuator {
         )(kt.database)
     }
 
-    @KeepTalkingOperation(.public)
-    private static func isNodeAuthorizedToGrantAction(
-        _ kt: KeepTalkingClientContext,
-        node: KeepTalkingNode,
-        context: KeepTalkingContext?
-    ) async throws -> Bool {
-        let nodeID = try node.requireID()
-        if nodeID == kt.config.node {
-            return true
-        }
-
-        let selfNode = try await KeepTalkingNodesActuator.getCurrentNodeInstance()(kt)
-        let relations = try await selfNode.$outgoingNodeRelations
-            .query(on: kt.localStore.database)
-            .filter(\.$to.$id == nodeID)
-            .all()
-
-        return relations.contains { relation in
-            relation.allows(context: context)
-        }
-    }
-
     @KeepTalkingOperation
     private static func grantedActions(
         _ kt: KeepTalkingClientContext,

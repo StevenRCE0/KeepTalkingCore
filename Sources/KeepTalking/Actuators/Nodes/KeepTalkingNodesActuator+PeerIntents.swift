@@ -13,7 +13,7 @@ extension KeepTalkingNodesActuator {
         _ = try await KeepTalkingNodeRelation.firstOrCreate(
             from: hostNodeID,
             to: nodeID,
-            initial: .pending,
+            initial: .seen,
             on: database
         )
         _ = try await KeepTalkingPeerIntent.firstOrCreate(
@@ -77,17 +77,11 @@ extension KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation(.public)
-    private static func trustCovers(
+    private static func trusts(
         _ database: any Database,
         from fromNodeID: UUID,
-        to toNodeID: UUID,
-        contextID: UUID
+        to toNodeID: UUID
     ) async throws -> Bool {
-        let context = try await KeepTalkingContextActuator.requireContext(contextID)(database)
-        return try await KeepTalkingActionsActuator.preferredTrustedRelation(
-            from: fromNodeID,
-            to: toNodeID,
-            allowing: context
-        )(database) != nil
+        try await KeepTalkingActionsActuator.preferredTrustedRelation(from: fromNodeID, to: toNodeID)(database) != nil
     }
 }

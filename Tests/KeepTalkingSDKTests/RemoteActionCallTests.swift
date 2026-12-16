@@ -20,12 +20,12 @@ struct RemoteActionCallTests {
         let first = try KeepTalkingNodeRelation(
             from: owner,
             to: caller,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         let second = try KeepTalkingNodeRelation(
             from: owner,
             to: caller,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await first.save(on: store.database)
         try await second.save(on: store.database)
@@ -41,8 +41,7 @@ struct RemoteActionCallTests {
         )
         let preferredRelation = try await KeepTalkingActionsActuator.preferredTrustedRelation(
             from: ownerID,
-            to: callerID,
-            allowing: context
+            to: callerID
         )(store.database)
         let preferred = try #require(preferredRelation)
         let granted = try #require(
@@ -113,14 +112,14 @@ struct RemoteActionCallTests {
         let relation = try KeepTalkingNodeRelation(
             from: localNode,
             to: remoteNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await relation.save(on: localStore.database)
 
         let reverseRelation = try KeepTalkingNodeRelation(
             from: remoteNode,
             to: localNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await reverseRelation.save(on: localStore.database)
 
@@ -130,7 +129,7 @@ struct RemoteActionCallTests {
             nodeRelations: [
                 KeepTalkingNodeRelationStatus(
                     toNodeID: localNodeID,
-                    relationship: .trusted([context]),
+                    relationship: .trusted,
                     actions: [
                         KeepTalkingAdvertisedAction(
                             actionID: actionID,
@@ -289,7 +288,7 @@ struct RemoteActionCallTests {
         let trustedRelation = try KeepTalkingNodeRelation(
             from: localNode,
             to: remoteNode,
-            relationship: .trusted([trustedContext])
+            relationship: .trusted
         )
         try await trustedRelation.save(on: localStore.database)
 
@@ -299,7 +298,7 @@ struct RemoteActionCallTests {
             nodeRelations: [
                 KeepTalkingNodeRelationStatus(
                     toNodeID: localNodeID,
-                    relationship: .trusted([grantedContext]),
+                    relationship: .trusted,
                     actions: [
                         KeepTalkingAdvertisedAction(
                             actionID: actionID,
@@ -399,7 +398,7 @@ struct RemoteActionCallTests {
         let targetRelation = try KeepTalkingNodeRelation(
             from: ownedHostNode,
             to: targetNode,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await targetRelation.save(on: localStore.database)
 
@@ -463,14 +462,14 @@ struct RemoteActionCallTests {
         let trustedRemoteRelation = try KeepTalkingNodeRelation(
             from: localNode,
             to: remoteNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await trustedRemoteRelation.save(on: localStore.database)
 
         let reverseRelation = try KeepTalkingNodeRelation(
             from: remoteNode,
             to: localNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await reverseRelation.save(on: localStore.database)
 
@@ -480,7 +479,7 @@ struct RemoteActionCallTests {
             nodeRelations: [
                 KeepTalkingNodeRelationStatus(
                     toNodeID: localNodeID,
-                    relationship: .trusted([context]),
+                    relationship: .trusted,
                     actions: [
                         KeepTalkingAdvertisedAction(
                             actionID: actionID,
@@ -545,7 +544,7 @@ struct RemoteActionCallTests {
         let relation = try KeepTalkingNodeRelation(
             from: remote,
             to: local,
-            relationship: .trusted([firstContext, secondContext])
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
 
@@ -585,7 +584,7 @@ struct RemoteActionCallTests {
                             : [
                                 KeepTalkingNodeRelationStatus(
                                     toNodeID: try local.requireID(),
-                                    relationship: .trusted([context]),
+                                    relationship: .trusted,
                                     actions: actions
                                 )
                             ]
@@ -643,7 +642,7 @@ struct RemoteActionCallTests {
         let relation = try KeepTalkingNodeRelation(
             from: owner,
             to: recipient,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await relation.save(on: store.database)
         let action = try await KeepTalkingActionsActuator.registerAction(
@@ -705,14 +704,14 @@ struct RemoteActionCallTests {
         let grantedRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: grantedNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await grantedRelation.save(on: localStore.database)
 
         let otherRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: otherNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await otherRelation.save(on: localStore.database)
 
@@ -753,7 +752,7 @@ struct RemoteActionCallTests {
         #expect(!otherAuthorized)
     }
 
-    @Test("action authorization prefers a trusted relation over a stale pending relation")
+    @Test("action authorization prefers a trusted relation over a stale seen relation")
     func actionAuthorizationPrefersTrustedRelationOverPendingRelation()
         async throws
     {
@@ -775,14 +774,14 @@ struct RemoteActionCallTests {
         let pendingRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: targetNode,
-            relationship: .pending
+            relationship: .seen
         )
         try await pendingRelation.save(on: localStore.database)
 
         let trustedRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: targetNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await trustedRelation.save(on: localStore.database)
 
@@ -814,7 +813,7 @@ struct RemoteActionCallTests {
         #expect(isAuthorized)
     }
 
-    @Test("grant action permission prefers a trusted relation over a stale pending relation")
+    @Test("grant action permission prefers a trusted relation over a stale seen relation")
     func grantActionPermissionPrefersTrustedRelationOverPendingRelation()
         async throws
     {
@@ -842,14 +841,14 @@ struct RemoteActionCallTests {
         let pendingRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: targetNode,
-            relationship: .pending
+            relationship: .seen
         )
         try await pendingRelation.save(on: localStore.database)
 
         let trustedRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: targetNode,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await trustedRelation.save(on: localStore.database)
 
@@ -889,7 +888,7 @@ struct RemoteActionCallTests {
         }
     }
 
-    @Test("grant action permission accepts context scoped trust for context grants")
+    @Test("grant action permission lets a trusted node be granted one context")
     func grantActionPermissionAcceptsContextScopedTrustForContextGrants()
         async throws
     {
@@ -917,7 +916,7 @@ struct RemoteActionCallTests {
         let trustedRelation = try KeepTalkingNodeRelation(
             from: ownerNode,
             to: targetNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         )
         try await trustedRelation.save(on: localStore.database)
 
@@ -951,7 +950,7 @@ struct RemoteActionCallTests {
         }
     }
 
-    @Test("a staged action grant on a pending relation activates once trusted")
+    @Test("a staged action grant for a seen node activates once trusted")
     func stagedActionGrantOnPendingRelationActivatesOnceTrusted() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let ownerNode = KeepTalkingNode(id: UUID())
@@ -991,7 +990,7 @@ struct RemoteActionCallTests {
                 .filter(\.$to.$id, .equal, targetNodeID)
                 .first()
         )
-        #expect(relation.relationship == .pending)
+        #expect(relation.relationship == .seen)
         #expect(
             try await KeepTalkingNodesActuator.peerIntents(in: contextID)(store.database).map(\.nodeID)
                 == [targetNodeID]
@@ -1014,7 +1013,7 @@ struct RemoteActionCallTests {
         )(store.database)
         #expect(!authorizedBeforeTrust)
 
-        relation.relationship = .trusted([context])
+        relation.relationship = .trusted
         try await relation.save(on: store.database)
 
         let authorizedAfterTrust = try await KeepTalkingActionsActuator.isActionGrantedToNode(
@@ -1140,7 +1139,7 @@ struct RemoteActionCallTests {
         let relation = try KeepTalkingNodeRelation(
             from: selfNode,
             to: callerNode,
-            relationship: .trusted([KeepTalkingContext(id: contextID)])
+            relationship: .trusted
         )
         try await relation.save(on: localStore.database)
 

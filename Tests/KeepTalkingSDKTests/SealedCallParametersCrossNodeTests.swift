@@ -123,7 +123,7 @@ struct SealedCallParametersCrossNodeTests {
         // with explicit, well-separated creation times so "newest" is deterministic.
         func mintHostRelation(createdAt: Date) async throws -> String {
             let relation = try KeepTalkingNodeRelation(
-                from: host.node, to: caller.node, relationship: .trustedInAllContext
+                from: host.node, to: caller.node, relationship: .trusted
             )
             try await relation.save(on: host.store.database)
             let relationID = try #require(relation.id)

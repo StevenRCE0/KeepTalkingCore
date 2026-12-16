@@ -2,7 +2,7 @@ import Foundation
 import NIOConcurrencyHelpers
 
 /// Coordinates pending and in-flight action calls, action-call acknowledgements
-/// (including early-arrival buffering), and cancellations.
+/// (including early-arrival buffering), approvals, and cancellations.
 final class ActionCallStateCoordinator: Sendable {
     enum IncomingDecision: Sendable {
         case cancelledBeforeArrival
@@ -26,6 +26,10 @@ final class ActionCallStateCoordinator: Sendable {
         var completedIncoming = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
         var incomingCallers: [UUID: UUID] = [:]
         var cancelledBeforeArrival = BoundedMap<UUID, UUID>(capacity: 256)
+        var awaitingApproval: [UUID: [String: String]] = [:]
+        var approvalWaiters: [UUID: CheckedContinuation<Bool?, Never>] = [:]
+        var earlyApprovals: [UUID: Bool?] = [:]
+        var settledApprovals = BoundedMap<UUID, Void>(capacity: 256)
     }
 
     private let state = NIOLockedValueBox(State())
@@ -204,6 +208,68 @@ final class ActionCallStateCoordinator: Sendable {
             state.cancelledBeforeArrival.set(canceller, forKey: targetID)
             return "recorded-before-arrival"
         }
+    }
+
+    // MARK: - Incoming approval
+
+    func openApproval(requestID: UUID, parameters: [String: String] = [:]) {
+        state.withLockedValue { $0.awaitingApproval[requestID] = parameters }
+    }
+
+    func closeApproval(requestID: UUID) {
+        state.withLockedValue { state in
+            state.awaitingApproval[requestID] = nil
+            state.earlyApprovals[requestID] = nil
+        }
+    }
+
+    func isAwaitingApproval(requestID: UUID) -> Bool {
+        state.withLockedValue { $0.awaitingApproval[requestID] != nil }
+    }
+
+    func hasSettledApproval(requestID: UUID) -> Bool {
+        state.withLockedValue { $0.settledApprovals[requestID] != nil }
+    }
+
+    func approvalParameters(requestID: UUID) -> [String: String]? {
+        state.withLockedValue { $0.awaitingApproval[requestID] }
+    }
+
+    func awaitApproval(requestID: UUID, until deadline: Date) async -> Bool? {
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+            self?.settleApproval(requestID: requestID, approved: nil)
+        }
+        defer { timer.cancel() }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let early: Bool?? = state.withLockedValue { state in
+                    if let early = state.earlyApprovals.removeValue(forKey: requestID) { return .some(early) }
+                    guard state.awaitingApproval[requestID] != nil else { return .some(nil) }
+                    state.approvalWaiters[requestID] = continuation
+                    return .none
+                }
+                if let early { continuation.resume(returning: early) }
+            }
+        } onCancel: {
+            settleApproval(requestID: requestID, approved: nil)
+        }
+    }
+
+    @discardableResult
+    func settleApproval(requestID: UUID, approved: Bool?) -> Bool {
+        let outcome = state.withLockedValue { state -> (settled: Bool, waiter: CheckedContinuation<Bool?, Never>?) in
+            guard state.awaitingApproval.removeValue(forKey: requestID) != nil else { return (false, nil) }
+            state.settledApprovals.set((), forKey: requestID)
+            guard let waiter = state.approvalWaiters.removeValue(forKey: requestID) else {
+                state.earlyApprovals[requestID] = approved
+                return (true, nil)
+            }
+            return (true, waiter)
+        }
+        outcome.waiter?.resume(returning: approved)
+        return outcome.settled
     }
 
     // MARK: - Disconnect cleanup

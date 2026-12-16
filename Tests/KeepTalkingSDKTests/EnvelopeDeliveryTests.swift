@@ -90,6 +90,40 @@ struct EnvelopeDeliveryTests {
         #expect(pull.kind.directPeerGate == .anyTrusted)
         #expect(chunk.kind.directPeerGate == .anyTrusted)
     }
+
+    @Test("Chunk envelopes travel as raw bytes behind a JSON header, a few hundred bytes over their data")
+    func chunksTravelBinary() throws {
+        let data = Data((0..<131_072).map { UInt8($0 % 251) })
+        let blob = KeepTalkingBlobChunkEnvelope(
+            context: UUID(),
+            sender: UUID(),
+            recipient: UUID(),
+            item: .attachment(blobID: String(repeating: "a", count: 64)),
+            offset: 262_144,
+            data: data
+        )
+        let oneTime = KeepTalkingOneTimeBlobChunk(transferID: UUID(), index: 7, data: data)
+
+        let blobBytes = try KeepTalkingEnvelopePacket.encode(blob)
+        let oneTimeBytes = try KeepTalkingEnvelopePacket.encode(oneTime)
+        #expect(blobBytes.first == 0x01)
+        #expect(blobBytes.count < data.count + 512, "\(blobBytes.count) bytes for \(data.count)")
+        #expect(oneTimeBytes.count < data.count + 256, "\(oneTimeBytes.count) bytes for \(data.count)")
+        #expect(try KeepTalkingEnvelopePacket.decode(blobBytes) as? KeepTalkingBlobChunkEnvelope == blob)
+        #expect(try KeepTalkingEnvelopePacket.decode(oneTimeBytes) as? KeepTalkingOneTimeBlobChunk == oneTime)
+
+        let sliced = (Data([0xFF, 0xFF]) + oneTimeBytes).dropFirst(2)
+        #expect(try KeepTalkingEnvelopePacket.decode(sliced) as? KeepTalkingOneTimeBlobChunk == oneTime)
+        #expect(throws: (any Error).self) { try KeepTalkingEnvelopePacket.decode(blobBytes.prefix(40)) }
+    }
+
+    @Test("Every other envelope still travels as JSON through the same codec")
+    func othersTravelJSON() throws {
+        let pull = KeepTalkingOneTimeBlobEnvelope.pull(transferID: UUID(), fromChunk: 3, count: 4)
+        let bytes = try KeepTalkingEnvelopePacket.encode(pull)
+        #expect(bytes.first == UInt8(ascii: "{"))
+        #expect(try KeepTalkingEnvelopePacket.decode(bytes) as? KeepTalkingOneTimeBlobEnvelope == pull)
+    }
 }
 
 /// Node-status snapshots ride the bulk lane, a stream each, so they can

@@ -17,4 +17,13 @@ public enum KeepTalkingNodeRelationApprovingContext: Codable, Sendable {
                 return contexts.contains(context)
         }
     }
+
+    func excluding(_ contextID: UUID, from others: [KeepTalkingContext]) -> Self? {
+        let remaining: [KeepTalkingContext]
+        switch self {
+            case .all: remaining = others
+            case .contexts(let contexts): remaining = contexts.filter { $0.id != contextID }
+        }
+        return remaining.isEmpty ? nil : .contexts(remaining)
+    }
 }

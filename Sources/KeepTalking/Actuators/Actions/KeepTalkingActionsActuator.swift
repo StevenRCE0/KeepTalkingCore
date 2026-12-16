@@ -437,15 +437,10 @@ public enum KeepTalkingActionsActuator {
         }
 
         if action.blockingAuthorisation == true, !approvedByContinuation {
-            guard let context, let actionApprovalHandler = kt.actionApprovalHandler else {
-                throw KeepTalkingClientError.actionCallNotAuthorized(
-                    action: request.call.action,
-                    caller: request.callerNodeID,
-                    context: request.contextID
-                )
-            }
-            let approved = await actionApprovalHandler(request, action, context)
-            guard approved else {
+            guard
+                let context,
+                await askOnApprovalCard(request: request, action: action, context: context)(kt)
+            else {
                 throw KeepTalkingClientError.actionCallNotAuthorized(
                     action: request.call.action,
                     caller: request.callerNodeID,

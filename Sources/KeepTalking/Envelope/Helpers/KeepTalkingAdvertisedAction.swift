@@ -76,6 +76,7 @@ public struct KeepTalkingAdvertisedAction: Codable, Sendable {
     public let remoteAuthorisable: Bool
     public let blockingAuthorisation: Bool
     public let grantScope: KeepTalkingActionScope?
+    public let grantedEverywhere: Bool
     public let availability: KeepTalkingAdvertisedActionAvailability
     public let tools: [String]?
     public let createdAt: Date?
@@ -90,6 +91,7 @@ public struct KeepTalkingAdvertisedAction: Codable, Sendable {
         remoteAuthorisable: Bool,
         blockingAuthorisation: Bool,
         grantScope: KeepTalkingActionScope? = nil,
+        grantedEverywhere: Bool = false,
         availability: KeepTalkingAdvertisedActionAvailability,
         tools: [String]? = nil,
         createdAt: Date? = nil,
@@ -103,6 +105,7 @@ public struct KeepTalkingAdvertisedAction: Codable, Sendable {
         self.remoteAuthorisable = remoteAuthorisable
         self.blockingAuthorisation = blockingAuthorisation
         self.grantScope = grantScope
+        self.grantedEverywhere = grantedEverywhere
         self.availability = availability
         self.tools = tools
         self.createdAt = createdAt

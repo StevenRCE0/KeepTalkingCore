@@ -139,13 +139,7 @@ public enum KeepTalkingWorkspaceActuator {
                 blobStore: kt.blobStore
             )(kt.database)
         }
-        try? KeepTalkingTransferActuator.sendEnvelope(
-            KeepTalkingWorkspaceStagePayload(
-                from: kt.config.node,
-                contextID: kt.config.contextID,
-                stage: stage
-            )
-        )(kt)
+        announceStage(kt, stage)
 
         return stage
     }
@@ -157,29 +151,19 @@ public enum KeepTalkingWorkspaceActuator {
     ) async throws -> [KeepTalkingWorkspacePendingStage] {
         let own = try await workspaceStage(schema: schema)(kt)?.blobID
         var pending: [KeepTalkingWorkspacePendingStage] = []
+        var missing: [String] = []
+        var seen = Set([own].compactMap(\.self))
         for row in try await stageRows(kt, schema: schema)
-        where row.holder != kt.config.node {
-            guard row.blobID != own,
-                row.blobID != row.mergedBlobID,
-                let data = try await blobData(kt, row.blobID)
-            else {
+        where row.holder != kt.config.node && seen.insert(row.blobID).inserted {
+            guard let data = try? await blobData(kt, row.blobID) else {
+                missing.append(row.blobID)
                 continue
             }
             pending.append(KeepTalkingWorkspacePendingStage(stage: row.stage, data: data))
         }
+        await KeepTalkingTransferActuator.requestBlobsIfMissing(missing, in: kt.config.contextID)(kt)
 
         return pending
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func markWorkspaceStageMerged(
-        _ kt: KeepTalkingClientContext,
-        _ stage: KeepTalkingWorkspaceStage
-    ) async throws {
-        guard let row = try await stageRow(kt, schema: stage.schema, holder: stage.holder)
-        else { return }
-        row.mergedBlobID = stage.blobID
-        try await row.save(on: kt.localStore.database)
     }
 
     @KeepTalkingOperation
@@ -189,25 +173,28 @@ public enum KeepTalkingWorkspaceActuator {
     ) async throws -> Bool {
         guard payload.from != kt.config.node,
             payload.contextID == kt.config.contextID,
-            payload.stage.holder == payload.from
+            payload.stage.holder != kt.config.node
         else { return false }
         let stage = payload.stage
+        // A re-announced stage can decode a hair later than the stored copy (SQLite keeps 1970 seconds, the
+        // wire reference-date seconds), so the same blob is never news.
         if let existing = try await stageRow(
             kt,
             schema: stage.schema,
             holder: stage.holder
         ),
-            existing.updatedAt >= stage.updatedAt
+            existing.updatedAt >= stage.updatedAt || existing.blobID == stage.blobID
         {
+            await KeepTalkingTransferActuator.requestBlobsIfMissing(
+                [existing.blobID],
+                in: kt.config.contextID
+            )(kt)
+
             return false
         }
         try await upsertStage(kt, stage)
         let own = try await workspaceStage(schema: stage.schema)(kt)?.blobID
-        if stage.blobID == own {
-            try await markWorkspaceStageMerged(stage)(kt)
-
-            return true
-        }
+        if stage.blobID == own { return true }
         if let data = try await blobData(kt, stage.blobID) {
             kt.signals.workspaceStages.send(
                 KeepTalkingWorkspacePendingStage(stage: stage, data: data)
@@ -233,7 +220,7 @@ public enum KeepTalkingWorkspaceActuator {
                 .filter(\.$blobID == blobID)
                 .all()
         else { return }
-        for row in rows where row.holder != kt.config.node && row.mergedBlobID != blobID {
+        for row in rows where row.holder != kt.config.node {
             let own = try? await workspaceStage(schema: row.workspaceSchema)(kt)?.blobID
             guard own != blobID, let data = try? await blobData(kt, blobID) else {
                 continue
@@ -248,16 +235,45 @@ public enum KeepTalkingWorkspaceActuator {
     private static func broadcastWorkspaceStages(_ kt: KeepTalkingClientContext) async {
         await publishWorkspaceCatalog()(kt)
         await publishWorkspaceResources()(kt)
+        await reconcileWorkspaceStages()(kt)
+        await passOnHeldStages(kt)
+    }
+
+    @KeepTalkingOperation
+    private static func reconcileWorkspaceStages(_ kt: KeepTalkingClientContext) async {
         guard let rows = try? await stageRows(kt) else { return }
         for row in rows where row.holder == kt.config.node {
-            try? KeepTalkingTransferActuator.sendEnvelope(
-                KeepTalkingWorkspaceStagePayload(
-                    from: kt.config.node,
-                    contextID: kt.config.contextID,
-                    stage: row.stage
-                )
-            )(kt)
+            announceStage(kt, row.stage)
         }
+        await KeepTalkingTransferActuator.requestBlobsIfMissing(
+            rows.filter { $0.holder != kt.config.node }.map(\.blobID),
+            in: kt.config.contextID
+        )(kt)
+    }
+
+    private static func passOnHeldStages(_ kt: KeepTalkingClientContext) async {
+        guard let rows = try? await stageRows(kt) else { return }
+        let online = kt.client.onlineNodeIDs()
+        var announced = Set(
+            rows.filter { $0.holder == kt.config.node }.map { [$0.workspaceSchema, $0.blobID] }
+        )
+        for row in rows where !online.contains(row.holder) {
+            guard !announced.contains([row.workspaceSchema, row.blobID]),
+                (try? await KeepTalkingTransferActuator.isBlobReady(blobID: row.blobID)(kt)) == true
+            else { continue }
+            announced.insert([row.workspaceSchema, row.blobID])
+            announceStage(kt, row.stage)
+        }
+    }
+
+    private static func announceStage(_ kt: KeepTalkingClientContext, _ stage: KeepTalkingWorkspaceStage) {
+        try? KeepTalkingTransferActuator.sendEnvelope(
+            KeepTalkingWorkspaceStagePayload(
+                from: kt.config.node,
+                contextID: kt.config.contextID,
+                stage: stage
+            )
+        )(kt)
     }
 
     @discardableResult

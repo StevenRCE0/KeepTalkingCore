@@ -205,3 +205,13 @@ extension KeepTalkingContextMessage {
         case cancelled
     }
 }
+
+extension KeepTalkingContextMessage {
+    public static let approvalWindow: TimeInterval = 300
+
+    public var approvalExpiry: Date? {
+        guard case .agentTurnContinuation = type else { return nil }
+
+        return timestamp.addingTimeInterval(Self.approvalWindow)
+    }
+}

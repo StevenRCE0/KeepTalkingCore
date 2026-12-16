@@ -56,7 +56,7 @@ extension KeepTalkingNodesActuator {
     ) async throws {
         let relations = try await KeepTalkingNodeRelation.rows(from: localNodeID, to: remoteNodeID, on: database)
         for relation in relations where relation.relationship.isTrustedOrOwner {
-            relation.relationship = .pending
+            relation.relationship = .seen
             try await relation.save(on: database)
         }
     }

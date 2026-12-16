@@ -4,70 +4,183 @@ import Testing
 
 @testable import KeepTalkingSDK
 
-/// The bookkeeping behind pull-only blobs: one holder per pull, spaced
+/// The bookkeeping behind pull-only blobs: the one pull core both kinds share
+/// (one holder per pull, windows, gaps, backoff, giving up), spaced
 /// announcements, and the one-time-blob outbox and assembler.
 struct BlobPullTests {
-    @Test("A blob is pulled from one holder, a window at a time, chunks held back until they continue the file")
-    func pullWindows() async throws {
-        let tracker = KeepTalkingBlobPullTracker()
-        let alice = UUID()
-        let bob = UUID()
-        let size = KeepTalkingBlobPullTracker.chunkSize
-        let offer = KeepTalkingBlobTransferEnvelope.Offered(item: .attachment(blobID: "b"), byteCount: 5 * size + 10)
-        let chunk = { (index: Int) in Data(repeating: UInt8(index), count: index == 5 ? 10 : size) }
-        let appended = Appended()
-        let append: @Sendable (Data) throws -> Void = { appended.add($0) }
+    private typealias Pulls = KeepTalkingAttachmentPulls
 
-        #expect(await tracker.begin("b", offer: offer, from: alice, offset: 0) == .init(offset: 0, count: 4))
-        #expect(await tracker.begin("b", offer: offer, from: bob, offset: 0) == nil)
-        #expect(await tracker.isPulling("b", from: alice))
-        #expect(await !tracker.isPulling("b", from: bob))
-
-        #expect(try await tracker.receive("b", offset: size, data: chunk(1), from: alice, append: append) == nil)
-        #expect(try await tracker.receive("b", offset: 0, data: chunk(0), from: bob, append: append) == nil)
-        let first = try #require(try await tracker.receive("b", offset: 0, data: chunk(0), from: alice, append: append))
-        #expect(first.previous == 0)
-        #expect(first.received == 2 * size)
-        #expect(first.next == .init(offset: 4 * size, count: 2))
-        #expect(appended.values == [chunk(0), chunk(1)])
-
-        #expect(await tracker.checkStall("b", from: alice) == .moving)
-        #expect(await tracker.checkStall("b", from: alice) == .retry(.init(offset: 2 * size, count: 4)))
-        for index in 2...4 {
-            _ = try await tracker.receive("b", offset: index * size, data: chunk(index), from: alice, append: append)
-        }
-        let last = try #require(
-            try await tracker.receive("b", offset: 5 * size, data: chunk(5), from: alice, append: append))
-        #expect(last.isComplete)
-        #expect(await !tracker.isPulling("b", from: alice))
-        #expect(appended.values == (0...5).map(chunk))
+    private static func offer(_ byteCount: Int) -> KeepTalkingBlobTransferEnvelope.Offered {
+        .init(item: .attachment(blobID: "b"), byteCount: byteCount)
     }
 
-    @Test("A pull that makes no progress asks again, then gives up so another holder can be tried")
-    func pullGivesUp() async {
-        let tracker = KeepTalkingBlobPullTracker()
+    @Test("A blob is pulled from one holder, a window at a time, chunks held back until they continue the file")
+    func pullWindows() async throws {
+        let pulls = Pulls()
         let alice = UUID()
-        let offer = KeepTalkingBlobTransferEnvelope.Offered(item: .attachment(blobID: "b"), byteCount: 10)
-        let window = KeepTalkingBlobPullTracker.Window(offset: 0, count: 1)
+        let bob = UUID()
+        let chunk = { (index: Int) in Data(repeating: UInt8(index), count: index == 5 ? 10 : 8) }
+        let appended = Appended()
+        let deliver: @Sendable (Int, Data) throws -> Void = { _, data in appended.add(data) }
+        let start = Date()
+        let offer = Self.offer(5 * Pulls.chunkSize + 10)
 
-        #expect(await tracker.begin("b", offer: offer, from: alice, offset: 0) == window)
-        for _ in 0..<KeepTalkingBlobPullTracker.maxStalls {
-            #expect(await tracker.checkStall("b", from: alice) == .retry(window))
+        #expect(await pulls.begin("b", info: offer, from: alice, total: 6, now: start) == .init(first: 0, count: 4))
+        #expect(await pulls.begin("b", info: offer, from: bob, total: 6) == nil)
+        #expect(await pulls.isPulling("b", from: alice))
+        #expect(await !pulls.isPulling("b", from: bob))
+        #expect(await pulls.info("b", from: alice) == offer)
+
+        #expect(
+            try await pulls.receive("b", index: 1, data: chunk(1), from: alice, now: start, deliver: deliver) == nil)
+        #expect(try await pulls.receive("b", index: 0, data: chunk(0), from: bob, now: start, deliver: deliver) == nil)
+        let first = try #require(
+            try await pulls.receive("b", index: 0, data: chunk(0), from: alice, now: start, deliver: deliver))
+        #expect(first.previous == 0)
+        #expect(first.received == 2)
+        #expect(first.next == .init(first: 4, count: 2))
+        #expect(appended.values == [chunk(0), chunk(1)])
+
+        #expect(await pulls.checkStall("b", from: alice, now: start.addingTimeInterval(2)) == .moving)
+        #expect(
+            await pulls.checkStall("b", from: alice, now: start.addingTimeInterval(4))
+                == .retry(.init(first: 2, count: 1)))
+        for index in 2...4 {
+            _ = try await pulls.receive(
+                "b", index: index, data: chunk(index), from: alice, now: start, deliver: deliver)
         }
-        #expect(await tracker.checkStall("b", from: alice) == .gaveUp)
-        #expect(await tracker.checkStall("b", from: alice) == nil)
-        #expect(await tracker.begin("b", offer: offer, from: UUID(), offset: 0) == window)
+        let last = try #require(
+            try await pulls.receive("b", index: 5, data: chunk(5), from: alice, now: start, deliver: deliver))
+        #expect(last.isComplete)
+        #expect(last.info == offer)
+        #expect(await !pulls.isPulling("b", from: alice))
+        #expect(appended.values == (0...5).map(chunk))
+        #expect(await pulls.stats.discardedChunks == 1)
+    }
+
+    @Test("A pull resumes after the chunks already stored")
+    func pullResumes() async {
+        let pulls = KeepTalkingOneTimeBlobPulls()
+        let id = UUID()
+        #expect(await pulls.begin(id, info: (), from: UUID(), total: 6, received: 4) == .init(first: 4, count: 2))
+        #expect(await pulls.begin(UUID(), info: (), from: UUID(), total: 3, received: 3) == nil)
+    }
+
+    @Test("A quiet pull asks for its one missing chunk with backoff, then gives up and marks the holder")
+    func pullGivesUp() async {
+        let pulls = Pulls()
+        let alice = UUID()
+        let window = Pulls.Window(first: 0, count: 1)
+        let start = Date()
+        func check(_ seconds: TimeInterval) async -> Pulls.Stall? {
+            await pulls.checkStall("b", from: alice, now: start.addingTimeInterval(seconds))
+        }
+
+        #expect(await pulls.begin("b", info: Self.offer(10), from: alice, total: 1, now: start) == window)
+        #expect(await check(2) == .moving)
+        #expect(await check(4) == .retry(window))
+        #expect(await check(10) == .moving)
+        #expect(await check(12) == .retry(window))
+        #expect(await check(26) == .moving)
+        #expect(await check(28) == .retry(window))
+        #expect(await check(30) == .gaveUp)
+        #expect(await check(32) == nil)
+        #expect(await pulls.recentlyStalled("b", on: alice, now: start.addingTimeInterval(31)))
+        #expect(await !pulls.recentlyStalled("b", on: UUID(), now: start.addingTimeInterval(31)))
+        #expect(await !pulls.recentlyStalled("b", on: alice, now: start.addingTimeInterval(200)))
+        #expect(await pulls.begin("b", info: Self.offer(10), from: UUID(), total: 1) == window)
+        let stats = await pulls.stats
+        #expect(stats.retries == 3)
+        #expect(stats.gaveUp == 1)
+        #expect(stats.started == 2)
+    }
+
+    @Test("A chunk past a gap means the gap was lost: it is asked for again soon, and arrivals keep the pull alive")
+    func pullRetriesLostGap() async throws {
+        let pulls = Pulls()
+        let alice = UUID()
+        let deliver: @Sendable (Int, Data) throws -> Void = { _, _ in }
+        let start = Date()
+        func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+
+        _ = await pulls.begin("b", info: Self.offer(8 * Pulls.chunkSize), from: alice, total: 8, now: start)
+        _ = try await pulls.receive("b", index: 1, data: Data([1]), from: alice, now: at(1), deliver: deliver)
+        #expect(await pulls.checkStall("b", from: alice, now: at(2)) == .moving)
+        #expect(await pulls.checkStall("b", from: alice, now: at(3)) == .retry(.init(first: 0, count: 1)))
+        _ = try await pulls.receive("b", index: 2, data: Data([2]), from: alice, now: at(20), deliver: deliver)
+        #expect(await pulls.checkStall("b", from: alice, now: at(45)) == .retry(.init(first: 0, count: 1)))
+        #expect(await pulls.checkStall("b", from: alice, now: at(49)) != .gaveUp)
+        let receipt = try #require(
+            try await pulls.receive("b", index: 0, data: Data([0]), from: alice, now: at(50), deliver: deliver))
+        #expect(receipt.received == 3)
+    }
+
+    @Test("A 2 MB blob completes over a 40 KB/s link that loses every fifth chunk, without giving up")
+    func slowLossyLinkCompletes() async throws {
+        let pulls = KeepTalkingOneTimeBlobPulls()
+        let id = UUID()
+        let holder = UUID()
+        let chunkCount = 16
+        let appended = Appended()
+        let deliver: @Sendable (Int, Data) throws -> Void = { _, data in appended.add(data) }
+        let start = Date()
+        let secondsPerChunk = Double(128 * 1024) * 4 / 3 / (40 * 1024)
+
+        var now: TimeInterval = 0
+        var linkFree: TimeInterval = 0
+        var sent = 0
+        var inFlight: [(index: Int, at: TimeInterval)] = []
+        func send(_ window: KeepTalkingOneTimeBlobPulls.Window?) {
+            guard let window else { return }
+            for index in window.first..<(window.first + window.count) {
+                sent += 1
+                linkFree = max(linkFree, now) + secondsPerChunk
+                guard sent % 5 != 0 else { continue }
+                inFlight.append((index, linkFree + 0.3))
+            }
+        }
+
+        send(await pulls.begin(id, info: (), from: holder, total: chunkCount, now: start))
+        var complete = false
+        var nextCheck: TimeInterval = 2
+        while !complete, now < 3600 {
+            now += 0.25
+            let due = inFlight.filter { $0.at <= now }
+            inFlight.removeAll { $0.at <= now }
+            for chunk in due {
+                guard
+                    let receipt = try await pulls.receive(
+                        id, index: chunk.index, data: Data([UInt8(chunk.index)]), from: holder,
+                        now: start.addingTimeInterval(now), deliver: deliver)
+                else { continue }
+                if receipt.isComplete { complete = true }
+                send(receipt.next)
+            }
+            if now >= nextCheck {
+                nextCheck += 2
+                switch await pulls.checkStall(id, from: holder, now: start.addingTimeInterval(now)) {
+                    case .retry(let window)?: send(window)
+                    case .gaveUp?: Issue.record("gave up at \(now)s")
+                    default: break
+                }
+            }
+        }
+
+        #expect(complete)
+        #expect(appended.values == (0..<chunkCount).map { Data([UInt8($0)]) })
+        #expect(sent <= chunkCount * 2, "sent \(sent) chunks for \(chunkCount)")
+        #expect(now < Double(chunkCount) * secondsPerChunk * 2.5, "took \(now)s")
+        #expect(await pulls.stats.gaveUp == 0)
     }
 
     @Test("A wanted blob is announced once per interval, and not while it's being pulled")
     func announcements() async {
-        let tracker = KeepTalkingBlobPullTracker()
+        let pulls = Pulls()
         let start = Date()
-        let offer = KeepTalkingBlobTransferEnvelope.Offered(item: .attachment(blobID: "b"), byteCount: 10)
-        #expect(await tracker.dueForAnnouncement(["a", "b", "a"], now: start) == ["a", "b"])
-        #expect(await tracker.dueForAnnouncement(["a"], now: start.addingTimeInterval(5)) == [])
-        _ = await tracker.begin("b", offer: offer, from: UUID(), offset: 0)
-        #expect(await tracker.dueForAnnouncement(["a", "b"], now: start.addingTimeInterval(11)) == ["a"])
+        #expect(await pulls.dueForAnnouncement(["a", "b", "a"], now: start) == ["a", "b"])
+        #expect(await pulls.dueForAnnouncement(["a"], now: start.addingTimeInterval(5)) == [])
+        _ = await pulls.begin("b", info: Self.offer(10), from: UUID(), total: 1)
+        #expect(await pulls.dueForAnnouncement(["a", "b"], now: start.addingTimeInterval(11)) == ["a"])
     }
 
     @Test("The outbox snapshots the file and serves it only to its recipient until it expires")
@@ -97,45 +210,29 @@ struct BlobPullTests {
         #expect(!FileManager.default.fileExists(atPath: entry.fileURL.path))
     }
 
-    @Test("The assembler pulls in windows, one pull per transfer, and a broken pull can be retried")
-    func assemblerPulls() async throws {
+    @Test("The assembler stores chunks by index, says how many lead, and keeps them when a pull fails")
+    func assemblerStores() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let assembler = KeepTalkingOneTimeBlobAssembler(baseDirectory: directory)
         let transferID = UUID()
-        let holder = UUID()
-        let first = KeepTalkingOneTimeBlobWindow(fromChunk: 0, count: 4)
 
-        #expect(await assembler.beginPull(transferID, from: holder, chunkCount: 6, window: 4) == first)
-        #expect(await assembler.beginPull(transferID, from: holder, chunkCount: 6, window: 4) == nil)
-        #expect(await assembler.isPulling(transferID, from: holder))
-        await assembler.appendChunk(transferID: transferID, chunkIndex: 0, payload: Data([0]), from: UUID())
-        #expect(await assembler.receivedCount(transferID, from: holder) == 0)
-        await assembler.appendChunk(transferID: transferID, chunkIndex: 0, payload: Data([0]), from: holder)
+        #expect(await assembler.prepare(transferID, chunkCount: 6) == 0)
+        await assembler.store(transferID, [(0, Data([0])), (1, Data([1])), (3, Data([3]))])
+        #expect(await assembler.prepare(transferID, chunkCount: 6) == 2)
 
+        let waiting = Task { try await assembler.awaitCompletion(transferID: transferID) }
+        try await Task.sleep(for: .milliseconds(50))
         await assembler.pullFailed(transferID, error: KeepTalkingOneTimeBlobError.transferFailed(transferID, "reset"))
-        #expect(await assembler.beginPull(transferID, from: holder, chunkCount: 6, window: 4) == first)
-        #expect(
-            await assembler.appendChunk(transferID: transferID, chunkIndex: 0, payload: Data([0]), from: holder) == nil)
-        #expect(
-            await assembler.appendChunk(transferID: transferID, chunkIndex: 1, payload: Data([1]), from: holder)
-                == KeepTalkingOneTimeBlobWindow(fromChunk: 4, count: 2))
-        #expect(
-            await assembler.resumeWindow(transferID, from: holder)
-                == KeepTalkingOneTimeBlobWindow(fromChunk: 2, count: 4))
-        for index in 2..<6 {
-            #expect(
-                await assembler.appendChunk(
-                    transferID: transferID, chunkIndex: index, payload: Data([UInt8(index)]), from: holder)
-                    == nil)
-        }
-        #expect(await assembler.receivedCount(transferID, from: holder) == nil)
+        await #expect(throws: KeepTalkingOneTimeBlobError.self) { try await waiting.value }
+        #expect(await assembler.prepare(transferID, chunkCount: 6) == 2)
 
+        await assembler.store(transferID, [(2, Data([2])), (4, Data([4])), (5, Data([5])), (9, Data([9]))])
         try await assembler.awaitCompletion(transferID: transferID)
         #expect(
             try await assembler.orderedCiphertextChunks(transferID: transferID).map(\.data)
                 == (0..<6).map { Data([UInt8($0)]) })
-        #expect(await assembler.beginPull(transferID, from: holder, chunkCount: 6, window: 4) == nil)
+        #expect(await assembler.prepare(transferID, chunkCount: 6) == nil)
     }
 
     @Test("An empty one-time blob completes without a pull")
@@ -145,7 +242,7 @@ struct BlobPullTests {
         let assembler = KeepTalkingOneTimeBlobAssembler(baseDirectory: directory)
         let transferID = UUID()
 
-        #expect(await assembler.beginPull(transferID, from: UUID(), chunkCount: 0, window: 4) == nil)
+        #expect(await assembler.prepare(transferID, chunkCount: 0) == nil)
         try await assembler.awaitCompletion(transferID: transferID)
         #expect(try await assembler.orderedCiphertextChunks(transferID: transferID).isEmpty)
     }

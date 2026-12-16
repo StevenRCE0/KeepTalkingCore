@@ -362,7 +362,7 @@ struct PushWakeTests {
 
 /// The SFU's end of a wake stream: answers each request as kt-sfu would and
 /// records what was sent, so tests run the real service, codec and channel.
-private actor FakeWakeServer: KeepTalkingWakeStream {
+actor FakeWakeServer: KeepTalkingWakeStream {
     struct Sent {
         var kind: KeepTalkingPushWakeKind
         var handle: Data
@@ -468,7 +468,7 @@ private struct ContextWakeFixture {
         try await KeepTalkingNodeRelation(
             from: localNode,
             to: remoteNode,
-            relationship: .trusted([context])
+            relationship: .trusted
         ).save(on: store.database)
 
         let wake = FakeWakeServer()

@@ -163,33 +163,32 @@ public struct KeepTalkingPushWakeContextEnvelope: Codable, Sendable, Hashable {
     }
 }
 
-public struct KeepTalkingPushWakeActionPayload: Codable, Sendable, Hashable {
+public struct KeepTalkingPushWakeActionPayload: Codable, Sendable {
     public var contextID: UUID
     public var senderNodeID: UUID
     public var actionID: UUID
-
-    public init(
-        contextID: UUID,
-        senderNodeID: UUID,
-        actionID: UUID
-    ) {
-        self.contextID = contextID
-        self.senderNodeID = senderNodeID
-        self.actionID = actionID
-    }
+    public var cardID: UUID
+    public var card: KeepTalkingContextMessage?
 }
 
 extension KeepTalkingAsymmetricCipherEnvelope {
     public static func decodePushWakeActionEnvelope(
         from userInfo: [AnyHashable: Any]
     ) -> KeepTalkingAsymmetricCipherEnvelope? {
-        if let json = userInfo["kt_action_wake"] as? String,
-            let data = json.data(using: .utf8)
-        {
+        decode(userInfo["kt_action_wake"])
+    }
+
+    public static func decodePushWakeRevocationEnvelope(
+        from userInfo: [AnyHashable: Any]
+    ) -> KeepTalkingAsymmetricCipherEnvelope? {
+        decode(userInfo["kt_context_revoke"])
+    }
+
+    private static func decode(_ value: Any?) -> KeepTalkingAsymmetricCipherEnvelope? {
+        if let json = value as? String, let data = json.data(using: .utf8) {
             return try? JSONDecoder().decode(Self.self, from: data)
         }
-
-        if let object = userInfo["kt_action_wake"],
+        if let object = value,
             JSONSerialization.isValidJSONObject(object),
             let data = try? JSONSerialization.data(withJSONObject: object)
         {
@@ -273,5 +272,44 @@ public enum KeepTalkingPushWakeError: LocalizedError, Equatable {
             case .badHandle: "The wake handle isn't one this service minted."
             case .refused(let status, let reason): "The wake service refused: \(status) \(reason)"
         }
+    }
+}
+
+public struct KeepTalkingApprovalTarget: Sendable, Hashable {
+    static let cardKey = "kt_approval_card"
+    static let contextKey = "kt_approval_context"
+    static let hostKey = "kt_approval_host"
+
+    public let card: UUID
+    public let contextID: UUID
+    public let hostNodeID: UUID
+
+    public init(card: UUID, contextID: UUID, hostNodeID: UUID) {
+        self.card = card
+        self.contextID = contextID
+        self.hostNodeID = hostNodeID
+    }
+
+    public init?(card message: KeepTalkingContextMessage) {
+        guard let card = message.id, case .agentTurnContinuation(_, _, let hostNodeID, _, _, _) = message.type
+        else { return nil }
+        self.init(card: card, contextID: message.$context.id, hostNodeID: hostNodeID)
+    }
+
+    public init?(userInfo: [AnyHashable: Any]) {
+        guard
+            let card = (userInfo[Self.cardKey] as? String).flatMap(UUID.init(uuidString:)),
+            let contextID = (userInfo[Self.contextKey] as? String).flatMap(UUID.init(uuidString:)),
+            let hostNodeID = (userInfo[Self.hostKey] as? String).flatMap(UUID.init(uuidString:))
+        else { return nil }
+        self.init(card: card, contextID: contextID, hostNodeID: hostNodeID)
+    }
+
+    public var userInfo: [String: String] {
+        [
+            Self.cardKey: card.uuidString,
+            Self.contextKey: contextID.uuidString,
+            Self.hostKey: hostNodeID.uuidString,
+        ]
     }
 }

@@ -8,46 +8,31 @@
 import FluentKit
 import Foundation
 
-public enum KeepTalkingRelationship: Codable, Sendable, Equatable {
-    case pending
+public enum KeepTalkingRelationship: String, Codable, Sendable, Comparable {
+    case seen
+    case trusted
     case owner
-    case trusted([KeepTalkingContext])
-    case trustedInAllContext
 
-    public var isTrustedOrOwner: Bool {
+    public var isTrustedOrOwner: Bool { self != .seen }
+
+    private var rank: Int {
         switch self {
-            case .owner, .trusted, .trustedInAllContext:
-                return true
-            case .pending:
-                return false
+            case .seen: 0
+            case .trusted: 1
+            case .owner: 2
         }
     }
 
-    public func allows(context: KeepTalkingContext?) -> Bool {
-        switch self {
-            case .owner, .trustedInAllContext:
-                return true
-            case .trusted(let contexts):
-                guard let context else { return false }
-                return contexts.contains(context)
-            case .pending:
-                return false
-        }
-    }
-
-    public func allowsGrantStaging(context: KeepTalkingContext?) -> Bool {
-        switch self {
-            case .owner, .trustedInAllContext:
-                return true
-            case .trusted, .pending:
-                return context != nil
-        }
-    }
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
 public enum KeepTalkingRelationEligibility: Sendable {
     case trustedOnly
     case grantStaging
+
+    func admits(_ relationship: KeepTalkingRelationship) -> Bool {
+        self == .grantStaging || relationship.isTrustedOrOwner
+    }
 }
 
 public final class KeepTalkingNodeRelation: Model, @unchecked Sendable {
@@ -79,7 +64,7 @@ public final class KeepTalkingNodeRelation: Model, @unchecked Sendable {
     public var identityKeys: [KeepTalkingNodeIdentityKey]
 
     public init() {
-        relationship = .pending
+        relationship = .seen
     }
 
     public init(
@@ -92,21 +77,6 @@ public final class KeepTalkingNodeRelation: Model, @unchecked Sendable {
         self.$from.id = try from.requireID()
         self.$to.id = try to.requireID()
         self.relationship = relationship
-    }
-
-    public func allows(context: KeepTalkingContext?) -> Bool {
-        relationship.allows(context: context)
-    }
-}
-
-extension KeepTalkingRelationship {
-    public var priority: Int {
-        switch self {
-            case .owner: 4
-            case .trustedInAllContext: 3
-            case .trusted: 2
-            case .pending: 0
-        }
     }
 }
 
@@ -131,8 +101,8 @@ extension KeepTalkingNodeRelation {
         _ relations: [KeepTalkingNodeRelation]
     ) -> [KeepTalkingNodeRelation] {
         relations.sorted {
-            let lhs = $0.relationship.priority
-            let rhs = $1.relationship.priority
+            let lhs = $0.relationship
+            let rhs = $1.relationship
             return lhs == rhs
                 ? ($0.id?.uuidString ?? "") < ($1.id?.uuidString ?? "")
                 : lhs > rhs

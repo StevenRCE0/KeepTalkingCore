@@ -43,7 +43,7 @@ struct ExecutorRegistrationSignalTests {
         let selfRelation = try KeepTalkingNodeRelation(
             from: node,
             to: node,
-            relationship: .trustedInAllContext
+            relationship: .trusted
         )
         try await selfRelation.save(on: store.database)
         try await withKeepTalkingClient(client.context) { kt in

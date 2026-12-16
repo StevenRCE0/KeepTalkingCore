@@ -7,13 +7,11 @@ extension KeepTalkingActionsActuator {
         _ database: any Database,
         from fromNodeID: UUID,
         to toNodeID: UUID,
-        allowing context: KeepTalkingContext? = nil,
         eligibility: KeepTalkingRelationEligibility = .trustedOnly
     ) async throws -> KeepTalkingNodeRelation? {
         try await trustedRelations(
             from: fromNodeID,
             to: toNodeID,
-            allowing: context,
             eligibility: eligibility
         )(database).first
     }
@@ -23,19 +21,10 @@ extension KeepTalkingActionsActuator {
         _ database: any Database,
         from fromNodeID: UUID,
         to toNodeID: UUID,
-        allowing context: KeepTalkingContext? = nil,
         eligibility: KeepTalkingRelationEligibility = .trustedOnly
     ) async throws -> [KeepTalkingNodeRelation] {
-        return try await KeepTalkingNodeRelation.rows(from: fromNodeID, to: toNodeID, on: database)
-            .filter { relation in
-                switch eligibility {
-                    case .trustedOnly:
-                        return relation.relationship.isTrustedOrOwner
-                            && relation.relationship.allows(context: context)
-                    case .grantStaging:
-                        return relation.relationship.allowsGrantStaging(context: context)
-                }
-            }
+        try await KeepTalkingNodeRelation.rows(from: fromNodeID, to: toNodeID, on: database)
+            .filter { eligibility.admits($0.relationship) }
     }
 
     @KeepTalkingOperation
@@ -109,21 +98,11 @@ extension KeepTalkingActionsActuator {
             for: action,
             authorizingNode: node
         )(database)
-        let grantContext: KeepTalkingContext? = {
-            switch scope {
-                case .all:
-                    return nil
-                case .context(let context):
-                    return context
-            }
-        }()
-
         guard
             let hostNodeID = hostNode.id,
             let relation = try await preferredTrustedRelation(
                 from: hostNodeID,
                 to: toNodeID,
-                allowing: grantContext,
                 eligibility: eligibility
             )(database)
         else {
@@ -250,8 +229,7 @@ extension KeepTalkingActionsActuator {
         let alreadyTrusted =
             try await preferredTrustedRelation(
                 from: hostNodeID,
-                to: toNodeID,
-                allowing: context
+                to: toNodeID
             )(database) != nil
 
         if !alreadyTrusted {
@@ -288,7 +266,6 @@ extension KeepTalkingActionsActuator {
         let relationIDs = try await trustedRelations(
             from: hostNodeID,
             to: nodeID,
-            allowing: context,
             eligibility: eligibility
         )(database)
         .compactMap(\.id)
@@ -381,7 +358,6 @@ extension KeepTalkingActionsActuator {
             let relation = try await preferredTrustedRelation(
                 from: hostNodeID,
                 to: fromNodeID,
-                allowing: context,
                 eligibility: eligibility
             )(database)
         else {
@@ -405,6 +381,55 @@ extension KeepTalkingActionsActuator {
         await callbackForBroadcasting?(
             "revoke action=\(actionID.uuidString.lowercased()) from=\(fromNodeID.uuidString.lowercased())"
         )
+    }
+
+    /// Takes one context out of every grant a host made to a node. An all-contexts grant becomes a list of the others.
+    @discardableResult
+    @KeepTalkingOperation(.public)
+    private static func excludeContext(
+        _ database: any Database,
+        _ contextID: UUID,
+        fromGrantsTo nodeID: UUID,
+        hostNodeID: UUID
+    ) async throws -> Int {
+        let relationIDs = try await KeepTalkingNodeRelation.rows(from: hostNodeID, to: nodeID, on: database)
+            .compactMap(\.id)
+        guard !relationIDs.isEmpty else { return 0 }
+        let others = try await KeepTalkingContext.query(on: database).filter(\.$id != contextID).all()
+
+        return try await withDatabase(database, lane: .background) { database in
+            var changed = 0
+            for grant in try await KeepTalkingNodeRelationActionRelation.query(on: database)
+                .filter(\.$relation.$id ~~ relationIDs)
+                .all()
+            where grant.applicable(in: KeepTalkingContext(id: contextID)) {
+                changed += 1
+                if let remaining = grant.approvingContext?.excluding(contextID, from: others) {
+                    grant.approvingContext = remaining
+                    try await grant.update(on: database)
+                } else {
+                    try await grant.delete(on: database)
+                }
+            }
+            for grant in try await KeepTalkingNodeRelationAliasRelation.query(on: database)
+                .filter(\.$relation.$id ~~ relationIDs)
+                .all()
+            where grant.applicable(in: KeepTalkingContext(id: contextID)) {
+                changed += 1
+                if let remaining = grant.approvingContext?.excluding(contextID, from: others) {
+                    grant.approvingContext = remaining
+                    try await grant.update(on: database)
+                } else {
+                    try await grant.delete(on: database)
+                }
+            }
+            try await KeepTalkingNodesActuator.reconcilePeerIntents(
+                from: hostNodeID,
+                to: nodeID,
+                in: KeepTalkingContext(id: contextID)
+            )(database)
+            return changed
+        }
     }
 
     static func revokeCommits(

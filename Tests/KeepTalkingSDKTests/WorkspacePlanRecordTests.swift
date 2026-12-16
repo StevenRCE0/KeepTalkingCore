@@ -324,7 +324,7 @@ struct WorkspacePlanRecordTests {
             let relation = try KeepTalkingNodeRelation(
                 from: selfNode,
                 to: peerNode,
-                relationship: .trusted([context])
+                relationship: .trusted
             )
             try await relation.save(on: db)
             try await KeepTalkingWorkspaceActuator.fulfillWorkspacePlanSlot(

@@ -16,10 +16,10 @@ struct RetireTrustInvitationsMigration: AsyncMigration {
         var recipientNodeID: UUID
 
         @Field(key: "direction")
-        var direction: [String: [String: String]]
+        var direction: String
 
         @Field(key: "status")
-        var status: [String: [String: String]]
+        var status: String
 
         init() {}
     }
@@ -33,7 +33,7 @@ struct RetireTrustInvitationsMigration: AsyncMigration {
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name = \(bind: TrustInvitation.schema)"
             ).first() != nil {
                 for invitation in try await TrustInvitation.query(on: db).all()
-                where invitation.direction["outgoing"] != nil && invitation.status["pending"] != nil {
+                where invitation.direction == "outgoing" && invitation.status == "pending" {
                     guard
                         try await KeepTalkingPeerIntent.query(on: db)
                             .filter(\.$context.$id == invitation.contextID)
@@ -56,5 +56,7 @@ struct RetireTrustInvitationsMigration: AsyncMigration {
         }
     }
 
-    func revert(on database: any Database) async throws {}
+    func revert(on database: any Database) async throws {
+        try await CreateKeepTalkingTrustInvitationsMigration().prepare(on: database)
+    }
 }

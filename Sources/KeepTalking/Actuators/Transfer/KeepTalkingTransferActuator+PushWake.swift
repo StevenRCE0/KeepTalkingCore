@@ -189,7 +189,7 @@ extension KeepTalkingTransferActuator {
                 .all()) ?? []
 
         var targets: [(nodeID: UUID, handle: KeepTalkingPushWakeHandle)] = []
-        for relation in relations where relation.relationship.allows(context: context) {
+        for relation in relations where relation.relationship.isTrustedOrOwner {
             let nodeID = relation.$to.id
             guard nodeID != kt.config.node else { continue }
             guard
@@ -209,70 +209,64 @@ extension KeepTalkingTransferActuator {
     }
 
     @KeepTalkingOperation
-    private static func sendActionWakeIfNeeded(
+    private static func wakeHost(
         _ kt: KeepTalkingClientContext,
-        actionOwner: UUID,
-        call: KeepTalkingActionCall,
-        context: KeepTalkingContext
+        _ hostNodeID: UUID,
+        for card: KeepTalkingContextMessage,
+        actionID: UUID
     ) async {
-        guard let wakeService = kt.wakeService else { return }
+        guard let wakeService = kt.wakeService, let cardID = card.id else { return }
+        let handles = await actionWakeHandles(kt, host: hostNodeID, actionID: actionID)
+        guard !handles.isEmpty else { return }
 
-        guard
-            let action = try? await KeepTalkingAction.query(on: kt.localStore.database)
-                .filter(\.$id, .equal, call.action)
-                .first(),
-            action.blockingAuthorisation == true
-        else {
-            return
-        }
-
-        let relation = try? await KeepTalkingNodeRelation.query(on: kt.localStore.database)
-            .filter(\.$from.$id, .equal, actionOwner)
-            .filter(\.$to.$id, .equal, kt.config.node)
-            .first()
-        guard let relationID = relation?.id else { return }
-
-        guard
-            let relationAction =
-                try? await KeepTalkingNodeRelationActionRelation
-                .query(on: kt.localStore.database)
-                .filter(\.$relation.$id, .equal, relationID)
-                .filter(\.$action.$id, .equal, call.action)
-                .first(),
-            let wakeHandles = relationAction.wakeHandles,
-            !wakeHandles.isEmpty
-        else {
-            return
-        }
-
-        let payload = KeepTalkingPushWakeActionPayload(
-            contextID: (try? context.requireID()) ?? context.id ?? UUID(),
+        let whole = KeepTalkingPushWakeActionPayload(
+            contextID: card.$context.id,
             senderNodeID: kt.config.node,
-            actionID: call.action
+            actionID: actionID,
+            cardID: cardID,
+            card: card
         )
-        guard
-            let envelope = try? await encryptPushWakeActionPayload(
-                payload,
-                recipientNodeID: actionOwner
-            )(kt)
-        else {
-            return
-        }
-
-        for handle in wakeHandles {
-            do {
-                let outcome = try await wakeService.sendPushWake(
+        var reference = whole
+        reference.card = nil
+        do {
+            let sealed = try await encryptPushWakeActionPayload(whole, recipientNodeID: hostNodeID)(kt)
+            let smallest = try await encryptPushWakeActionPayload(reference, recipientNodeID: hostNodeID)(kt)
+            let fits = try JSONEncoder().encode(sealed).count <= maxContextWakeEnvelopeBytes
+            for handle in handles {
+                var outcome = try await wakeService.sendPushWake(
                     .action,
                     handle: handle,
-                    payload: envelope
+                    payload: fits ? sealed : smallest
                 )
-                logRefusedWake(kt, outcome, kind: "action", node: actionOwner)
-            } catch {
-                kt.onLog?(
-                    "[push-wake][action] failed node=\(actionOwner.uuidString.lowercased()) action=\(call.action.uuidString.lowercased()) error=\(error.localizedDescription)"
-                )
+                if outcome.status == 413, fits {
+                    outcome = try await wakeService.sendPushWake(.action, handle: handle, payload: smallest)
+                }
+                logRefusedWake(kt, outcome, kind: "action", node: hostNodeID)
             }
+        } catch {
+            kt.onLog?(
+                "[push-wake][action] failed node=\(hostNodeID.uuidString.lowercased()) action=\(actionID.uuidString.lowercased()) error=\(error.localizedDescription)"
+            )
         }
+    }
+
+    private static func actionWakeHandles(
+        _ kt: KeepTalkingClientContext,
+        host: UUID,
+        actionID: UUID
+    ) async -> [KeepTalkingPushWakeHandle] {
+        let relations = try? await KeepTalkingNodeRelation.query(on: kt.localStore.database)
+            .filter(\.$from.$id, .equal, host)
+            .filter(\.$to.$id, .equal, kt.config.node)
+            .all()
+        let relationIDs = (relations ?? []).compactMap(\.id)
+        guard !relationIDs.isEmpty else { return [] }
+        let grants = try? await KeepTalkingNodeRelationActionRelation.query(on: kt.localStore.database)
+            .filter(\.$relation.$id ~~ relationIDs)
+            .filter(\.$action.$id, .equal, actionID)
+            .all()
+
+        return (grants ?? []).first { $0.wakeHandles?.isEmpty == false }?.wakeHandles ?? []
     }
 
     @KeepTalkingOperation
@@ -318,34 +312,113 @@ extension KeepTalkingTransferActuator {
     }
 
     @KeepTalkingOperation(.public)
-    private static func decryptPushWakeActionPayload(
-        _ kt: KeepTalkingClientContext,
-        _ envelope: KeepTalkingAsymmetricCipherEnvelope
-    ) async throws -> KeepTalkingPushWakeActionPayload {
-        try await decryptPushWakeActionPayload(
-            envelope,
-            localNodeID: kt.config.node,
-            remoteNodeID: envelope.senderNodeID,
-            keychain: kt.keychain
-        )(kt.database)
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func decryptPushWakeActionPayload(
+    private static func receiveActionWake(
         _ database: any Database,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         localNodeID: UUID,
-        remoteNodeID: UUID,
         keychain: any KeepTalkingKeychainStore
     ) async throws -> KeepTalkingPushWakeActionPayload {
+        let wake = try await openSealedPush(
+            database,
+            KeepTalkingPushWakeActionPayload.self,
+            envelope,
+            purpose: "push-wake-action",
+            localNodeID: localNodeID,
+            keychain: keychain
+        )
+        guard wake.senderNodeID == envelope.senderNodeID else { throw KeepTalkingClientError.notAuthorized }
+        if let card = wake.card, try await isGenuine(card, in: wake, localNodeID: localNodeID, on: database) {
+            _ = try await KeepTalkingMessagingActuator.storeIncomingMessages(
+                [card],
+                in: wake.contextID,
+                localNodeID: localNodeID
+            )(database)
+        }
+
+        return wake
+    }
+
+    private static func isGenuine(
+        _ card: KeepTalkingContextMessage,
+        in wake: KeepTalkingPushWakeActionPayload,
+        localNodeID: UUID,
+        on database: any Database
+    ) async throws -> Bool {
+        guard
+            card.id == wake.cardID,
+            card.$context.id == wake.contextID,
+            card.sender.nodeID == wake.senderNodeID,
+            case .agentTurnContinuation(_, wake.actionID, localNodeID, _, _, .pending) = card.type,
+            let action = try await KeepTalkingAction.find(wake.actionID, on: database),
+            let caller = try await KeepTalkingNode.find(wake.senderNodeID, on: database),
+            let context = try await KeepTalkingContext.find(wake.contextID, on: database),
+            let scope = try await KeepTalkingActionsActuator.allowedActionScope(
+                node: caller,
+                action: action,
+                context: context
+            )(database)
+        else { return false }
+
+        return !scope.isDenied
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func decryptPushWakeApprovalAsk(
+        _ database: any Database,
+        _ envelope: KeepTalkingAsymmetricCipherEnvelope,
+        localNodeID: UUID,
+        keychain: any KeepTalkingKeychainStore
+    ) async throws -> KeepTalkingApprovalAsk {
+        let ask = try await openSealedPush(
+            database,
+            KeepTalkingApprovalAsk.self,
+            envelope,
+            purpose: "push-wake-approval",
+            localNodeID: localNodeID,
+            keychain: keychain
+        )
+        guard ask.hostNodeID == envelope.senderNodeID else { throw KeepTalkingClientError.notAuthorized }
+
+        return ask
+    }
+
+    @KeepTalkingOperation(.public)
+    private static func decryptPushWakeApprovalSettlement(
+        _ database: any Database,
+        _ envelope: KeepTalkingAsymmetricCipherEnvelope,
+        localNodeID: UUID,
+        keychain: any KeepTalkingKeychainStore
+    ) async throws -> KeepTalkingApprovalSettlement {
+        let settlement = try await openSealedPush(
+            database,
+            KeepTalkingApprovalSettlement.self,
+            envelope,
+            purpose: "push-wake-approval-settle",
+            localNodeID: localNodeID,
+            keychain: keychain
+        )
+        guard settlement.hostNodeID == envelope.senderNodeID else { throw KeepTalkingClientError.notAuthorized }
+
+        return settlement
+    }
+
+    private static func openSealedPush<Payload: Decodable & Sendable>(
+        _ database: any Database,
+        _ type: Payload.Type,
+        _ envelope: KeepTalkingAsymmetricCipherEnvelope,
+        purpose: String,
+        localNodeID: UUID,
+        keychain: any KeepTalkingKeychainStore
+    ) async throws -> Payload {
         let payload = try await KeepTalkingCryptoActuator.decryptAsymmetricPayload(
             envelope,
-            expectedSenderNodeID: remoteNodeID,
+            expectedSenderNodeID: envelope.senderNodeID,
             localNodeID: localNodeID,
-            remoteNodeID: remoteNodeID,
+            remoteNodeID: envelope.senderNodeID,
             keychain: keychain,
-            purpose: "push-wake-action"
+            purpose: purpose
         )(database)
-        return try JSONDecoder().decode(KeepTalkingPushWakeActionPayload.self, from: payload)
+
+        return try JSONDecoder().decode(Payload.self, from: payload)
     }
 }

@@ -44,48 +44,12 @@ extension KeepTalkingNodesActuator {
 }
 
 extension KeepTalkingNodesActuator {
-    /// Replace the current node-trust scope for an existing relation.
-    @KeepTalkingOperation(.public)
-    private static func updateTrustedContexts(
-        _ database: any Database,
-        node targetNodeID: UUID,
-        allContexts: Bool,
-        contextIDs: Set<UUID>,
-        localNodeID: UUID
-    ) async throws {
-        guard
-            let relation = try await KeepTalkingNodeRelation.query(on: database)
-                .filter(\.$from.$id, .equal, localNodeID)
-                .filter(\.$to.$id, .equal, targetNodeID)
-                .first()
-        else {
-            throw KeepTalkingClientError.missingRelation
-        }
-
-        if case .owner = relation.relationship {
-            return
-        }
-
-        if allContexts {
-            relation.relationship = .trustedInAllContext
-        } else if contextIDs.isEmpty {
-            throw KeepTalkingClientError.invalidTrustScope
-        } else {
-            let contexts = try await KeepTalkingContext.query(on: database)
-                .filter(\.$id ~~ Array(contextIDs))
-                .all()
-            relation.relationship = .trusted(contexts)
-        }
-        try await relation.save(on: database)
-    }
-
     /// Marks a remote node as trusted or owned and returns the local public key for that relation.
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func trust(
         _ database: any Database,
         node targetNodeID: UUID,
-        scope: KeepTalkingNodeTrustScope = .allContexts,
         own: Bool = false,
         localNode: KeepTalkingNode,
         keychain: any KeepTalkingKeychainStore
@@ -94,29 +58,15 @@ extension KeepTalkingNodesActuator {
 
         try await KeepTalkingNode.findOrCreate(targetNodeID, on: database)
 
-        let initial: KeepTalkingRelationship
-        if own {
-            initial = .owner
-        } else {
-            switch scope {
-                case .allContexts:
-                    initial = .trustedInAllContext
-                case .context(let context):
-                    initial = .trusted([context])
-            }
-        }
+        let requested: KeepTalkingRelationship = own ? .owner : .trusted
         let relation = try await KeepTalkingNodeRelation.firstOrCreate(
             from: localNodeID,
             to: targetNodeID,
-            initial: initial,
+            initial: requested,
             on: database
         )
-        let merged =
-            own
-            ? KeepTalkingRelationship.owner
-            : mergedTrustRelationship(current: relation.relationship, requestedScope: scope)
-        if merged != relation.relationship {
-            relation.relationship = merged
+        if relation.relationship < requested {
+            relation.relationship = requested
             try await relation.save(on: database)
         }
 
@@ -239,7 +189,7 @@ extension KeepTalkingNodesActuator {
         let relation = try await KeepTalkingNodeRelation.firstOrCreate(
             from: sourceNodeID,
             to: localNodeID,
-            initial: .pending,
+            initial: .seen,
             on: database
         )
 
@@ -369,31 +319,5 @@ extension KeepTalkingNodesActuator {
         return try await KeepTalkingMessagingActuator.allIDs(
             of: KeepTalkingNode.self
         )(database)
-    }
-
-    static func mergedTrustRelationship(
-        current: KeepTalkingRelationship,
-        requestedScope: KeepTalkingNodeTrustScope
-    ) -> KeepTalkingRelationship {
-        switch requestedScope {
-            case .allContexts:
-                switch current {
-                    case .owner:
-                        return .owner
-                    case .trustedInAllContext, .trusted, .pending:
-                        return .trustedInAllContext
-                }
-            case .context(let context):
-                switch current {
-                    case .owner, .trustedInAllContext:
-                        return current
-                    case .trusted(let existingContexts):
-                        var merged = Set(existingContexts)
-                        merged.insert(context)
-                        return .trusted(Array(merged))
-                    case .pending:
-                        return .trusted([context])
-                }
-        }
     }
 }

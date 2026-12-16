@@ -231,6 +231,12 @@ switch is exhaustive over the kind enum, adding a new envelope type is a compile
 it is wired into the wire format, and so is forgetting to give it a lane — the format
 cannot silently drift from the model.
 
+Packets are JSON, except for the two chunk kinds (``KeepTalkingBlobChunkEnvelope`` and
+``KeepTalkingOneTimeBlobChunk``): ``KeepTalkingEnvelopePacket/encode(_:)`` sends those as a
+`0x01` byte, the length of a JSON header with the chunk's data left empty, the header, then
+the chunk's raw bytes, so file data isn't inflated by base64.
+``KeepTalkingEnvelopePacket/decode(_:)`` reads either form; JSON never starts with `0x01`.
+
 The attachment seals the encoded packet with the room's payload key and publishes it. On
 receive it opens the payload — anything the room's key did not seal is dropped — decodes
 the packet, drops an envelope whose transport context ID names another context, and hands
