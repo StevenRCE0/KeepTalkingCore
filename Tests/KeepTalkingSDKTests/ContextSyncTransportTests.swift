@@ -14,7 +14,8 @@ struct ContextSyncTransportTests {
                 contextID: contextID,
                 node: nodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: nodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let syncID = UUID(uuidString: "30000000-0000-0000-0000-000000000001")!
@@ -71,7 +72,8 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -98,7 +100,7 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let result = try await KeepTalkingSyncActuator.dispatchContextSyncSummaryRequest(
                 to: config.node,
                 in: context
@@ -236,7 +238,8 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -313,7 +316,7 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             _ = try await KeepTalkingSyncActuator.contextSyncSnapshot(
                 for: config.contextID
             )(kt)
@@ -700,7 +703,8 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -720,7 +724,7 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingMessagingActuator.saveIncomingMessages(
                 [
                     makeMessage(
@@ -768,7 +772,8 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -791,7 +796,7 @@ struct ContextSyncTransportTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let attachments = try await KeepTalkingMessagingActuator.saveIncomingAttachments(
                 [
                     KeepTalkingContextAttachmentDTO(
@@ -843,7 +848,8 @@ struct ContextSyncTransportTests {
         )(localStore.database)
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -853,7 +859,7 @@ struct ContextSyncTransportTests {
             uuidString: "00000000-0000-0000-0000-000000000512"
         )!
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let attachments = try await KeepTalkingMessagingActuator.saveIncomingAttachments(
                 [
                     KeepTalkingContextAttachmentDTO(
@@ -902,7 +908,8 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
         let request = UUID(uuidString: "00000000-0000-0000-0000-000000000999")!
         let summary = KeepTalkingContextSyncMetadata(
@@ -943,7 +950,8 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: .unavailable
         )
         let request = UUID(
             uuidString: "00000000-0000-0000-0000-000000000998"
@@ -969,7 +977,7 @@ struct ContextSyncTransportTests {
             await Task.yield()
         }
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(
                 .failureResult(failure)
             )(kt)
@@ -1118,8 +1126,8 @@ struct ContextSyncTransportTests {
         let multiplexer = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: config,
-            transport: multiplexer.transport,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
+            transport: multiplexer.transport
         )
         let context = KeepTalkingContext(id: config.contextID)
         try await context.save(on: localStore.database)
@@ -1169,7 +1177,7 @@ struct ContextSyncTransportTests {
             blobID: recentAttachment.blobID,
             pathExtension: "png"
         )
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingTransferActuator.upsertBlobRecord(
                 blobID: recentAttachment.blobID,
                 relativePath: stored.relativePath,

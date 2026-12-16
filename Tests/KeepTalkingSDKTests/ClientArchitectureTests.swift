@@ -70,11 +70,11 @@ struct ClientArchitectureTests {
         try await KeepTalkingNode(id: nodeID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            localStore: store,
-            keychain: keychain
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain),
+            transport: .unavailable
         )
 
-        let secret = try await withKeepTalkingClient(client.context) { kt in
+        let secret = try await withKeepTalkingClient(client) { kt in
             let created = try await KeepTalkingContextActuator.createContext(
                 contextID: contextID,
                 named: "ScopedClient"
@@ -83,7 +83,7 @@ struct ClientArchitectureTests {
             return try await KeepTalkingNodesActuator.ensureGroupChatSecret(for: contextID)(kt)
         }
         #expect(!secret.isEmpty)
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let reloaded = try await KeepTalkingNodesActuator.loadGroupChatSecret(for: contextID)(kt)
             #expect(reloaded == secret)
         }
@@ -101,9 +101,8 @@ struct ClientArchitectureTests {
         try await KeepTalkingNode(id: nodeID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            transport: multiplexer.transport,
-            localStore: store,
-            keychain: keychain
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain),
+            transport: multiplexer.transport
         )
         try await KeepTalkingContextActuator.createContext(
             contextID: contextID,
@@ -142,24 +141,24 @@ struct ClientArchitectureTests {
         #expect(observedCancel.withLockedValue { $0 })
     }
 
-    @Test("clients built on one runtime share its executors and one-time blob stores")
-    func clientsShareOneRuntime() async throws {
+    @Test("clients of one identity share its executors and blob stores")
+    func clientsShareOneIdentity() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let node = UUID()
-        let runtime = KeepTalkingActionRuntime(
+        let identity = KeepTalkingIdentity(
             node: node,
             localStore: store,
             keychain: KeepTalkingInMemoryKeychainStore()
         )
         let first = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: node),
-            runtime: runtime,
-            localStore: store
+            identity: identity,
+            transport: .unavailable
         )
         let second = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: node),
-            runtime: runtime,
-            localStore: store
+            identity: identity,
+            transport: .unavailable
         )
         #expect(first.mcpManager === second.mcpManager)
         #expect(first.skillManager === second.skillManager)
@@ -167,9 +166,11 @@ struct ClientArchitectureTests {
         #expect(first.oneTimeBlobOutbox === second.oneTimeBlobOutbox)
         #expect(first.oneTimeBlobAssembler === second.oneTimeBlobAssembler)
         #expect(first.stagedFileStore === second.stagedFileStore)
+        #expect(first.identity === second.identity)
         let alone = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: node),
-            localStore: store
+            identity: KeepTalkingIdentity(node: node, localStore: store),
+            transport: .unavailable
         )
         #expect(alone.mcpManager !== first.mcpManager)
         for client in [first, second, alone] { await client.awaitStartupWork() }
@@ -181,7 +182,8 @@ struct ClientArchitectureTests {
         let store = try await KeepTalkingInMemoryStore.make()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
 
         await withTaskGroup(of: Void.self) { group in

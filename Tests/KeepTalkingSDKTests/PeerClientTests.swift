@@ -173,22 +173,20 @@ struct PeerClientTests {
             let seed = Seed(localID: UUID(), localKey: .init())
             let store = try await KeepTalkingInMemoryStore.make()
             let keychain = KeepTalkingInMemoryKeychainStore()
-            let executor = KeepTalkingClient(
-                config: KeepTalkingConfig(node: seed.localID),
-                wakeService: wakeService,
-                runtime: KeepTalkingActionRuntime(
-                    node: seed.localID,
-                    localStore: store,
-                    keychain: keychain,
-                    primitiveRegistry: primitiveRegistry
-                ),
-                localStore: store,
-                keychain: keychain
-            )
-            let client = KeepTalkingPeerClient(
-                localNodeID: seed.localID,
+            let identity = KeepTalkingIdentity(
+                node: seed.localID,
                 localStore: store,
                 keychain: keychain,
+                primitiveRegistry: primitiveRegistry
+            )
+            let executor = KeepTalkingClient(
+                config: KeepTalkingConfig(node: seed.localID),
+                identity: identity,
+                transport: .unavailable,
+                wakeService: wakeService
+            )
+            let client = KeepTalkingPeerClient(
+                identity: identity,
                 transport: sfu.transport,
                 configuration: .init(
                     dialTimeout: .seconds(2),
@@ -196,7 +194,6 @@ struct PeerClientTests {
                     pairHelloInterval: .milliseconds(200),
                     addressBook: addressBook
                 ),
-                runtime: executor.runtime,
                 executor: { _ in executor }
             )
             let lines = Lines()
@@ -310,7 +307,7 @@ struct PeerClientTests {
             approvingContext: .contexts([KeepTalkingContext(id: contextID)])
         ).save(on: bob.store.database)
 
-        let result = try await withKeepTalkingClient(alice.executor.context) { kt in
+        let result = try await withKeepTalkingClient(alice.executor) { kt in
             try await KeepTalkingActionsActuator.dispatchActionCall(
                 actionOwner: bob.id,
                 call: KeepTalkingActionCall(
@@ -348,7 +345,7 @@ struct PeerClientTests {
         let source = directory.appendingPathComponent("source.bin")
         try payload.write(to: source)
 
-        let ref = try await withKeepTalkingClient(bob.executor.context) { kt in
+        let ref = try await withKeepTalkingClient(bob.executor) { kt in
             try await KeepTalkingTransferActuator.sendOneTimeBlob(
                 fileURL: source,
                 filename: "report.bin",
@@ -356,7 +353,7 @@ struct PeerClientTests {
                 to: alice.id
             )(kt)
         }
-        let received = try await withKeepTalkingClient(alice.executor.context) { kt in
+        let received = try await withKeepTalkingClient(alice.executor) { kt in
             try await KeepTalkingTransferActuator.materializeOneTimeBlob(
                 ref,
                 from: bob.id,
@@ -367,7 +364,7 @@ struct PeerClientTests {
         #expect(try Data(contentsOf: received) == payload)
 
         await #expect(throws: KeepTalkingOneTimeBlobError.self) {
-            try await withKeepTalkingClient(carol.executor.context) { kt in
+            try await withKeepTalkingClient(carol.executor) { kt in
                 try await KeepTalkingTransferActuator.materializeOneTimeBlob(
                     ref,
                     from: bob.id,
@@ -396,7 +393,7 @@ struct PeerClientTests {
         let source = directory.appendingPathComponent("source.bin")
         try payload.write(to: source)
 
-        let ref = try await withKeepTalkingClient(bob.executor.context) { kt in
+        let ref = try await withKeepTalkingClient(bob.executor) { kt in
             try await KeepTalkingTransferActuator.sendOneTimeBlob(
                 fileURL: source,
                 filename: "notes.bin",
@@ -404,7 +401,7 @@ struct PeerClientTests {
                 to: alice.id
             )(kt)
         }
-        let received = try await withKeepTalkingClient(alice.executor.context) { kt in
+        let received = try await withKeepTalkingClient(alice.executor) { kt in
             try await KeepTalkingTransferActuator.materializeOneTimeBlob(
                 ref,
                 from: bob.id,
@@ -958,7 +955,7 @@ struct PeerClientTests {
         defer { _ = watching }
 
         let call = Task {
-            try await withKeepTalkingClient(alice.executor.context) { kt in
+            try await withKeepTalkingClient(alice.executor) { kt in
                 try await KeepTalkingActionsActuator.dispatchActionCall(
                     actionOwner: bob.id,
                     call: KeepTalkingActionCall(
@@ -1072,7 +1069,7 @@ struct PeerClientTests {
         defer { _ = watchers }
 
         let call = Task {
-            try await withKeepTalkingClient(alice.executor.context) { kt in
+            try await withKeepTalkingClient(alice.executor) { kt in
                 try await KeepTalkingActionsActuator.dispatchActionCall(
                     actionOwner: bob.id,
                     call: KeepTalkingActionCall(
@@ -1172,7 +1169,7 @@ struct PeerClientTests {
         try await Self.grant(action, from: bob, to: alice.id, in: .contexts([KeepTalkingContext(id: contextID)]))
 
         let call = Task {
-            try await withKeepTalkingClient(alice.executor.context) { kt in
+            try await withKeepTalkingClient(alice.executor) { kt in
                 try await KeepTalkingActionsActuator.dispatchActionCall(
                     actionOwner: bob.id,
                     call: KeepTalkingActionCall(
@@ -1272,7 +1269,7 @@ struct PeerClientTests {
             targetNodeID: bob.id,
             call: KeepTalkingActionCall(action: actionID, arguments: ["url": .string("https://example.com")])
         )
-        let card = try await withKeepTalkingClient(alice.executor.context) { kt in
+        let card = try await withKeepTalkingClient(alice.executor) { kt in
             let sealed = try await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(request)(kt)
             let card = KeepTalkingContextMessage(
                 context: context,
@@ -1346,9 +1343,7 @@ struct PeerClientTests {
 
         await bob.client.stop()
         let returned = KeepTalkingPeerClient(
-            localNodeID: bob.id,
-            localStore: bob.store,
-            keychain: bob.keychain,
+            identity: bob.executor.identity,
             transport: sfu.transport,
             configuration: .init(
                 dialTimeout: .seconds(2),
@@ -1356,7 +1351,6 @@ struct PeerClientTests {
                 pairHelloInterval: .milliseconds(200),
                 addressBook: addresses
             ),
-            runtime: bob.executor.runtime,
             executor: { _ in bob.executor }
         )
         try await returned.start()
@@ -1429,7 +1423,7 @@ struct PeerClientTests {
         let open = try await Self.primitive(.openWithURL, on: carol)
         try await Self.grant(open, from: carol, to: alice.id, in: .all)
         #expect(try await Self.eventually { alice.client.onlineOwners() == [bob.id] })
-        let forged = try await withKeepTalkingClient(carol.executor.context) { kt in
+        let forged = try await withKeepTalkingClient(carol.executor) { kt in
             try await KeepTalkingNodesActuator.ownedDeviceState(for: alice.id)(kt)
         }
         try carol.client.send(forged, to: alice.id)
@@ -1437,10 +1431,10 @@ struct PeerClientTests {
         #expect(alice.client.ownedDeviceStates[carol.id] == nil)
         #expect(try await Self.allowed(open, for: alice, in: nil) == nil)
 
-        let current = KeepTalkingContext(id: alice.executor.context.config.contextID)
+        let current = KeepTalkingContext(id: alice.executor.config.contextID)
         try await current.save(on: alice.store.database)
         let statuses = try await KeepTalkingNodesActuator.qualifiedNodeStatuses(
-            alice.executor.context,
+            alice.executor,
             in: current,
             from: nil
         )

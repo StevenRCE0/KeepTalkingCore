@@ -27,11 +27,11 @@ struct AliasSharingWireTests {
         try await KeepTalkingNodesActuator.setAlias(
             "Ada", for: .node(alice.nodeID), scopeContextID: contextID)(alice.database)
 
-        try await withKeepTalkingClient(alice.client.context) { kt in
+        try await withKeepTalkingClient(alice.client) { kt in
             let push = try await KeepTalkingNodesActuator.ownAliasPush()(kt)
             #expect(push.alias.name == "Ada")
             #expect(push.alias.contextID == contextID)
-            try await withKeepTalkingClient(bob.client.context) { kt in
+            try await withKeepTalkingClient(bob.client) { kt in
                 try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
                 #expect(try await suggestion(on: bob, from: alice, in: contextID)?.alias.name == "Ada")
                 #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
@@ -43,7 +43,7 @@ struct AliasSharingWireTests {
                 try await KeepTalkingNodesActuator.setAlias(
                     "Adeline", for: .node(alice.nodeID), scopeContextID: contextID)(alice.database)
                 let alias = try await KeepTalkingNodesActuator.ownScopedAlias()(kt)
-                let result = try await withKeepTalkingClient(alice.client.context) { kt in
+                let result = try await withKeepTalkingClient(alice.client) { kt in
                     try await KeepTalkingSyncActuator.executeContextSyncSummaryRequest(
                         KeepTalkingContextSyncSummaryRequest(
                             context: contextID,
@@ -73,20 +73,20 @@ struct AliasSharingWireTests {
         try await know([alice, bob])
         try await KeepTalkingNodesActuator.setAlias(
             "Ada", for: .node(alice.nodeID), scopeContextID: contextID)(alice.database)
-        let firstPush = try await withKeepTalkingClient(alice.client.context) { kt in
+        let firstPush = try await withKeepTalkingClient(alice.client) { kt in
             try await KeepTalkingNodesActuator.ownAliasPush()(kt)
         }
-        try await withKeepTalkingClient(bob.client.context) { kt in
+        try await withKeepTalkingClient(bob.client) { kt in
             try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(firstPush))(kt)
         }
         #expect(try await suggestion(on: bob, from: alice, in: contextID) != nil)
 
         try await KeepTalkingNodesActuator.setAliasShared(
             false, .scoped, in: contextID, localNodeID: alice.nodeID)(alice.database)
-        try await withKeepTalkingClient(alice.client.context) { kt in
+        try await withKeepTalkingClient(alice.client) { kt in
             let push = try await KeepTalkingNodesActuator.ownAliasPush()(kt)
             #expect(push.alias.isEmpty)
-            try await withKeepTalkingClient(bob.client.context) { kt in
+            try await withKeepTalkingClient(bob.client) { kt in
                 try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
             }
             #expect(try await suggestion(on: bob, from: alice, in: contextID) == nil)
@@ -131,7 +131,7 @@ struct AliasSharingWireTests {
         try await relate(bob.nodeID, to: alice.nodeID, .trusted, on: bob.database)
         try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
 
-        try await withKeepTalkingClient(bob.client.context) { kt in
+        try await withKeepTalkingClient(bob.client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
                 try await status(from: alice, to: bob.nodeID)
             )(kt)
@@ -144,7 +144,7 @@ struct AliasSharingWireTests {
             #expect(try await suggestion(on: bob, from: alice, in: nil)?.alias.name == "Ada")
 
             // Carol doesn't trust Alice back.
-            try await withKeepTalkingClient(carol.client.context) { kt in
+            try await withKeepTalkingClient(carol.client) { kt in
                 try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
                     try await status(from: alice, to: carol.nodeID),
                     sealed: true
@@ -163,7 +163,7 @@ struct AliasSharingWireTests {
         try await relate(alice.nodeID, to: bob.nodeID, .trusted, on: alice.database)
         try await relate(bob.nodeID, to: alice.nodeID, .trusted, on: bob.database)
         try await KeepTalkingNodesActuator.setAlias("Ada", for: .node(alice.nodeID))(alice.database)
-        try await withKeepTalkingClient(bob.client.context) { kt in
+        try await withKeepTalkingClient(bob.client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
                 try await status(from: alice, to: bob.nodeID),
                 sealed: true
@@ -205,10 +205,10 @@ struct AliasSharingWireTests {
             blobStore: alice.client.blobStore
         )(alice.database)
 
-        try await withKeepTalkingClient(alice.client.context) { kt in
+        try await withKeepTalkingClient(alice.client) { kt in
             let push = try await KeepTalkingNodesActuator.ownAliasPush()(kt)
             #expect(push.alias.appearance?.avatar?.blobID == blobID)
-            try await withKeepTalkingClient(bob.client.context) { kt in
+            try await withKeepTalkingClient(bob.client) { kt in
                 try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
                 #expect(try await KeepTalkingNodesActuator.missingSuggestionAvatarBlobIDs()(kt) == [blobID])
             }
@@ -239,7 +239,7 @@ struct AliasSharingWireTests {
                     ]))
 
             // …and Bob pulls it from her.
-            await withKeepTalkingClient(bob.client.context) { kt in
+            await withKeepTalkingClient(bob.client) { kt in
                 await KeepTalkingTransferActuator.handleBlobTransferEnvelope(offer)(kt)
             }
             let pull = try #require(
@@ -259,7 +259,7 @@ struct AliasSharingWireTests {
             #expect(chunks.map(\.recipient) == [bob.nodeID])
 
             // …and the blob is Bob's once they land.
-            let ready = try await withKeepTalkingClient(bob.client.context) { kt in
+            let ready = try await withKeepTalkingClient(bob.client) { kt in
                 for chunk in chunks { await KeepTalkingTransferActuator.handleBlobChunk(chunk)(kt) }
                 return try await KeepTalkingTransferActuator.isBlobReady(blobID: blobID)(kt)
             }
@@ -280,8 +280,8 @@ struct AliasSharingWireTests {
         try await KeepTalkingNode(id: nodeID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            transport: transport,
-            localStore: store
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
+            transport: transport
         )
         return Node(store: store, client: client, nodeID: nodeID)
     }
@@ -313,7 +313,7 @@ struct AliasSharingWireTests {
     }
 
     private func status(from node: Node, to recipient: UUID) async throws -> KeepTalkingNodeStatus {
-        return try await withKeepTalkingClient(node.client.context) { kt in
+        return try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingNodesActuator.currentNodeStatus(
                 context: KeepTalkingContext(id: contextID),
                 recipientNodeID: recipient
@@ -335,7 +335,7 @@ struct AliasSharingWireTests {
     }
 
     private func pages(from responder: Node) -> KeepTalkingContextSyncSetPages {
-        let context = responder.client.context
+        let context = responder.client
 
         return KeepTalkingContextSyncSetPages(
             sideNotes: { request in

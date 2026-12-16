@@ -101,7 +101,8 @@ struct ConnectorTurnTimeoutTests {
         let contextID = UUID()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
         await client.awaitStartupWork()
         let context = KeepTalkingContext(id: contextID)
@@ -115,7 +116,7 @@ struct ConnectorTurnTimeoutTests {
             remoteActionCreationActions: [],
             lazyRegistry: KeepTalkingLazyToolRegistry()
         )
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             let task = Task {
                 try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
                     [.init(id: "cancelled-call", name: "nonexistent_tool", argumentsJSON: "{}")],

@@ -103,9 +103,10 @@ struct ContextCreationTests {
         let contextID = UUID()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             do {
                 try await KeepTalkingNodesActuator.setGroupChatSecret(
                     Data(repeating: 7, count: 32),

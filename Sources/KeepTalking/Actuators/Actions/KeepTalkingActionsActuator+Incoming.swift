@@ -5,7 +5,7 @@ import MCP
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation
     private static func handleIncomingActionCallRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest
     ) async throws {
         let requestID = request.id.uuidString.lowercased()
@@ -39,7 +39,7 @@ extension KeepTalkingActionsActuator {
         }
 
         let decision = kt.actionCallCoordinator.beginOrJoinIncoming(request: request) {
-            Task<KeepTalkingActionCallResult, Never> { [weak client = kt.client] in
+            Task<KeepTalkingActionCallResult, Never> { [weak client = kt] in
                 guard let client else {
                     return actionCallErrorResult(
                         request,
@@ -47,12 +47,12 @@ extension KeepTalkingActionsActuator {
                     )
                 }
 
-                return await withKeepTalkingClient(client.context) { kt in
+                return await withKeepTalkingClient(client) { kt in
                     do {
                         let context = try await KeepTalkingContextActuator.requireContext(
                             request.contextID
                         )(kt.database)
-                        let execute: @Sendable () async -> KeepTalkingActionCallResult = { [weak client = kt.client] in
+                        let execute: @Sendable () async -> KeepTalkingActionCallResult = { [weak client = kt] in
                             guard let client else {
                                 return actionCallErrorResult(
                                     request,
@@ -60,15 +60,15 @@ extension KeepTalkingActionsActuator {
                                 )
                             }
 
-                            return await withKeepTalkingClient(client.context) { kt in
+                            return await withKeepTalkingClient(client) { kt in
                                 await executeActionCallRequest(
                                     request,
                                     context: context,
-                                    onAcknowledgement: { [weak client = kt.client] state, message in
+                                    onAcknowledgement: { [weak client = kt] state, message in
                                         guard let client else { return }
 
                                         await sendActionCallAcknowledgementBestEffort(
-                                            client.context,
+                                            client,
                                             request,
                                             state: state,
                                             message: message
@@ -167,13 +167,13 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func isSkillAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ actionID: UUID
     ) async -> Bool {
         guard
             let action = try? await KeepTalkingAction.find(
                 actionID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             case .skill = action.payload
         else { return false }
@@ -197,7 +197,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func sendIncomingActionCallResult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingActionCallResult,
         requestID: String,
         actionID: String
@@ -210,7 +210,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func sendActionCallAcknowledgementBestEffort(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest,
         state: KeepTalkingRequestAckState,
         message: String?
@@ -242,7 +242,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func finalizeIncomingActionCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         requestID: UUID,
         result: KeepTalkingActionCallResult
     ) {
@@ -251,7 +251,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func dispatchActionCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionOwner: UUID,
         call: KeepTalkingActionCall,
         context: KeepTalkingContext,

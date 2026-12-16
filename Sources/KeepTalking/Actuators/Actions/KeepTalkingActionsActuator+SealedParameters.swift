@@ -38,7 +38,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func sealCallParameters(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ parameters: [String: String],
         for peerNodeID: UUID?
     ) async -> Data? {
@@ -69,7 +69,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func openSealedCallParameters(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ sealed: Data
     ) async -> [String: String]? {
         guard
@@ -91,7 +91,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func continuationCallParameters(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for message: KeepTalkingContextMessage
     ) async -> [String: String]? {
         guard
@@ -135,7 +135,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func openAsymmetricPayloadFromEitherEnd(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         purpose: String
     ) async -> Data? {
@@ -144,7 +144,7 @@ extension KeepTalkingActionsActuator {
                 envelope,
                 expectedSenderNodeID: envelope.senderNodeID,
                 purpose: purpose
-            )(kt.context)
+            )(kt)
         {
             return payload
         }
@@ -152,7 +152,7 @@ extension KeepTalkingActionsActuator {
             let payload = try? await KeepTalkingCryptoActuator.decryptAsymmetricPayloadAsSender(
                 envelope,
                 purpose: purpose
-            )(kt.context)
+            )(kt)
         {
             return payload
         }

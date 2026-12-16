@@ -9,7 +9,7 @@ extension KeepTalkingVoiceActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func ensureVoiceCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         sessionID: UUID,
         contextID: UUID,
         participant: UUID? = nil,
@@ -39,14 +39,14 @@ extension KeepTalkingVoiceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func appendVoiceTranscriptLine(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         sessionID: UUID,
         contextID: UUID,
         text: String,
         source: KeepTalkingVoiceTranscriptSource,
         lineID: UUID? = nil
     ) async throws -> UUID {
-        let db = kt.localStore.database
+        let db = kt.database
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             kt.onLog?(
@@ -149,10 +149,10 @@ extension KeepTalkingVoiceActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func handleIncomingVoiceTranscriptLine(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingVoiceCallTranscriptLinePayload
     ) async throws -> Bool {
-        let db = kt.localStore.database
+        let db = kt.database
         if payload.from == kt.config.node {
             return false
         }
@@ -330,7 +330,7 @@ extension KeepTalkingVoiceActuator {
 
     @KeepTalkingOperation(.public)
     private static func localLeaveVoiceCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         sessionID: UUID,
         contextID: UUID
     ) async {
@@ -342,7 +342,7 @@ extension KeepTalkingVoiceActuator {
 
             return
         }
-        let peersOnline = kt.client.onlineNodeIDs().filter { $0 != kt.config.node }
+        let peersOnline = kt.onlineNodeIDs().filter { $0 != kt.config.node }
         if peersOnline.isEmpty {
             kt.onLog?(
                 "[voice-transcript] local leave — solo (no peers online); sealing \(tag)"
@@ -352,7 +352,7 @@ extension KeepTalkingVoiceActuator {
             return
         }
         try? await Task.sleep(for: .seconds(sealProbeWaitSeconds))
-        kt.voiceCallPresence.retainOnline(kt.client.onlineNodeIDs())
+        kt.voiceCallPresence.retainOnline(kt.onlineNodeIDs())
         let others = kt.voiceCallPresence.participants(in: contextID)
             .map(\.nodeID)
             .filter { $0 != kt.config.node }
@@ -369,7 +369,7 @@ extension KeepTalkingVoiceActuator {
         await sealOnLeave(kt, sessionID)
     }
 
-    private static func sealOnLeave(_ kt: KeepTalkingClientContext, _ sessionID: UUID) async {
+    private static func sealOnLeave(_ kt: KeepTalkingClient, _ sessionID: UUID) async {
         do {
             try await sealVoiceCall(sessionID: sessionID)(kt)
         } catch {
@@ -379,7 +379,7 @@ extension KeepTalkingVoiceActuator {
 
     @KeepTalkingOperation
     private static func handleVoiceCallEndedProbe(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ ended: KeepTalkingVoiceCallEndedPayload
     ) {
         guard ended.from != kt.config.node else { return }
@@ -394,10 +394,10 @@ extension KeepTalkingVoiceActuator {
 
     @KeepTalkingOperation(.public)
     private static func sweepStaleVoiceCalls(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         staleness: TimeInterval = 120
     ) async {
-        kt.voiceCallPresence.retainOnline(kt.client.onlineNodeIDs())
+        kt.voiceCallPresence.retainOnline(kt.onlineNodeIDs())
         let now = Date()
         for call in kt.voiceCalls.activeCalls() {
             let sessionID = call.id
@@ -408,7 +408,7 @@ extension KeepTalkingVoiceActuator {
             if peerPresent { continue }
             do {
                 let lastLine = try await KeepTalkingVoiceTranscriptLine.query(
-                    on: kt.localStore.database
+                    on: kt.database
                 )
                 .filter(\.$sessionID == sessionID)
                 .sort(\.$timestamp, .descending)
@@ -429,7 +429,7 @@ extension KeepTalkingVoiceActuator {
 
     @KeepTalkingOperation(.public)
     private static func sealVoiceCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         sessionID: UUID
     ) async throws {
         guard let rec = kt.voiceCalls.record(sessionID) else {
@@ -484,7 +484,7 @@ extension KeepTalkingVoiceActuator {
         guard
             try await KeepTalkingContextMessage.find(
                 entryID,
-                on: kt.localStore.database
+                on: kt.database
             ) == nil
         else {
             kt.onLog?(

@@ -5,7 +5,7 @@ import MCP
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func executeEvaluateJSToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String
     ) async throws -> String {
         let args = (try? decodeToolArguments(rawArguments)) ?? [:]

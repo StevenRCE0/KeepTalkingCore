@@ -15,7 +15,7 @@ public struct KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope:
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onEncryptedAgentTurnContinuationResponse(
         _ handler:
-            @escaping @Sendable (KeepTalkingClientContext, KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
+            @escaping @Sendable (KeepTalkingClient, KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
     ) {
         register(KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.self) { kt, envelope in
             try await handler(kt, envelope.payload)

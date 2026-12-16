@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation(.public)
     private static func stageAliasPermission(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID,
         aliasID: UUID,
         toNodeID: UUID,
@@ -44,7 +44,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func grantAliasPermission(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         aliasID: UUID,
         toNodeID: UUID,
         scope: KeepTalkingActionPermissionScope,
@@ -85,7 +85,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func setAliasPermissionScope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         aliasID: UUID,
         toNodeID: UUID,
         scope: KeepTalkingActionPermissionScope,
@@ -111,7 +111,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func revokeAliasPermission(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         aliasID: UUID,
         fromNodeID: UUID,
         context: KeepTalkingContext? = nil,
@@ -148,7 +148,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func aliasReachCount(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         aliasID: UUID
     ) async -> Int {
         do {

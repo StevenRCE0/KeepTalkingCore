@@ -82,7 +82,7 @@ public struct KeepTalkingAgentConfigurationRequest: Sendable, Equatable {
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func resolveAgentConfiguration(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingAgentConfigurationRequest
     ) async throws -> KeepTalkingAgentConfiguration {
         guard let provider = kt.agentConfigurationProvider,

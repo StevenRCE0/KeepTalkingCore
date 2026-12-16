@@ -3,7 +3,7 @@ import KeepTalkingSDK
 
 extension KeepTalkingCLIController {
     func runMCPManagementCommand(_ command: MCPManagementCommand) async throws {
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             switch command {
                 case .list:
                     await listMCPActions()
@@ -28,7 +28,7 @@ extension KeepTalkingCLIController {
     }
 
     func listMCPActions() async {
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             do {
                 let actions = try await KeepTalkingActionsActuator.listAvailableActions()(kt)
                     .filter { $0.isMCP }
@@ -55,7 +55,7 @@ extension KeepTalkingCLIController {
             print("Invalid action UUID: \(trimmedActionID)")
             return
         }
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             do {
                 try await KeepTalkingActionsActuator.removeMCPAction(actionID: actionID)(kt)
                 print("[mcp] removed action=\(actionID.uuidString.lowercased())")
@@ -130,7 +130,7 @@ extension KeepTalkingCLIController {
             ? "MCP server: \(name)"
             : trimmedDescription
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let action = try await KeepTalkingActionsActuator.registerAction(
                 payload: .mcpBundle(
                     KeepTalkingMCPBundle(
@@ -251,7 +251,7 @@ extension KeepTalkingCLIController {
         command: [String],
         environment: [String: String]
     ) async throws {
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let action = try await KeepTalkingActionsActuator.registerAction(
                 payload: .mcpBundle(
                     KeepTalkingMCPBundle(

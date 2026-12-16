@@ -5,7 +5,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func outgoingLinkPreviews(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for text: String
     ) async -> [KeepTalkingLinkPreview] {
         guard let fetcher = kt.linkPreviewFetcher else { return [] }

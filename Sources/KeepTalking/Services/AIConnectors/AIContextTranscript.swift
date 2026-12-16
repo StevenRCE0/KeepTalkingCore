@@ -21,19 +21,19 @@ extension KeepTalkingOrchestrationActuator {
     /// message-list builder.
     @KeepTalkingOperation
     private static func loadContextSelection(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID
     ) async throws -> (
         allMessages: [KeepTalkingContextMessage],
         threadedSegments: [(thread: KeepTalkingThread, messages: [KeepTalkingContextMessage])],
         selected: [(thread: KeepTalkingThread?, messages: [KeepTalkingContextMessage])]
     ) {
-        let threads = try await KeepTalkingThread.query(on: kt.localStore.database)
+        let threads = try await KeepTalkingThread.query(on: kt.database)
             .filter(\.$context.$id, .equal, contextID)
             .all()
 
         let allMessages = try await KeepTalkingContextMessage.query(
-            on: kt.localStore.database
+            on: kt.database
         )
         .filter(\.$context.$id, .equal, contextID)
         .all()
@@ -59,7 +59,7 @@ extension KeepTalkingOrchestrationActuator {
     /// Conversation messages are excluded — use `agentContextMessages` for those.
     @KeepTalkingOperation
     private static func agentContextTranscript(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ context: KeepTalkingContext,
         actionStubs: [KeepTalkingActionStub],
         remoteActionCreationEntries: [KeepTalkingActionCreationCatalogEntry] = []
@@ -83,7 +83,7 @@ extension KeepTalkingOrchestrationActuator {
     /// overrides the messages node names are collected from.
     @KeepTalkingOperation
     private static func agentContextTranscriptParts(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ context: KeepTalkingContext,
         actionStubs: [KeepTalkingActionStub],
         remoteActionCreationEntries: [KeepTalkingActionCreationCatalogEntry] = [],
@@ -93,7 +93,7 @@ extension KeepTalkingOrchestrationActuator {
         guard let contextID = context.id else {
             return ("", "")
         }
-        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.localStore.database).scoped(to: contextID)
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.database).scoped(to: contextID)
 
         let threadMapSummary: String
         let allSelectedMessages: [KeepTalkingContextMessage]
@@ -112,12 +112,12 @@ extension KeepTalkingOrchestrationActuator {
         }
 
         let attachmentCount = try await KeepTalkingContextAttachment.query(
-            on: kt.localStore.database
+            on: kt.database
         )
         .filter(\.$context.$id, .equal, contextID)
         .count()
         let recentAttachmentNames = try await KeepTalkingContextAttachment.query(
-            on: kt.localStore.database
+            on: kt.database
         )
         .filter(\.$context.$id, .equal, contextID)
         .sort(\.$createdAt, .descending)
@@ -142,7 +142,7 @@ extension KeepTalkingOrchestrationActuator {
         let transcriptSessions =
             (try? await KeepTalkingVoiceActuator.voiceTranscriptSessionSummaries(
                 in: contextID
-            )(kt.localStore.database))
+            )(kt.database))
             ?? []
         let voiceTranscriptSummary: String
         if !transcriptSessions.isEmpty {
@@ -186,7 +186,7 @@ extension KeepTalkingOrchestrationActuator {
     /// and the current user message in the request messages array.
     @KeepTalkingOperation
     private static func agentContextMessages(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ context: KeepTalkingContext,
         excludingMessageID: UUID? = nil,
         excludingAgentTurnID: UUID? = nil
@@ -460,7 +460,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func renderActionCreationPeerSummary(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ entries: [KeepTalkingActionCreationCatalogEntry],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
@@ -514,7 +514,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func renderNodeNameSummary(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         recentMessages: [KeepTalkingContextMessage],
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
@@ -526,7 +526,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func renderNodeNameSummary(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         nodeIDs senderNodeIDs: Set<UUID>,
         aliasLookup: KeepTalkingAliasLookup
     ) -> String {
@@ -551,11 +551,11 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func voiceRoutingContext(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID,
         sessionID: UUID?
     ) async -> String {
-        let db = kt.localStore.database
+        let db = kt.database
         var sections: [String] = []
 
         sections.append("Environment:\n\(KeepTalkingEnvironmentContext.summaryLine())")

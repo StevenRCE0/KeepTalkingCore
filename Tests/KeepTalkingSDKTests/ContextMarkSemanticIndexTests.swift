@@ -41,14 +41,15 @@ struct ContextMarkSemanticIndexTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
         let probe = SignalRecorder<UUID>()
         client.semanticIndexReconciliations.observe { probe.record($0) }
 
         // What a peer's summary carries: the AI threading it derived from its
         // own turning points.
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
                 [
                     .init(startMessageID: firstID, endMessageID: firstID, topicName: "Previous"),

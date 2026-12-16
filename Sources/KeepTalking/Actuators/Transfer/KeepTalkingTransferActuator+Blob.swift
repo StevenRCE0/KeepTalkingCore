@@ -9,7 +9,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func upsertBlobRecord(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         blobID: String,
         relativePath: String?,
         availability: KeepTalkingBlobAvailability,
@@ -17,7 +17,7 @@ extension KeepTalkingTransferActuator {
         byteCount: Int,
         receivedBytes: Int
     ) async throws {
-        if let existing = try await KeepTalkingBlobRecord.query(on: kt.localStore.database)
+        if let existing = try await KeepTalkingBlobRecord.query(on: kt.database)
             .filter(\.$id, .equal, blobID)
             .first()
         {
@@ -27,7 +27,7 @@ extension KeepTalkingTransferActuator {
             existing.byteCount = byteCount
             existing.receivedBytes = max(existing.receivedBytes, receivedBytes)
             existing.lastAccessedAt = Date()
-            try await existing.save(on: kt.localStore.database)
+            try await existing.save(on: kt.database)
 
             return
         }
@@ -41,13 +41,13 @@ extension KeepTalkingTransferActuator {
             receivedBytes: receivedBytes,
             lastAccessedAt: Date()
         )
-        try await record.save(on: kt.localStore.database)
+        try await record.save(on: kt.database)
     }
 
     /// Stores `data` in this client's blob store and records it in the database.
     @KeepTalkingOperation(.public)
     private static func storeBlob(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ data: Data,
         mimeType: String,
         pathExtension: String? = nil
@@ -62,12 +62,12 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func ensureBlobRecordPlaceholder(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for attachment: KeepTalkingContextAttachment
     ) async throws {
         let blobID = attachment.blobID
         guard
-            try await KeepTalkingBlobRecord.query(on: kt.localStore.database)
+            try await KeepTalkingBlobRecord.query(on: kt.database)
                 .filter(\.$id, .equal, blobID)
                 .first() == nil
         else {
@@ -82,12 +82,12 @@ extension KeepTalkingTransferActuator {
             byteCount: attachment.byteCount,
             receivedBytes: 0
         )
-        try await record.save(on: kt.localStore.database)
+        try await record.save(on: kt.database)
     }
 
     @KeepTalkingOperation
     private static func requestAttachmentBlobsIfNeeded(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for attachments: [KeepTalkingContextAttachment],
         in contextID: UUID
     ) async throws {
@@ -99,7 +99,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func requestRecentMissingAttachmentBlobs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID,
         since: Date
     ) async throws {
@@ -112,7 +112,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func missingBlobIDs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for attachments: [KeepTalkingContextAttachment]
     ) async throws -> [String] {
         var seen = Set<String>()
@@ -128,7 +128,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func requestBlobsIfMissing(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ blobIDs: some Sequence<String> & Sendable,
         in contextID: UUID
     ) async {
@@ -140,13 +140,13 @@ extension KeepTalkingTransferActuator {
             }
             try await announceWantedBlobs(missing, in: contextID)(kt)
         } catch {
-            kt.client.debug("blob request failed error=\(error.localizedDescription)")
+            kt.debug("blob request failed error=\(error.localizedDescription)")
         }
     }
 
     @KeepTalkingOperation
     private static func announceWantedBlobs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ blobIDs: [String],
         in contextID: UUID
     ) async throws {
@@ -165,7 +165,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func requestRecentMissingAttachmentRecords(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID,
         since: Date,
         from recipient: UUID
@@ -189,11 +189,11 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func recentMessageIDsLackingAttachments(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID,
         since: Date
     ) async throws -> [UUID] {
-        let messages = try await KeepTalkingContextMessage.query(on: kt.localStore.database)
+        let messages = try await KeepTalkingContextMessage.query(on: kt.database)
             .filter(\.$context.$id, .equal, contextID)
             .with(\.$attachments)
             .all()
@@ -211,7 +211,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func handleBlobTransferEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: KeepTalkingBlobTransferEnvelope
     ) async {
         guard envelope.sender != kt.config.node else { return }
@@ -232,10 +232,10 @@ extension KeepTalkingTransferActuator {
                     in: envelope.context
                 )
             case .pull(let item, let offset, let count):
-                kt.client.trackBackgroundTask { [weak client = kt.client] in
+                kt.trackBackgroundTask { [weak client = kt] in
                     guard !Task.isCancelled, let client else { return }
                     await servePull(
-                        client.context,
+                        client,
                         item,
                         offset: offset,
                         count: count,
@@ -252,7 +252,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func offerHeldBlobs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ items: [KeepTalkingBlobTransferEnvelope.Item],
         to requester: UUID,
         in contextID: UUID
@@ -283,7 +283,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func pullOffered(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ offered: [KeepTalkingBlobTransferEnvelope.Offered],
         from holder: UUID,
         in contextID: UUID
@@ -296,7 +296,7 @@ extension KeepTalkingTransferActuator {
                 do {
                     try await storeReceivedBlob(kt, blobID, offer: offer)
                 } catch {
-                    kt.client.debug("blob store failed blob=\(blobID) error=\(error.localizedDescription)")
+                    kt.debug("blob store failed blob=\(blobID) error=\(error.localizedDescription)")
                 }
                 continue
             }
@@ -304,16 +304,16 @@ extension KeepTalkingTransferActuator {
                 await beginPull(kt, blobID, offer: offer, from: holder, in: contextID)
                 continue
             }
-            kt.client.trackBackgroundTask { [weak client = kt.client] in
+            kt.trackBackgroundTask { [weak client = kt] in
                 try? await Task.sleep(for: stalledHolderGrace)
-                guard !Task.isCancelled, let kt = client?.context else { return }
+                guard !Task.isCancelled, let kt = client else { return }
                 await beginPull(kt, blobID, offer: offer, from: holder, in: contextID)
             }
         }
     }
 
     private static func beginPull(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ blobID: String,
         offer: KeepTalkingBlobTransferEnvelope.Offered,
         from holder: UUID,
@@ -338,7 +338,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func requestBlobWindow(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ item: KeepTalkingBlobTransferEnvelope.Item,
         _ window: KeepTalkingAttachmentPulls.Window,
         from holder: UUID,
@@ -354,26 +354,26 @@ extension KeepTalkingTransferActuator {
                 )
             )(kt)
         } catch {
-            kt.client.debug("blob pull failed item=\(item) error=\(error.localizedDescription)")
+            kt.debug("blob pull failed item=\(item) error=\(error.localizedDescription)")
         }
     }
 
     private static func watchBlobPull(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ blobID: String,
         item: KeepTalkingBlobTransferEnvelope.Item,
         from holder: UUID,
         in contextID: UUID
     ) {
-        kt.client.trackBackgroundTask { [weak client = kt.client] in
+        kt.trackBackgroundTask { [weak client = kt] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: blobStallCheck)
-                guard let kt = client?.context else { return }
+                guard let kt = client else { return }
                 switch await kt.blobPulls.checkStall(blobID, from: holder) {
                     case nil:
                         return
                     case .gaveUp?:
-                        kt.client.debug("blob pull gave up blob=\(blobID) holder=\(holder.uuidString.prefix(8))")
+                        kt.debug("blob pull gave up blob=\(blobID) holder=\(holder.uuidString.prefix(8))")
                         try? await announceWantedBlobs([blobID], in: contextID)(kt)
                         return
                     case .moving?:
@@ -385,7 +385,7 @@ extension KeepTalkingTransferActuator {
         }
     }
 
-    static func partialByteCount(_ kt: KeepTalkingClientContext, blobID: String) -> Int {
+    static func partialByteCount(_ kt: KeepTalkingClient, blobID: String) -> Int {
         guard let url = try? kt.blobStore.partialFileURL(for: blobID),
             let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         else { return 0 }
@@ -394,7 +394,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func servePull(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ item: KeepTalkingBlobTransferEnvelope.Item,
         offset: Int,
         count: Int,
@@ -436,7 +436,7 @@ extension KeepTalkingTransferActuator {
                 )(kt)
             }
         } catch {
-            kt.client.debug(
+            kt.debug(
                 "blob serve failed item=\(item) to=\(requester.uuidString.prefix(8)) error=\(error.localizedDescription)"
             )
         }
@@ -444,7 +444,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func handleBlobChunk(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ chunk: KeepTalkingBlobChunkEnvelope
     ) async {
         guard chunk.sender != kt.config.node, chunk.recipient == kt.config.node,
@@ -467,7 +467,7 @@ extension KeepTalkingTransferActuator {
                 try store.appendPartial(data: data, blobID: blobID)
             }
         } catch {
-            kt.client.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
+            kt.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
             return
         }
         guard let receipt else { return }
@@ -489,13 +489,13 @@ extension KeepTalkingTransferActuator {
             )(kt)
             let step = max(chunkSize, byteCount / 100)
             if previous == 0 || received / step != previous / step {
-                kt.client.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
+                kt.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
             }
             if let next = receipt.next {
                 requestBlobWindow(kt, chunk.item, next, from: chunk.sender, in: chunk.context)
             }
         } catch {
-            kt.client.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
+            kt.debug("blob receive failed blob=\(blobID) error=\(error.localizedDescription)")
         }
     }
 }

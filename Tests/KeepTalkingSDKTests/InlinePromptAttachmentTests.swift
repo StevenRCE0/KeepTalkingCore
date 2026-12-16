@@ -15,7 +15,7 @@ struct InlinePromptAttachmentTests {
         )
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let prepared = try await KeepTalkingMessagingActuator.prepareLocalAttachments(
                 [
                     KeepTalkingLocalAttachmentInput(sourceURL: fileURL)
@@ -60,7 +60,7 @@ struct InlinePromptAttachmentTests {
         )
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let prepared = try await KeepTalkingMessagingActuator.prepareLocalAttachments(
                 [
                     KeepTalkingLocalAttachmentInput(sourceURL: fileURL)
@@ -89,7 +89,7 @@ struct InlinePromptAttachmentTests {
         let contextID = UUID(uuidString: "F0000000-0000-0000-0000-000000000031")!
         let agentTurnID = UUID()
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
             await KeepTalkingOrchestrationActuator.publishAgentRunFailure(
                 contextID: contextID,
@@ -134,7 +134,9 @@ struct InlinePromptAttachmentTests {
                 contextID: UUID(uuidString: "F0000000-0000-0000-0000-000000000001")!,
                 node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(
+                node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!, localStore: localStore),
+            transport: .unavailable
         )
     }
 

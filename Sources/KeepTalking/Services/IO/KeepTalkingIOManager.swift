@@ -160,7 +160,7 @@ final class KeepTalkingIOManager {
             case .attachment:
                 let saved =
                     (try? await KeepTalkingMessagingActuator.summonContextAttachments(inputs, in: contextID)(
-                        client.context)) ?? []
+                        client)) ?? []
                 return DeliveredOutputs(
                     resources: saved.map { KTResourceManifest.AgentResource.attachment($0) })
 
@@ -201,7 +201,7 @@ final class KeepTalkingIOManager {
                         fileURL: input.sourceURL,
                         filename: filename,
                         mimeType: mime,
-                        to: callerNodeID)(client.context)
+                        to: callerNodeID)(client)
                     {
                         transfers.append(ref)
                     }
@@ -223,7 +223,7 @@ final class KeepTalkingIOManager {
                     isDirectory: true)
             guard
                 let url = try? await KeepTalkingTransferActuator.materializeOneTimeBlob(
-                    ref, from: senderNodeID, into: dir)(client.context)
+                    ref, from: senderNodeID, into: dir)(client)
             else {
                 client.onLog?(
                     "[io/materialize] FAILED transfer=\(ref.transferID.uuidString.prefix(8))")
@@ -521,13 +521,13 @@ final class KeepTalkingIOManager {
             workspaceThreadID =
                 (try? await KeepTalkingMessagingActuator.ensureContextMainThread(
                     for: request.contextID
-                )(client.context))?.id
+                )(client))?.id
             if let threadID = workspaceThreadID {
                 workspaceDir = try? await KeepTalkingWorkspaceActuator.threadWorkspace(
                     for: threadID
-                )(client.context)
+                )(client)
                 if workspaceDir != nil {
-                    await KeepTalkingWorkspaceActuator.beginThreadWorkspaceRun(threadID)(client.context)
+                    await KeepTalkingWorkspaceActuator.beginThreadWorkspaceRun(threadID)(client)
                     workspaceRunStarted = true
                 }
             }
@@ -590,7 +590,7 @@ final class KeepTalkingIOManager {
 
     private func cleanup(_ run: PreparedActionRun, consumedInputHandles: [UUID]?) {
         if run.workspaceRunStarted, let threadID = run.workspaceThreadID {
-            Task { [kt = client.context] in
+            Task { [kt = client] in
                 await KeepTalkingWorkspaceActuator.endThreadWorkspaceRun(threadID)(kt)
             }
         }

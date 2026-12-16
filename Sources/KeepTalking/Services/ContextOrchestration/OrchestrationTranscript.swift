@@ -39,7 +39,7 @@ struct OrchestrationTranscript: Sendable {
 
 extension KeepTalkingOrchestrationActuator {
     static func withOrchestrationTranscript<Result>(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ context: KeepTalkingContext,
         providerProfile: AIModelProfile?,
         alternativeStrategy: KeepTalkingOrchestrationStrategy? = nil,
@@ -117,7 +117,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func orchestrationLedger(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID,
         layout: KeepTalkingOrchestrationStrategy.Layout,
         revealedThreadsKept: Int,
@@ -125,7 +125,7 @@ extension KeepTalkingOrchestrationActuator {
         aliasLookup: KeepTalkingAliasLookup,
         excludingAgentTurnID: UUID?
     ) async throws -> OrchestrationLedger {
-        let database = kt.localStore.database
+        let database = kt.database
         let messages: [KeepTalkingContextMessage]
         let threads: [OrchestratedThread]
         switch layout {
@@ -183,12 +183,12 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func orchestratedThreads(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ allMessages: [KeepTalkingContextMessage],
         contextID: UUID,
         aliasLookup: KeepTalkingAliasLookup
     ) async throws -> [OrchestratedThread] {
-        let threadRows = try await KeepTalkingThread.query(on: kt.localStore.database)
+        let threadRows = try await KeepTalkingThread.query(on: kt.database)
             .filter(\.$context.$id, .equal, contextID)
             .all()
 
@@ -295,7 +295,7 @@ struct OrchestrationPlan: Sendable {
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func fanOut(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ plan: OrchestrationPlan,
         consultant: ThreadConsultant,
         turn: OrchestrationTurn
@@ -322,7 +322,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func workspaceBrief(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ plan: OrchestrationPlan,
         turn: OrchestrationTurn
     ) -> ThreadConsultBrief {
@@ -342,7 +342,7 @@ extension KeepTalkingOrchestrationActuator {
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func stitch(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ plan: OrchestrationPlan,
         _ resolution: ThreadConsultResolution?,
         workspaces: [WorkspaceConsultFinding],
@@ -379,7 +379,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func stitchLegacy(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ plan: OrchestrationPlan,
         search: ThreadSearchHandOver,
         context: KeepTalkingContext,
@@ -435,7 +435,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func stitchOrchestrated(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ plan: OrchestrationPlan,
         _ resolution: ThreadConsultResolution?,
         workspaces: [WorkspaceConsultFinding],
@@ -461,7 +461,7 @@ extension KeepTalkingOrchestrationActuator {
                     previousTopicName: ledger.live?.name,
                     currentTopicName: answering.thread.name,
                     in: contextID
-                )(kt.context)) ?? false
+                )(kt)) ?? false
         }
 
         let nodeIDs = Set(

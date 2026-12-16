@@ -20,14 +20,14 @@ public enum KeepTalkingCryptoActuator {
     }
 
     @KeepTalkingOperation
-    private static func trustedEnvelopeCryptorSource(_ kt: KeepTalkingClientContext)
+    private static func trustedEnvelopeCryptorSource(_ kt: KeepTalkingClient)
         -> KeepTalkingTrustedEnvelopeCryptorSource
     {
         { envelope in trustedEnvelopeCryptor(kt, for: envelope) }
     }
 
     private static func trustedEnvelopeCryptor(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for envelope: any KeepTalkingEnvelope
     ) -> KeepTalkingTrustedEnvelopeCryptor? {
         switch envelope.kind {
@@ -47,7 +47,7 @@ public enum KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptTrustedEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: any KeepTalkingEnvelope
     ) async throws -> any KeepTalkingEnvelope {
         guard let cryptor = trustedEnvelopeCryptor(kt, for: envelope) else {
@@ -59,7 +59,7 @@ public enum KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func encryptActionCallRequestEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest
     ) async throws -> KeepTalkingAsymmetricCipherEnvelope {
         let encoded = try JSONEncoder().encode(request)
@@ -72,7 +72,7 @@ public enum KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptActionCallRequestEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope
     ) async throws -> KeepTalkingActionCallRequest {
         let payload = try await decryptAsymmetricPayload(
@@ -95,7 +95,7 @@ public enum KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func encryptAgentTurnContinuationResponseEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ response: KeepTalkingAgentTurnContinuationResponse
     ) async throws -> KeepTalkingAsymmetricCipherEnvelope {
         let encoded = try JSONEncoder().encode(response)
@@ -108,7 +108,7 @@ public enum KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptAgentTurnContinuationResponseEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope
     ) async throws -> KeepTalkingAgentTurnContinuationResponse {
         let payload = try await decryptAsymmetricPayload(

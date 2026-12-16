@@ -6,7 +6,7 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func bindWorkspacePlanPeer(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord,
         peerID: UUID,
         toNodeID nodeID: UUID
@@ -24,7 +24,7 @@ extension KeepTalkingWorkspaceActuator {
         }
 
         _ = try record.recordBinding(peerID: peerID, nodeID: nodeID)
-        try await record.save(on: kt.localStore.database)
+        try await record.save(on: kt.database)
 
         var grantError: (any Error)?
         do {
@@ -55,7 +55,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func applyWorkspacePlanPeerGrants(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord,
         peerID: UUID,
         toNodeID nodeID: UUID
@@ -82,13 +82,13 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func fulfillWorkspacePlanSlot(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord,
         planActionID: UUID,
         withActionID actionID: UUID
     ) async throws -> Bool {
         try record.fulfill(planActionID: planActionID, withActionID: actionID)
-        try await record.save(on: kt.localStore.database)
+        try await record.save(on: kt.database)
 
         if let contextID = record.contextID, let plan = record.plan {
             let bindings = record.fulfillment.peerBindings
@@ -111,7 +111,7 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func sweepWorkspacePlanFromPeerSlots(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord
     ) async throws -> Int {
         guard record.contextID != nil, let plan = record.plan else { return 0 }
@@ -125,7 +125,7 @@ extension KeepTalkingWorkspaceActuator {
                 let nodeID = state.peerBindings[peerID]
             else { continue }
 
-            let hosted = try await KeepTalkingAction.query(on: kt.localStore.database)
+            let hosted = try await KeepTalkingAction.query(on: kt.database)
                 .filter(\.$node.$id == nodeID)
                 .all()
             guard
@@ -140,7 +140,7 @@ extension KeepTalkingWorkspaceActuator {
         }
 
         guard fulfilled > 0 else { return 0 }
-        try await record.save(on: kt.localStore.database)
+        try await record.save(on: kt.database)
         try await finalizeWorkspacePlanRecordIfComplete(record)(kt)
 
         return fulfilled
@@ -149,18 +149,18 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func finalizeWorkspacePlanRecordIfComplete(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord
     ) async throws -> Bool {
         guard record.isComplete else { return false }
-        try await record.delete(on: kt.localStore.database)
+        try await record.delete(on: kt.database)
 
         return true
     }
 
     @KeepTalkingOperation(.public)
     private static func applyWorkspacePlanSideNotes(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord
     ) async throws {
         guard let contextID = record.contextID else {
@@ -179,7 +179,7 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func requestWorkspacePlanPeerAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ record: KeepTalkingWorkspacePlanRecord,
         planActionID: UUID,
         fromNodeID nodeID: UUID
@@ -196,7 +196,7 @@ extension KeepTalkingWorkspaceActuator {
         guard
             let context = try await KeepTalkingContext.find(
                 contextID,
-                on: kt.localStore.database
+                on: kt.database
             )
         else {
             throw KeepTalkingWorkspacePlanError.contextNotConnected(contextID)

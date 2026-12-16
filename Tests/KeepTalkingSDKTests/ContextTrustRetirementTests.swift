@@ -239,24 +239,26 @@ struct ContextTrustRetirementTests {
         let contextID = try host.contexts[0].requireID()
         let hostClient = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: try host.host.requireID()),
-            localStore: host.store
+            identity: KeepTalkingIdentity(node: try host.host.requireID(), localStore: host.store),
+            transport: .unavailable
         )
         let received = try await KeepTalkingInMemoryStore.make()
         try await KeepTalkingNode(id: guestID).save(on: received.database)
         try await KeepTalkingContext(id: contextID).save(on: received.database)
         let guestClient = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: guestID),
-            localStore: received
+            identity: KeepTalkingIdentity(node: guestID, localStore: received),
+            transport: .unavailable
         )
 
         func deliver() async throws {
-            let status = try await withKeepTalkingClient(hostClient.context) { kt in
+            let status = try await withKeepTalkingClient(hostClient) { kt in
                 try await KeepTalkingNodesActuator.currentNodeStatus(
                     context: host.contexts[0],
                     recipientNodeID: guestID
                 )(kt)
             }
-            try await withKeepTalkingClient(guestClient.context) { kt in
+            try await withKeepTalkingClient(guestClient) { kt in
                 try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
             }
         }

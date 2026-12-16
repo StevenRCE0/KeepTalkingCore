@@ -6,14 +6,14 @@ import MCP
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func executeSearchThreadsToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String,
         remoteSemanticRetrievalActions remoteEntries: [KeepTalkingSemanticRetrievalCatalogEntry],
         context: KeepTalkingContext,
         handOver: ThreadSearchHandOver,
         publisher: AIOrchestrator.ToolHintPublisher? = nil
     ) async throws -> String {
-        let db = kt.localStore.database
+        let db = kt.database
         let args = (try? decodeToolArguments(rawArguments)) ?? [:]
         guard
             let query = args["query"]?.stringValue?
@@ -75,7 +75,7 @@ extension KeepTalkingOrchestrationActuator {
     /// Ranked hits here and on every peer that shares its thread memory,
     /// best first, one per thread.
     private static func threadSearchHits(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         query: String,
         topK: Int,
         context: KeepTalkingContext,
@@ -83,7 +83,7 @@ extension KeepTalkingOrchestrationActuator {
         aliasLookup: KeepTalkingAliasLookup
     ) async throws -> [ThreadSearchHit] {
         let contextID = try context.requireID()
-        let db = kt.localStore.database
+        let db = kt.database
         let localResults: [KeepTalkingSemanticSearchResult]
         do {
             let scopes = try await KeepTalkingOrchestrationActuator.retrievableSemanticMemoryScopes(
@@ -142,7 +142,7 @@ extension KeepTalkingOrchestrationActuator {
     // MARK: - Private helpers
 
     private static func fetchRemoteSemanticSearchItems(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         entry: KeepTalkingSemanticRetrievalCatalogEntry,
         query: String,
         topK: Int,
@@ -161,7 +161,7 @@ extension KeepTalkingOrchestrationActuator {
                 actionOwner: entry.ownerNodeID,
                 call: call,
                 context: context
-            )(kt.context)
+            )(kt)
         } catch {
             kt.onLog?(
                 "[search-threads] remote fan-out failed node=\(entry.ownerNodeID.uuidString.lowercased()) action=\(entry.actionID.uuidString.lowercased()) error=\(error.localizedDescription)"

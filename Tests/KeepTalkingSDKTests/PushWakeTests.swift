@@ -13,7 +13,7 @@ struct PushWakeTests {
             echoCooldown: 1
         )
 
-        await withKeepTalkingClient(fixture.client.context) { kt in
+        await withKeepTalkingClient(fixture.client) { kt in
             await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
                 for: fixture.context,
                 message: KeepTalkingContextMessage(
@@ -40,7 +40,7 @@ struct PushWakeTests {
             timestamp: Date(timeIntervalSince1970: 1_800_000_000)
         )
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
                 for: fixture.context,
                 message: message,
@@ -96,7 +96,7 @@ struct PushWakeTests {
         let fixture = try await ContextWakeFixture.make()
         let long = String(repeating: "长", count: 2_000)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
                 for: fixture.context,
                 message: KeepTalkingContextMessage(
@@ -134,7 +134,7 @@ struct PushWakeTests {
         let fixture = try await ContextWakeFixture.make()
         await fixture.wake.reply(with: [413, 200])
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
                 for: fixture.context,
                 message: KeepTalkingContextMessage(
@@ -180,7 +180,7 @@ struct PushWakeTests {
             type: .thinking
         ).save(on: fixture.store.database)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingMessagingActuator.deleteMessages(
                 [messageID, thinkingID], in: fixture.context.requireID())(kt)
 
@@ -292,7 +292,7 @@ struct PushWakeTests {
         forged.contextWakeHandles = [
             KeepTalkingPushWakeHandle(id: UUID(), purpose: .contextMessage, opaqueValue: "apns:Zm9yZ2Vk")
         ]
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNode(forged)(kt)
             let blank = KeepTalkingNode(id: fixture.remoteNodeID)
             try await KeepTalkingNodesActuator.mergeDiscoveredNode(blank)(kt)
@@ -477,8 +477,9 @@ private struct ContextWakeFixture {
                 contextID: contextID,
                 node: localNodeID
             ),
-            wakeService: wake.service,
-            localStore: store
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: store),
+            transport: .unavailable,
+            wakeService: wake.service
         )
         return ContextWakeFixture(
             localNodeID: localNodeID,

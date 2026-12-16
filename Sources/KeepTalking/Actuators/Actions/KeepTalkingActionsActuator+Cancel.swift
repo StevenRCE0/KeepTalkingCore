@@ -22,7 +22,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingCancelRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest
     ) -> KeepTalkingActionCallResult {
         guard
@@ -53,7 +53,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func sendCancelFireAndForget(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         requestID: UUID,
         targetNodeID: UUID,
         contextID: UUID,

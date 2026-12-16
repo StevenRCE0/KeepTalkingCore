@@ -23,7 +23,7 @@ extension KeepTalkingEnvelopeHandlers {
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onEncryptedNodeStatus(
         _ handler:
-            @escaping @Sendable (KeepTalkingClientContext, KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
+            @escaping @Sendable (KeepTalkingClient, KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
     ) {
         register(KeepTalkingEncryptedNodeStatusEnvelope.self) { kt, envelope in
             try await handler(kt, envelope.payload)

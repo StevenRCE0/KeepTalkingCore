@@ -17,20 +17,27 @@ import Foundation
 /// So a model or settings change that rebuilds a client never drops a
 /// connection, and a hundred contexts cost one SFU session and one link per
 /// peer.
-///
-/// `unavailable` is for clients that never connect (façades that read the
-/// store) and for platforms without a transport (visionOS). Connecting such a
-/// client throws `KeepTalkingTransportError.unavailable`.
 public struct KeepTalkingTransport: Sendable {
-    let multiplexer: (any KeepTalkingTransportMultiplexer)?
+    let multiplexer: any KeepTalkingTransportMultiplexer
 
-    init(multiplexer: (any KeepTalkingTransportMultiplexer)?) {
-        self.multiplexer = multiplexer
+    /// For platforms and previews with no network. Connecting throws.
+    public static let unavailable = KeepTalkingTransport(multiplexer: UnavailableMultiplexer())
+
+    private final class UnavailableMultiplexer: KeepTalkingTransportMultiplexer {
+        func attach(
+            _ room: KeepTalkingTransportRoom,
+            events: @escaping KeepTalkingTransportEventHandler
+        ) async throws -> any KeepTalkingTransportAttachment {
+            throw KeepTalkingTransportError.unavailable
+        }
+
+        func attachPair(
+            _ room: KeepTalkingTransportPairRoom,
+            events: @escaping KeepTalkingTransportPairEventHandler
+        ) async throws -> any KeepTalkingTransportPairAttachment {
+            throw KeepTalkingTransportError.unavailable
+        }
     }
-
-    public static let unavailable = KeepTalkingTransport(multiplexer: nil)
-
-    public var isAvailable: Bool { multiplexer != nil }
 }
 
 #if canImport(IrohLib)

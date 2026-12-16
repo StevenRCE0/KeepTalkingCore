@@ -91,7 +91,7 @@ struct SkillMetainfoResolutionTests {
             )
         ])
 
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             let reply = try await KeepTalkingOrchestrationActuator.executeKtSkillMetainfoToolCall(
                 toolCallID: "call-1",
                 rawArguments: #"{"action_id": "\#(actionID.friendlyNameToken)"}"#,
@@ -123,7 +123,7 @@ struct SkillMetainfoResolutionTests {
             )
         ])
 
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             let reply = try await KeepTalkingOrchestrationActuator.executeKtSkillMetainfoToolCall(
                 toolCallID: "call-2",
                 rawArguments: #"{"action_id": "\#(actionID.friendlyNameToken)"}"#,
@@ -153,7 +153,7 @@ struct SkillMetainfoResolutionTests {
             )
         ])
 
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             let reply = try await KeepTalkingOrchestrationActuator.executeKtSkillMetainfoToolCall(
                 toolCallID: "call-3",
                 rawArguments: #"{"action_id": "definitely-not-an-action"}"#,

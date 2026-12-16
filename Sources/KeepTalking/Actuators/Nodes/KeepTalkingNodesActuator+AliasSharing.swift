@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingNodesActuator {
     /// This client's scoped alias for its context, as it goes out now.
     @KeepTalkingOperation
-    private static func ownScopedAlias(_ kt: KeepTalkingClientContext) async throws -> KeepTalkingSharedAlias {
+    private static func ownScopedAlias(_ kt: KeepTalkingClient) async throws -> KeepTalkingSharedAlias {
         try await KeepTalkingNodesActuator.outgoingScopedAlias(
             in: kt.config.contextID,
             localNodeID: kt.config.node,
@@ -13,7 +13,7 @@ extension KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation
-    private static func ownAliasPush(_ kt: KeepTalkingClientContext) async throws -> KeepTalkingContextSyncAliasPush {
+    private static func ownAliasPush(_ kt: KeepTalkingClient) async throws -> KeepTalkingContextSyncAliasPush {
         KeepTalkingContextSyncAliasPush(
             context: kt.config.contextID,
             origin: kt.config.node,
@@ -23,7 +23,7 @@ extension KeepTalkingNodesActuator {
 
     /// Shares the local node's aliases in this client's context as they are now.
     @KeepTalkingOperation(.public)
-    private static func publishOwnAliases(_ kt: KeepTalkingClientContext) async {
+    private static func publishOwnAliases(_ kt: KeepTalkingClient) async {
         do {
             try KeepTalkingTransferActuator.sendEnvelope(
                 KeepTalkingContextSyncEnvelope.aliasPush(try await ownAliasPush()(kt))
@@ -34,14 +34,14 @@ extension KeepTalkingNodesActuator {
                 )(kt.database)
             )(kt)
         } catch {
-            kt.client.debug("alias publish failed error=\(error.localizedDescription)")
+            kt.debug("alias publish failed error=\(error.localizedDescription)")
         }
     }
 
     /// Re-sends this node's status in its context, so peers pick up an edit
     /// to what it advertises without waiting for the next heartbeat.
     @KeepTalkingOperation(.public)
-    private static func republishNodeStatus(_ kt: KeepTalkingClientContext) async {
+    private static func republishNodeStatus(_ kt: KeepTalkingClient) async {
         do {
             try await broadcastCurrentNodeStatus(
                 in: try await KeepTalkingContextActuator.requireContext(
@@ -49,7 +49,7 @@ extension KeepTalkingNodesActuator {
                 )(kt.database)
             )(kt)
         } catch {
-            kt.client.debug("node status republish failed error=\(error.localizedDescription)")
+            kt.debug("node status republish failed error=\(error.localizedDescription)")
         }
     }
 
@@ -57,7 +57,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func receiveScopedAlias(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
     ) async throws {
@@ -68,11 +68,11 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func receiveGlobalAlias(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
     ) async throws {
-        let trusted = try await KeepTalkingNodeRelation.query(on: kt.localStore.database)
+        let trusted = try await KeepTalkingNodeRelation.query(on: kt.database)
             .filter(\.$from.$id == kt.config.node)
             .filter(\.$to.$id == nodeID)
             .all()
@@ -84,11 +84,11 @@ extension KeepTalkingNodesActuator {
     }
 
     private static func receiveSharedAlias(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
     ) async throws {
-        let database = kt.localStore.database
+        let database = kt.database
         guard nodeID != kt.config.node else { return }
         try await KeepTalkingNode.findOrCreate(nodeID, on: database)
         if let contextID = alias.contextID {
@@ -106,15 +106,15 @@ extension KeepTalkingNodesActuator {
             await KeepTalkingTransferActuator.requestBlobsIfMissing(
                 blobIDs,
                 in: kt.config.contextID
-            )(kt.context)
+            )(kt)
         }
     }
 
     /// The avatars of suggestions kept here — shared in this context, or
     /// globally — whose blobs haven't arrived.
     @KeepTalkingOperation
-    private static func missingSuggestionAvatarBlobIDs(_ kt: KeepTalkingClientContext) async throws -> Set<String> {
-        let database = kt.localStore.database
+    private static func missingSuggestionAvatarBlobIDs(_ kt: KeepTalkingClient) async throws -> Set<String> {
+        let database = kt.database
         let rows = try await KeepTalkingMapping.query(on: database)
             .filter(\.$kind, .equal, .alias)
             .filter(\.$deletedAt == nil)

@@ -7,7 +7,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func recordWorkspaceLift(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         manifest: KeepTalkingWorkspaceManifest,
         snapshot: KeepTalkingWorkspaceSnapshot
     ) {
@@ -16,7 +16,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func forgetWorkspaceLift(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String
     ) {
         kt.workspaceStore.forgetLift(schema: schema)
@@ -24,7 +24,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func workspaceSections(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         policy: KeepTalkingWorkspacePromptPolicy = .default
     ) async -> [KeepTalkingWorkspaceSection] {
         let (providers, cached) = kt.workspaceStore.providersAndUncachedLifts()
@@ -59,7 +59,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func publishWorkspaceDelta(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         change: Data
     ) {
@@ -75,7 +75,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingWorkspaceDelta(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingWorkspaceDeltaPayload
     ) -> Bool {
         guard payload.from != kt.config.node, payload.contextID == kt.config.contextID else {
@@ -97,7 +97,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func workspaceStage(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String
     ) async throws -> KeepTalkingWorkspaceStage? {
         try await stageRow(kt, schema: schema, holder: kt.config.node)?.stage
@@ -105,7 +105,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func workspaceStageData(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String
     ) async throws -> KeepTalkingWorkspacePendingStage? {
         guard let stage = try await workspaceStage(schema: schema)(kt) else { return nil }
@@ -117,7 +117,7 @@ public enum KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func recordWorkspaceStage(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         export: KeepTalkingWorkspaceExport
     ) async throws -> KeepTalkingWorkspaceStage {
@@ -146,7 +146,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func pendingWorkspaceStages(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String
     ) async throws -> [KeepTalkingWorkspacePendingStage] {
         let own = try await workspaceStage(schema: schema)(kt)?.blobID
@@ -168,7 +168,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingWorkspaceStage(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingWorkspaceStagePayload
     ) async throws -> Bool {
         guard payload.from != kt.config.node,
@@ -211,11 +211,11 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func offerStagesIfArrived(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         blobID: String
     ) async {
         guard
-            let rows = try? await KeepTalkingWorkspaceStageRow.query(on: kt.localStore.database)
+            let rows = try? await KeepTalkingWorkspaceStageRow.query(on: kt.database)
                 .filter(\.$context.$id == kt.config.contextID)
                 .filter(\.$blobID == blobID)
                 .all()
@@ -232,7 +232,7 @@ public enum KeepTalkingWorkspaceActuator {
     }
 
     @KeepTalkingOperation
-    private static func broadcastWorkspaceStages(_ kt: KeepTalkingClientContext) async {
+    private static func broadcastWorkspaceStages(_ kt: KeepTalkingClient) async {
         await publishWorkspaceCatalog()(kt)
         await publishWorkspaceResources()(kt)
         await reconcileWorkspaceStages()(kt)
@@ -240,7 +240,7 @@ public enum KeepTalkingWorkspaceActuator {
     }
 
     @KeepTalkingOperation
-    private static func reconcileWorkspaceStages(_ kt: KeepTalkingClientContext) async {
+    private static func reconcileWorkspaceStages(_ kt: KeepTalkingClient) async {
         guard let rows = try? await stageRows(kt) else { return }
         for row in rows where row.holder == kt.config.node {
             announceStage(kt, row.stage)
@@ -251,9 +251,9 @@ public enum KeepTalkingWorkspaceActuator {
         )(kt)
     }
 
-    private static func passOnHeldStages(_ kt: KeepTalkingClientContext) async {
+    private static func passOnHeldStages(_ kt: KeepTalkingClient) async {
         guard let rows = try? await stageRows(kt) else { return }
-        let online = kt.client.onlineNodeIDs()
+        let online = kt.onlineNodeIDs()
         var announced = Set(
             rows.filter { $0.holder == kt.config.node }.map { [$0.workspaceSchema, $0.blobID] }
         )
@@ -266,7 +266,7 @@ public enum KeepTalkingWorkspaceActuator {
         }
     }
 
-    private static func announceStage(_ kt: KeepTalkingClientContext, _ stage: KeepTalkingWorkspaceStage) {
+    private static func announceStage(_ kt: KeepTalkingClient, _ stage: KeepTalkingWorkspaceStage) {
         try? KeepTalkingTransferActuator.sendEnvelope(
             KeepTalkingWorkspaceStagePayload(
                 from: kt.config.node,
@@ -278,11 +278,11 @@ public enum KeepTalkingWorkspaceActuator {
 
     @discardableResult
     private static func upsertStage(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ stage: KeepTalkingWorkspaceStage
     ) async throws -> String? {
         let contextID = kt.config.contextID
-        return try await kt.localStore.database.transaction { db -> String? in
+        return try await kt.database.transaction { db -> String? in
             let row = try await KeepTalkingWorkspaceStageRow.query(on: db)
                 .filter(\.$context.$id == contextID)
                 .filter(\.$workspaceSchema == stage.schema)
@@ -301,11 +301,11 @@ public enum KeepTalkingWorkspaceActuator {
     }
 
     private static func stageRow(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         holder: UUID
     ) async throws -> KeepTalkingWorkspaceStageRow? {
-        try await KeepTalkingWorkspaceStageRow.query(on: kt.localStore.database)
+        try await KeepTalkingWorkspaceStageRow.query(on: kt.database)
             .filter(\.$context.$id == kt.config.contextID)
             .filter(\.$workspaceSchema == schema)
             .filter(\.$holder == holder)
@@ -313,17 +313,17 @@ public enum KeepTalkingWorkspaceActuator {
     }
 
     private static func stageRows(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String? = nil
     ) async throws -> [KeepTalkingWorkspaceStageRow] {
-        var query = KeepTalkingWorkspaceStageRow.query(on: kt.localStore.database)
+        var query = KeepTalkingWorkspaceStageRow.query(on: kt.database)
             .filter(\.$context.$id == kt.config.contextID)
         if let schema { query = query.filter(\.$workspaceSchema == schema) }
         return try await query.all()
     }
 
     private static func blobData(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ blobID: String
     ) async throws -> Data? {
         guard let record = try await KeepTalkingTransferActuator.blobRecord(for: blobID)(kt),
@@ -334,7 +334,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingWorkspaceViewport(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingWorkspaceViewportPayload
     ) {
         guard payload.from != kt.config.node, payload.contextID == kt.config.contextID else {
@@ -356,19 +356,19 @@ public enum KeepTalkingWorkspaceActuator {
     // MARK: - Context workspaces
 
     @KeepTalkingOperation(.public)
-    private static func contextWorkspaces(_ kt: KeepTalkingClientContext) async throws
+    private static func contextWorkspaces(_ kt: KeepTalkingClient) async throws
         -> [KeepTalkingContextWorkspaceRecord]
     {
         try await allContextWorkspaceRecords()(kt).filter { !$0.isRemoved }
     }
 
     @KeepTalkingOperation
-    private static func allContextWorkspaceRecords(_ kt: KeepTalkingClientContext) async throws
+    private static func allContextWorkspaceRecords(_ kt: KeepTalkingClient) async throws
         -> [KeepTalkingContextWorkspaceRecord]
     {
         let contextID = kt.config.contextID
 
-        return try await kt.localStore.database.transaction { db in
+        return try await kt.database.transaction { db in
             try await KeepTalkingContextWorkspace.query(on: db)
                 .filter(\.$context.$id == contextID)
                 .all()
@@ -379,7 +379,7 @@ public enum KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func addContextWorkspace(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         title: String,
         kind: KeepTalkingWorkspaceKind,
@@ -400,7 +400,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func renameContextWorkspace(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         title: String
     ) async throws {
@@ -418,7 +418,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeContextWorkspace(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String
     ) async throws {
         guard
@@ -435,11 +435,11 @@ public enum KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func mergeContextWorkspaces(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ incoming: [KeepTalkingContextWorkspaceRecord]
     ) async throws -> Bool {
         let contextID = kt.config.contextID
-        let changed = try await kt.localStore.database.transaction { db -> Bool in
+        let changed = try await kt.database.transaction { db -> Bool in
             let existing = try await KeepTalkingContextWorkspace.query(on: db)
                 .filter(\.$context.$id == contextID)
                 .all()
@@ -470,7 +470,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingWorkspaceCatalog(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingWorkspaceCatalogPayload
     ) async throws -> Bool {
         guard payload.from != kt.config.node, payload.contextID == kt.config.contextID else {
@@ -481,7 +481,7 @@ public enum KeepTalkingWorkspaceActuator {
     }
 
     @KeepTalkingOperation
-    private static func publishWorkspaceCatalog(_ kt: KeepTalkingClientContext) async {
+    private static func publishWorkspaceCatalog(_ kt: KeepTalkingClient) async {
         guard let records = try? await allContextWorkspaceRecords()(kt), !records.isEmpty
         else { return }
         try? KeepTalkingTransferActuator.sendEnvelope(
@@ -497,7 +497,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func setWorkspaceFollowMode(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ mode: KeepTalkingWorkspaceFollowMode
     ) {
         kt.signals.workspaceFollowMode.send(ifChanged: mode)
@@ -505,7 +505,7 @@ public enum KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func publishWorkspaceViewport(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         _ state: KeepTalkingWorkspaceViewport
     ) {

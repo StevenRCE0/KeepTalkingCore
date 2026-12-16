@@ -40,7 +40,7 @@ extension ThreadConsultBrief {
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func consultWorkspaces(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ sections: [KeepTalkingWorkspaceSection],
         strategy: KeepTalkingOrchestrationStrategy,
         brief: ThreadConsultBrief,
@@ -73,7 +73,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func workspaceConsultFinding(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ section: KeepTalkingWorkspaceSection,
         brief: ThreadConsultBrief,
         with consultant: ThreadConsultant

@@ -12,7 +12,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func mcpProxyDefinitions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for action: KeepTalkingAction,
         ownerNodeID: UUID,
         bundle: KeepTalkingMCPBundle,
@@ -197,7 +197,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func makePrimitiveActionProxyDefinition(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         ownerNodeID: UUID,
         bundle: KeepTalkingPrimitiveBundle,

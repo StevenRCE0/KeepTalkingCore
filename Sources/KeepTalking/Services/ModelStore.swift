@@ -189,7 +189,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         try await self.manager.autoMigrate()
     }
 
-    private static func defaultDatabaseURL(for fileName: String? = nil) -> URL {
+    public static func defaultDatabaseURL(for fileName: String? = nil) -> URL {
         let fm = FileManager.default
         let baseDir =
             fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)

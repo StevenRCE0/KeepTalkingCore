@@ -16,7 +16,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func executeActionCatalogRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCatalogRequest,
         context: KeepTalkingContext?
     ) async -> KeepTalkingActionCatalogResult {
@@ -24,7 +24,7 @@ extension KeepTalkingActionsActuator {
         do {
             let remoteNode = try await KeepTalkingNode.findOrCreate(
                 request.callerNodeID,
-                on: kt.localStore.database
+                on: kt.database
             )
 
             let deduplicatedQueries = deduplicatedCatalogQueries(request.queries)
@@ -64,7 +64,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func answerDirectActionCatalogRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCatalogRequest
     ) async -> KeepTalkingActionCatalogResult {
         let context = try? await KeepTalkingContext.find(request.contextID, on: kt.database)
@@ -74,7 +74,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func dispatchActionCatalogRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         targetNodeID: UUID,
         queries: [KeepTalkingActionCatalogQuery],
         context: KeepTalkingContext
@@ -134,7 +134,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func executeActionCatalogQuery(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ query: KeepTalkingActionCatalogQuery,
         remoteNode: KeepTalkingNode,
         context: KeepTalkingContext?

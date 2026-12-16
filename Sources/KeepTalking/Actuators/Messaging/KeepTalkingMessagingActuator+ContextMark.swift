@@ -5,11 +5,11 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func storeContextMark(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ type: KeepTalkingContextMessage.MessageType,
         in context: KeepTalkingContext
     ) async throws -> Bool {
-        let database = kt.localStore.database
+        let database = kt.database
         let contextID = try context.requireID()
         if case .markChitterChatter(let targetMessageID) = type {
             let existing = try await KeepTalkingContextMessage.query(on: database)
@@ -36,21 +36,21 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func consumePendingMarks(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws {
-        try await kt.threadingGate.run(for: contextID) { [client = kt.client] in
-            try await withKeepTalkingClient(client.context) { kt in
+        try await kt.threadingGate.run(for: contextID) { [client = kt] in
+            try await withKeepTalkingClient(client) { kt in
                 try await consumeMarks(kt, in: contextID)
             }
         }
     }
 
     private static func consumeMarks(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws {
-        let db = kt.localStore.database
+        let db = kt.database
 
         guard let context = try await KeepTalkingContext.find(contextID, on: db) else {
             return

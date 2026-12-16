@@ -490,7 +490,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func consult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ chunks: [ConsultChunk],
         brief: ThreadConsultBrief,
         with consultant: ThreadConsultant,
@@ -511,7 +511,7 @@ extension KeepTalkingOrchestrationActuator {
     /// One consult: the chunk under its brief, no tools, a JSON reply.
     @KeepTalkingOperation
     private static func consultOutcome(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ chunk: ConsultChunk,
         brief: ThreadConsultBrief,
         model: String,
@@ -555,7 +555,7 @@ extension KeepTalkingOrchestrationActuator {
     /// One consult per chunk, all in parallel.
     @KeepTalkingOperation
     private static func runThreadConsults(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ chunks: [ConsultChunk],
         brief: ThreadConsultBrief,
         model: String,

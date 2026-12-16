@@ -18,7 +18,7 @@ extension KeepTalkingCLIController {
     private func handleInteractiveCommand(_ command: InteractiveCommand) async
         -> Bool
     {
-        return await withKeepTalkingClient(client.context) { kt in
+        return await withKeepTalkingClient(client) { kt in
             switch command {
                 case .quit:
                     return false
@@ -167,12 +167,12 @@ extension KeepTalkingCLIController {
         let candidateConfig = currentConfig.withContextID(nextContextID)
         let candidateClient = KeepTalkingClient(
             config: candidateConfig,
-            transport: transport,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: candidateConfig.node, localStore: localStore),
+            transport: transport
         )
         bindCallbacks(to: candidateClient)
 
-        return await withKeepTalkingClient(candidateClient.context) { kt in
+        return await withKeepTalkingClient(candidateClient) { kt in
             do {
                 try await adoptContext(nextContextID)
                 try await candidateClient.connect()
@@ -196,8 +196,8 @@ extension KeepTalkingCLIController {
 
                 let fallbackClient = KeepTalkingClient(
                     config: previousConfig,
-                    transport: transport,
-                    localStore: localStore
+                    identity: KeepTalkingIdentity(node: previousConfig.node, localStore: localStore),
+                    transport: transport
                 )
                 bindCallbacks(to: fallbackClient)
 
@@ -243,7 +243,7 @@ extension KeepTalkingCLIController {
     }
 
     private func listActions() async {
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             do {
                 let actions = try await KeepTalkingActionsActuator.listAvailableActions()(kt)
                 if actions.isEmpty {
@@ -336,7 +336,7 @@ extension KeepTalkingCLIController {
             return
         }
 
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             do {
                 var transaction = KeepTalkingGrantTransaction()
                 try transaction.grant(
@@ -379,7 +379,7 @@ extension KeepTalkingCLIController {
         let context = KeepTalkingContext(id: contextID)
 
         Task { [client, context, trimmedPrompt] in
-            await withKeepTalkingClient(client.context) { kt in
+            await withKeepTalkingClient(client) { kt in
                 do {
                     try await KeepTalkingMessagingActuator.send(trimmedPrompt, in: context)(kt)
                     print("[you] \(trimmedPrompt)")

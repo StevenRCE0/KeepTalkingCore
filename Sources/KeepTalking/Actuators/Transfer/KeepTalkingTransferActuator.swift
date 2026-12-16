@@ -5,7 +5,7 @@ public enum KeepTalkingTransferActuator {
     /// Sends to the context's room, or to `envelope.targetPeerNodeID` alone.
     @KeepTalkingOperation
     private static func sendEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: any KeepTalkingEnvelope
     ) throws {
         try kt.connection.send(envelope)
@@ -14,7 +14,7 @@ public enum KeepTalkingTransferActuator {
     /// Encrypts `envelope` for its recipient, then sends it.
     @KeepTalkingOperation
     private static func sendTrustedEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: any KeepTalkingEnvelope,
         cryptorSource: @escaping KeepTalkingTrustedEnvelopeCryptorSource
     ) async throws {
@@ -26,7 +26,7 @@ public enum KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func handleTransportEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: any KeepTalkingEnvelope
     ) async {
         do {
@@ -56,7 +56,7 @@ public enum KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: any KeepTalkingEnvelope
     ) async throws {
         let applied = try await kt.envelopeHandlers.handle(envelope, kt)

@@ -100,9 +100,7 @@ final class KeepTalkingClientConnection: Sendable {
     /// The room's attachment, while connecting or connected.
     private func attachment() throws -> any KeepTalkingTransportAttachment {
         guard let attachment = state.withLockedValue({ $0.attachment }) else {
-            throw transport.isAvailable
-                ? KeepTalkingTransportError.notAttached
-                : KeepTalkingTransportError.unavailable
+            throw KeepTalkingTransportError.notAttached
         }
         return attachment
     }
@@ -130,7 +128,7 @@ final class KeepTalkingClientConnection: Sendable {
     private func trackEventTask(
         generation: UInt64,
         onDrop: (@Sendable () -> Void)? = nil,
-        _ operation: @escaping @Sendable (KeepTalkingClientContext) async -> Void
+        _ operation: @escaping @Sendable (KeepTalkingClient) async -> Void
     ) -> Task<Void, Never>? {
         let taskID = UUID()
         let stateBox = state
@@ -148,7 +146,7 @@ final class KeepTalkingClientConnection: Sendable {
                     return
                 }
 
-                await withKeepTalkingClient(client.context) { kt in
+                await withKeepTalkingClient(client) { kt in
                     await operation(kt)
                 }
             }
@@ -271,7 +269,7 @@ final class KeepTalkingClientConnection: Sendable {
             state.activeConnectGeneration = nil
             state.isConnected = true
             state.status = status
-            state.maintenanceTask = KeepTalkingNodesActuator.makeMaintenanceTask(generation: generation)(client.context)
+            state.maintenanceTask = KeepTalkingNodesActuator.makeMaintenanceTask(generation: generation)(client)
             state.postConnectTask = makePostConnectTask(generation: generation, kvService: client.kvService)
             state.presenceHeartbeatTask = makePresenceHeartbeatTask(generation: generation)
             state.presenceSweepTask = makePresenceSweepTask(generation: generation)
@@ -347,7 +345,6 @@ final class KeepTalkingClientConnection: Sendable {
     func connect() async throws {
         try Task.checkCancellation()
         guard currentClient != nil else { throw KeepTalkingClientError.clientDisconnected }
-        guard transport.isAvailable else { throw KeepTalkingTransportError.unavailable }
         guard let generation = state.withLockedValue({ reserveConnect(&$0) }) else {
             throw KeepTalkingClientError.alreadyConnected
         }
@@ -357,25 +354,22 @@ final class KeepTalkingClientConnection: Sendable {
     /// The connect sequence for an already reserved generation.
     private func performConnect(_ generation: UInt64) async throws {
         do {
-            guard let multiplexer = transport.multiplexer else {
-                throw KeepTalkingTransportError.unavailable
-            }
             guard let client = currentClient else { throw KeepTalkingClientError.clientDisconnected }
             #if os(macOS)
             await client.acpManager.setAuthHandler(client.acpAuthHandler)
             #endif
-            try await withKeepTalkingClient(client.context) { kt in
+            try await withKeepTalkingClient(client) { kt in
                 try ensureCurrentConnect(generation)
                 _ = try await KeepTalkingContextActuator.requireContext(
                     config.contextID
-                )(kt.localStore.database)
+                )(kt.database)
                 let secret = try await KeepTalkingNodesActuator.ensureGroupChatSecret(
                     for: config.contextID
                 )(kt)
                 try ensureCurrentConnect(generation)
 
                 KeepTalkingSyncActuator.openContextSyncRequests(generation: generation)(kt)
-                let attachment = try await multiplexer.attach(
+                let attachment = try await transport.multiplexer.attach(
                     KeepTalkingTransportRoom(contextID: config.contextID, nodeID: config.node, secret: secret),
                     events: { [weak connection = self] event in
                         guard let connection else { return }
@@ -532,7 +526,7 @@ final class KeepTalkingClientConnection: Sendable {
                     ($0.generation == generation && $0.isConnected) ? $0.client : nil
                 })
             else { return }
-            await withKeepTalkingClient(client.context) { kt in
+            await withKeepTalkingClient(client) { kt in
                 connection.sendPresenceHeartbeat()
                 await KeepTalkingNodesActuator.dispatchMaintenance(
                     .connected,

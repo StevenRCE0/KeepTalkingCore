@@ -13,7 +13,7 @@ extension KeepTalkingOrchestrationActuator {
     /// action, which runs the same confirmation flow on the peer's device.
     @KeepTalkingOperation
     private static func executeCreateActionToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
@@ -163,7 +163,7 @@ extension KeepTalkingOrchestrationActuator {
     /// curation; a nil return means the user declined or dismissed the flow.
     @KeepTalkingOperation
     private static func executeActionCreationActionCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         action: KeepTalkingAction,
         request: KeepTalkingActionCallRequest
     ) async -> (content: [Tool.Content], isError: Bool?) {
@@ -249,7 +249,7 @@ extension KeepTalkingOrchestrationActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func requestActionCreation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         onNodeID nodeID: UUID,
         intention: String,
         in context: KeepTalkingContext

@@ -12,7 +12,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeAgentToolCalls(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ toolCalls: [AIToolCall],
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         promptMessageID: UUID?,
@@ -431,7 +431,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeActionProxyToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         functionName: String,
         definition: KeepTalkingActionToolDefinition,
         rawArguments: String,
@@ -508,7 +508,7 @@ extension KeepTalkingOrchestrationActuator {
     /// rather than thrown so the agent can react.
     @KeepTalkingOperation
     private static func executeSendFileToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String,
         context: KeepTalkingContext
     ) async throws -> String {
@@ -532,7 +532,7 @@ extension KeepTalkingOrchestrationActuator {
         let needsNameResolution = UUID(uuidString: targetString) == nil
         let knownNodeIDs: [UUID] =
             needsNameResolution
-            ? ((try? await KeepTalkingNodesActuator.knownNodeIDs()(kt.localStore.database)) ?? [])
+            ? ((try? await KeepTalkingNodesActuator.knownNodeIDs()(kt.database)) ?? [])
             : []
         let target: UUID
         switch UUIDFriendlyName.resolve(targetString, among: knownNodeIDs) {
@@ -868,7 +868,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func renderRemoteSkillFilePayload(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         functionName: String,
         actionID: UUID,
         ownerNodeID: UUID,
@@ -960,7 +960,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeKtSkillMetainfoToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1044,7 +1044,7 @@ extension KeepTalkingOrchestrationActuator {
         if stub.isCurrentNode {
             guard
                 let action = try? await KeepTalkingAction.find(
-                    actionID, on: kt.localStore.database
+                    actionID, on: kt.database
                 ),
                 case .skill(let bundle) = action.payload
             else {
@@ -1155,7 +1155,7 @@ extension KeepTalkingOrchestrationActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func ensureLocalMCPToolsRegistered(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -1163,7 +1163,7 @@ extension KeepTalkingOrchestrationActuator {
         guard await !runtimeCatalog.lazyRegistry.isInitialized(actionID) else { return [] }
         guard
             let action = try? await KeepTalkingAction.find(
-                actionID, on: kt.localStore.database
+                actionID, on: kt.database
             ),
             case .mcpBundle(let bundle) = action.payload
         else {
@@ -1209,7 +1209,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeMarkTurningPointToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String,
         promptMessageID: UUID?,
         context: KeepTalkingContext
@@ -1252,7 +1252,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeMarkChitterChatterToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         promptMessageID: UUID?,
         context: KeepTalkingContext
     ) async throws -> String {
@@ -1277,7 +1277,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeWebSearchToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String
     ) async throws -> String {
         let args = try decodeToolArguments(rawArguments)
@@ -1302,7 +1302,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeWebFetchToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String
     ) async throws -> String {
         let args = try decodeToolArguments(rawArguments)
@@ -1343,7 +1343,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeUpdateSideNoteToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
@@ -1373,7 +1373,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeArchiveSideNoteToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext

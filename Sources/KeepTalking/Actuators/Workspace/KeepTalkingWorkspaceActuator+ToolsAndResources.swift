@@ -3,7 +3,7 @@ import Foundation
 
 extension KeepTalkingWorkspaceActuator {
     @KeepTalkingOperation
-    private static func workspaceTools(_ kt: KeepTalkingClientContext) -> [KeepTalkingActionToolDefinition] {
+    private static func workspaceTools(_ kt: KeepTalkingClient) -> [KeepTalkingActionToolDefinition] {
         let (live, cachedManifests) = kt.workspaceStore.manifestsAndCached()
         let known = live + cachedManifests
         guard !known.isEmpty else { return [] }
@@ -17,7 +17,7 @@ extension KeepTalkingWorkspaceActuator {
     }
 
     private static func workspaceProvider(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String?
     ) -> (any KeepTalkingWorkspaceProviding)? {
         kt.workspaceStore.provider(schema: schema)
@@ -25,7 +25,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func workspaceResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String
     ) async throws -> [KeepTalkingWorkspaceResourceRecord] {
         try await allWorkspaceResourceRecords()(kt).filter {
@@ -34,12 +34,12 @@ extension KeepTalkingWorkspaceActuator {
     }
 
     @KeepTalkingOperation
-    private static func allWorkspaceResourceRecords(_ kt: KeepTalkingClientContext) async throws
+    private static func allWorkspaceResourceRecords(_ kt: KeepTalkingClient) async throws
         -> [KeepTalkingWorkspaceResourceRecord]
     {
         let contextID = kt.config.contextID
 
-        return try await kt.localStore.database.transaction { db in
+        return try await kt.database.transaction { db in
             try await KeepTalkingWorkspaceResourceRow.query(on: db)
                 .filter(\.$context.$id == contextID)
                 .all()
@@ -50,7 +50,7 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func claimWorkspaceResource(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         attachmentID: UUID
     ) async throws -> KeepTalkingWorkspaceResourceRecord {
@@ -86,7 +86,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func releaseWorkspaceResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         schema: String,
         keeping: Set<UUID>
     ) async throws {
@@ -108,11 +108,11 @@ extension KeepTalkingWorkspaceActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func mergeWorkspaceResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ incoming: [KeepTalkingWorkspaceResourceRecord]
     ) async throws -> Bool {
         let contextID = kt.config.contextID
-        let stored = try await kt.localStore.database.transaction {
+        let stored = try await kt.database.transaction {
             db -> [KeepTalkingWorkspaceResourceRecord] in
             let existing = try await KeepTalkingWorkspaceResourceRow.query(on: db)
                 .filter(\.$context.$id == contextID)
@@ -148,7 +148,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingWorkspaceResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingWorkspaceResourcesPayload
     ) async throws -> Bool {
         guard payload.from != kt.config.node, payload.contextID == kt.config.contextID else {
@@ -159,7 +159,7 @@ extension KeepTalkingWorkspaceActuator {
     }
 
     @KeepTalkingOperation
-    private static func publishWorkspaceResources(_ kt: KeepTalkingClientContext) async {
+    private static func publishWorkspaceResources(_ kt: KeepTalkingClient) async {
         guard let records = try? await allWorkspaceResourceRecords()(kt), !records.isEmpty
         else { return }
         try? KeepTalkingTransferActuator.sendEnvelope(
@@ -173,7 +173,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation(.public)
     private static func workspaceResource(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ id: UUID
     ) async throws -> KeepTalkingWorkspaceResource {
         let handle = id.uuidString.lowercased()
@@ -193,7 +193,7 @@ extension KeepTalkingWorkspaceActuator {
         guard source.mimeType.hasPrefix("image/") else {
             throw KeepTalkingWorkspaceError.resourceUnsupported(handle, mimeType: source.mimeType)
         }
-        let record = try await KeepTalkingBlobRecord.query(on: kt.localStore.database)
+        let record = try await KeepTalkingBlobRecord.query(on: kt.database)
             .filter(\.$id, .equal, source.blobID)
             .first()
         guard let record, record.availability == .ready else {
@@ -214,7 +214,7 @@ extension KeepTalkingWorkspaceActuator {
             throw KeepTalkingWorkspaceError.resourceUnsupported(handle, mimeType: source.mimeType)
         }
         record.lastAccessedAt = Date()
-        try? await record.save(on: kt.localStore.database)
+        try? await record.save(on: kt.database)
 
         return KeepTalkingWorkspaceResource(
             id: id,
@@ -225,7 +225,7 @@ extension KeepTalkingWorkspaceActuator {
     }
 
     private static func inlineWorkspaceResource(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in payload: Any,
         schema: String
     ) async throws -> Any {
@@ -234,7 +234,7 @@ extension KeepTalkingWorkspaceActuator {
         }
         let handleText = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
-            let id = await KeepTalkingIOManager(client: kt.client)
+            let id = await KeepTalkingIOManager(client: kt)
                 .resolveResourceHandle(handleText, contextID: kt.config.contextID).settledID
         else { throw KeepTalkingWorkspaceError.resourceNotFound(handleText) }
         let resource = try await workspaceResource(id)(kt)
@@ -247,7 +247,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func executeWorkspaceSnapshotToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String
     ) async -> String {
         let args = (try? KeepTalkingOrchestrationActuator.decodeToolArguments(rawArguments)) ?? [:]
@@ -280,7 +280,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func executeWorkspaceMutateToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         rawArguments: String
     ) async -> String {
         guard let data = rawArguments.data(using: .utf8),

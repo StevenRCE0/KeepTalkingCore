@@ -136,7 +136,7 @@ struct WorkspacePromptTests {
             let client = surface.client
             client.setWorkspaceProviders([FakeWorkspace()])
 
-            await withKeepTalkingClient(client.context) { kt in
+            await withKeepTalkingClient(client) { kt in
                 let roomy = await KeepTalkingWorkspaceActuator.workspaceSections(
                     policy: .init(totalTokenBudget: 4000))(kt)
                 #expect(roomy.map(\.snapshot.granularity) == [.full])
@@ -160,7 +160,7 @@ struct WorkspacePromptTests {
     func toolsFollowTheWorkspaces() async throws {
         try await AgentSurface.with { surface in
             let client = surface.client
-            await withKeepTalkingClient(client.context) { kt in
+            await withKeepTalkingClient(client) { kt in
                 #expect(KeepTalkingWorkspaceActuator.workspaceTools()(kt).isEmpty)
 
                 client.setWorkspaceProviders([FakeWorkspace()])
@@ -230,7 +230,7 @@ struct WorkspacePromptTests {
             await model.setConsultReply(
                 #"{"relevant": true, "facts": ["[Auth Service] issues tokens to [API Gateway]"], "elements": ["auth", "gateway"]}"#
             )
-            try await withKeepTalkingClient(client.context) { kt in
+            try await withKeepTalkingClient(client) { kt in
                 _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                     "what talks to the gateway?", in: surface.contextID, agent: agent)(kt)
 
@@ -282,7 +282,7 @@ struct WorkspacePromptTests {
 
             let writable = WritableWorkspace()
             client.setWorkspaceProviders([writable])
-            try await withKeepTalkingClient(client.context) { kt in
+            try await withKeepTalkingClient(client) { kt in
                 let written = await KeepTalkingWorkspaceActuator.executeWorkspaceMutateToolCall(
                     rawArguments: """
                         {"schema":"excalidraw-scene","mutations":[

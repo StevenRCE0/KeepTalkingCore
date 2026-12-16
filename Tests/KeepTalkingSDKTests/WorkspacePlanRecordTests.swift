@@ -272,7 +272,8 @@ struct WorkspacePlanRecordTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: selfID),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: selfID, localStore: localStore),
+            transport: .unavailable
         )
 
         // A local action fulfills the create slot; the peer hosts the action
@@ -310,7 +311,7 @@ struct WorkspacePlanRecordTests {
         try await KeepTalkingWorkspaceActuator.saveWorkspacePlanRecord(record)(db)
 
         // Untrusted → the gate throws and nothing binds.
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             await #expect(throws: KeepTalkingWorkspacePlanError.self) {
                 try await KeepTalkingWorkspaceActuator.bindWorkspacePlanPeer(
                     record,

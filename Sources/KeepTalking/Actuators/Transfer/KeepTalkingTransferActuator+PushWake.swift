@@ -8,7 +8,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func sendContextWakeNotificationsIfNeeded(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for context: KeepTalkingContext,
         message: KeepTalkingContextMessage,
         carriesAttachments: Bool
@@ -51,7 +51,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func contextWakeEnvelopes(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for message: KeepTalkingContextMessage,
         carriesAttachments: Bool,
         in contextID: UUID
@@ -125,7 +125,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func sendContextWakeRevocationsIfNeeded(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID,
         messageIDs: [UUID]
     ) async {
@@ -134,7 +134,7 @@ extension KeepTalkingTransferActuator {
             !messageIDs.isEmpty,
             let context = try? await KeepTalkingContext.find(
                 contextID,
-                on: kt.localStore.database
+                on: kt.database
             )
         else {
             return
@@ -180,11 +180,11 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func contextWakeHandles(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for context: KeepTalkingContext
     ) async -> [(nodeID: UUID, handle: KeepTalkingPushWakeHandle)] {
         let relations =
-            (try? await KeepTalkingNodeRelation.query(on: kt.localStore.database)
+            (try? await KeepTalkingNodeRelation.query(on: kt.database)
                 .filter(\.$from.$id, .equal, kt.config.node)
                 .all()) ?? []
 
@@ -193,7 +193,7 @@ extension KeepTalkingTransferActuator {
             let nodeID = relation.$to.id
             guard nodeID != kt.config.node else { continue }
             guard
-                let remoteNode = try? await KeepTalkingNode.query(on: kt.localStore.database)
+                let remoteNode = try? await KeepTalkingNode.query(on: kt.database)
                     .filter(\.$id, .equal, nodeID)
                     .first(),
                 let handles = remoteNode.contextWakeHandles
@@ -210,7 +210,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func wakeHost(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ hostNodeID: UUID,
         for card: KeepTalkingContextMessage,
         actionID: UUID
@@ -251,17 +251,17 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func actionWakeHandles(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         host: UUID,
         actionID: UUID
     ) async -> [KeepTalkingPushWakeHandle] {
-        let relations = try? await KeepTalkingNodeRelation.query(on: kt.localStore.database)
+        let relations = try? await KeepTalkingNodeRelation.query(on: kt.database)
             .filter(\.$from.$id, .equal, host)
             .filter(\.$to.$id, .equal, kt.config.node)
             .all()
         let relationIDs = (relations ?? []).compactMap(\.id)
         guard !relationIDs.isEmpty else { return [] }
-        let grants = try? await KeepTalkingNodeRelationActionRelation.query(on: kt.localStore.database)
+        let grants = try? await KeepTalkingNodeRelationActionRelation.query(on: kt.database)
             .filter(\.$relation.$id ~~ relationIDs)
             .filter(\.$action.$id, .equal, actionID)
             .all()
@@ -271,7 +271,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func encryptedContextWakeEnvelope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID,
         sealing payload: some Encodable & Sendable
     ) async throws -> KeepTalkingPushWakeContextEnvelope {
@@ -286,7 +286,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func logRefusedWake(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ outcome: KeepTalkingPushWakeOutcome,
         kind: String,
         node: UUID
@@ -299,7 +299,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func encryptPushWakeActionPayload(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: KeepTalkingPushWakeActionPayload,
         recipientNodeID: UUID
     ) async throws -> KeepTalkingAsymmetricCipherEnvelope {

@@ -24,14 +24,14 @@ public struct KeepTalkingEnvelopeHandlers: Sendable {
 
 public struct KeepTalkingEnvelopeAsyncHandlers: Sendable {
     private var handlers:
-        [KeepTalkingEnvelopeKind: @Sendable (KeepTalkingClientContext, any KeepTalkingEnvelope) async throws -> Bool] =
+        [KeepTalkingEnvelopeKind: @Sendable (KeepTalkingClient, any KeepTalkingEnvelope) async throws -> Bool] =
             [:]
 
     public init() {}
 
     public mutating func register<Envelope: KeepTalkingEnvelope>(
         _ envelopeType: Envelope.Type,
-        _ handler: @escaping @Sendable (KeepTalkingClientContext, Envelope) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClient, Envelope) async throws -> Void
     ) {
         handlers[Envelope.kind] = { kt, envelope in
             guard let typedEnvelope = envelope as? Envelope else {
@@ -53,7 +53,7 @@ public struct KeepTalkingEnvelopeAsyncHandlers: Sendable {
     /// publish is suppressed.
     public mutating func registerReportingApplied<Envelope: KeepTalkingEnvelope>(
         _ envelopeType: Envelope.Type,
-        _ handler: @escaping @Sendable (KeepTalkingClientContext, Envelope) async throws -> Bool
+        _ handler: @escaping @Sendable (KeepTalkingClient, Envelope) async throws -> Bool
     ) {
         handlers[Envelope.kind] = { kt, envelope in
             guard let typedEnvelope = envelope as? Envelope else {
@@ -66,7 +66,7 @@ public struct KeepTalkingEnvelopeAsyncHandlers: Sendable {
     /// Returns whether the envelope should be published onward. Kinds with no
     /// registered handler always publish.
     @discardableResult
-    public func handle(_ envelope: any KeepTalkingEnvelope, _ kt: KeepTalkingClientContext) async throws -> Bool {
+    public func handle(_ envelope: any KeepTalkingEnvelope, _ kt: KeepTalkingClient) async throws -> Bool {
         guard let handler = handlers[envelope.kind] else { return true }
         return try await handler(kt, envelope)
     }

@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingMessagingActuator {
     @KeepTalkingOperation
     private static func prepareLocalAttachments(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ attachments: [KeepTalkingLocalAttachmentInput]
     ) async throws -> [KeepTalkingPreparedAttachment] {
         guard !attachments.isEmpty else {
@@ -52,7 +52,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func persistOutgoingAttachments(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ attachments: [KeepTalkingPreparedAttachment],
         in context: KeepTalkingContext,
         parentMessage: KeepTalkingContextMessage,
@@ -61,7 +61,7 @@ extension KeepTalkingMessagingActuator {
         guard !attachments.isEmpty else {
             return []
         }
-        let database = kt.localStore.database
+        let database = kt.database
 
         var saved: [KeepTalkingContextAttachment] = []
         saved.reserveCapacity(attachments.count)
@@ -105,13 +105,13 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func summonContextAttachments(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ inputs: [KeepTalkingLocalAttachmentInput],
         in contextID: UUID,
         sender: KeepTalkingContextMessage.Sender? = nil
     ) async throws -> [KeepTalkingContextAttachment] {
         guard !inputs.isEmpty else { return [] }
-        let database = kt.localStore.database
+        let database = kt.database
         guard let context = try await KeepTalkingContext.find(contextID, on: database) else {
             kt.onLog?(
                 "[io/summon] context \(contextID.uuidString.prefix(8)) not found — skipped \(inputs.count) output(s)"
@@ -272,7 +272,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     static func replaceContinuationStatesIfNeeded(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ messages: [KeepTalkingContextMessage]
     ) async {
         let candidates = messages.compactMap {
@@ -287,7 +287,7 @@ extension KeepTalkingMessagingActuator {
 
         let candidateIDs = candidates.map(\.0)
         let existing =
-            (try? await KeepTalkingContextMessage.query(on: kt.localStore.database)
+            (try? await KeepTalkingContextMessage.query(on: kt.database)
                 .filter(\.$id ~~ candidateIDs)
                 .all()) ?? []
 
@@ -308,7 +308,7 @@ extension KeepTalkingMessagingActuator {
                 encryptedPayload: payload,
                 state: newState
             )
-            try? await existing.save(on: kt.localStore.database)
+            try? await existing.save(on: kt.database)
             kt.signals.envelopes.send(existing)
         }
     }

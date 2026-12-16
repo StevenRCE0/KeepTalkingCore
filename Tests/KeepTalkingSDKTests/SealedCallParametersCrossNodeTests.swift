@@ -33,10 +33,10 @@ struct SealedCallParametersCrossNodeTests {
         try await KeepTalkingContext(id: contextID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: id),
-            localStore: store,
-            keychain: keychain
+            identity: KeepTalkingIdentity(node: id, localStore: store, keychain: keychain),
+            transport: .unavailable
         )
-        return try await withKeepTalkingClient(client.context) { kt in
+        return try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)
             return Peer(node: node, id: id, store: store, keychain: keychain, client: client)
         }
@@ -73,7 +73,7 @@ struct SealedCallParametersCrossNodeTests {
         try await Self.handshake(caller, host)
 
         let parameters = ["command": "echo hello", "path": "/tmp/x"]
-        try await withKeepTalkingClient(caller.client.context) { kt in
+        try await withKeepTalkingClient(caller.client) { kt in
             let sealed = await KeepTalkingActionsActuator.sealCallParameters(
                 parameters, for: hostID
             )(kt)
@@ -84,7 +84,7 @@ struct SealedCallParametersCrossNodeTests {
             )(kt)
             #expect(openedOnCaller == parameters, "the caller can reopen what it sealed")
 
-            let openedOnHost = await withKeepTalkingClient(host.client.context) { kt in
+            let openedOnHost = await withKeepTalkingClient(host.client) { kt in
                 await KeepTalkingActionsActuator.openSealedCallParameters(
                     payload
                 )(kt)
@@ -148,7 +148,7 @@ struct SealedCallParametersCrossNodeTests {
         )(caller.store.database)
 
         let parameters = ["query": "weather in tokyo"]
-        try await withKeepTalkingClient(caller.client.context) { kt in
+        try await withKeepTalkingClient(caller.client) { kt in
             let sealed = await KeepTalkingActionsActuator.sealCallParameters(
                 parameters, for: hostID
             )(kt)
@@ -159,7 +159,7 @@ struct SealedCallParametersCrossNodeTests {
             )(kt)
             #expect(openedOnCaller == parameters, "the caller reopens its own seal")
 
-            let openedOnHost = await withKeepTalkingClient(host.client.context) { kt in
+            let openedOnHost = await withKeepTalkingClient(host.client) { kt in
                 await KeepTalkingActionsActuator.openSealedCallParameters(
                     payload
                 )(kt)

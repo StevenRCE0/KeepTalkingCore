@@ -11,7 +11,7 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func deliveryNodeID(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         forRemoteOwnerNodeID ownerNodeID: UUID
     ) async throws -> UUID {
         ownerNodeID
@@ -19,7 +19,7 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func deliveryNodeID(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for action: KeepTalkingAction
     ) async throws -> UUID? {
         guard let ownerNodeID = action.$node.id else {
@@ -31,20 +31,20 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func isActionReachable(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ action: KeepTalkingAction
     ) async -> Bool {
         guard let deliveryNodeID = try? await Self.deliveryNodeID(for: action)(kt) else {
             return false
         }
 
-        return kt.client.isNodeReachable(deliveryNodeID)
+        return kt.isNodeReachable(deliveryNodeID)
     }
 
     /// Live MCP runtime health for a locally-owned action.
     @KeepTalkingOperation(.public)
     private static func mcpHealth(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for actionID: UUID
     ) async throws -> MCPActionHealth {
         await kt.mcpManager.actionHealth(actionID: actionID)
@@ -52,7 +52,7 @@ public enum KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func executeActionCallRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext?,
         approvedByContinuation: Bool = false,
@@ -92,7 +92,7 @@ public enum KeepTalkingActionsActuator {
     }
 
     private static func performActionCallRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext?,
         approvedByContinuation: Bool,
@@ -138,7 +138,7 @@ public enum KeepTalkingActionsActuator {
                 case .plugin:
                     #if os(macOS)
                     await KeepTalkingNodesActuator.refreshPluginInstanceDescriptorIfStale(action)(kt)
-                    let (pluginOutput, produced) = try await KeepTalkingIOManager(client: kt.client)
+                    let (pluginOutput, produced) = try await KeepTalkingIOManager(client: kt)
                         .withActionRun(action: action, request: request, grant: grant) { run in
                             try await kt.companionLink.callActionDetailed(
                                 action: action,
@@ -149,10 +149,10 @@ public enum KeepTalkingActionsActuator {
                                 contextID: request.contextID,
                                 manifest: run.manifest,
                                 runDirectory: run.workspaceDirectory,
-                                actTurn: { [weak client = kt.client] turn, call in
+                                actTurn: { [weak client = kt] turn, call in
                                     guard let client else { throw KTPPHostError.companionUnavailable }
 
-                                    return try await withKeepTalkingClient(client.context) { kt in
+                                    return try await withKeepTalkingClient(client) { kt in
                                         try await KeepTalkingNodesActuator.performPluginACTTurn(turn, boundTo: call)(kt)
                                     }
                                 }
@@ -180,7 +180,7 @@ public enum KeepTalkingActionsActuator {
                             purpose: .delegatedAction(callerNodeID: request.callerNodeID)
                         )
                     )(kt)
-                    let (skillResult, produced) = try await KeepTalkingIOManager(client: kt.client)
+                    let (skillResult, produced) = try await KeepTalkingIOManager(client: kt)
                         .withActionRun(action: action, request: request, grant: grant) { run in
                             try await kt.skillManager.callAction(
                                 action: action,
@@ -203,7 +203,7 @@ public enum KeepTalkingActionsActuator {
                     call.metadata.fields["caller_id"] = .string(
                         request.callerNodeID.uuidString.lowercased()
                     )
-                    let primitiveResult = try await KeepTalkingIOManager(client: kt.client)
+                    let primitiveResult = try await KeepTalkingIOManager(client: kt)
                         .withPrimitiveRun(action: action, request: request) { manifest in
                             try await kt.primitiveActionManager.callAction(
                                 action: action,
@@ -217,7 +217,7 @@ public enum KeepTalkingActionsActuator {
                     )
                     if !primitiveResult.outputFiles.isEmpty {
                         let persistence = request.call.outputHandles?.first?.persistence ?? .otb
-                        let delivered = await KeepTalkingIOManager(client: kt.client)
+                        let delivered = await KeepTalkingIOManager(client: kt)
                             .deliverProducedOutputFiles(
                                 primitiveResult.outputFiles,
                                 persistence: persistence,
@@ -248,7 +248,7 @@ public enum KeepTalkingActionsActuator {
                                     ref,
                                     from: request.callerNodeID,
                                     into: inputStagingDir
-                                )(kt.context)
+                                )(kt)
                             )
                         }
                     }
@@ -274,7 +274,7 @@ public enum KeepTalkingActionsActuator {
                         fsResult.outputTransfers.isEmpty ? nil : fsResult.outputTransfers
                     if !fsResult.producedFiles.isEmpty {
                         let persistence = request.call.outputHandles?.first?.persistence ?? .otb
-                        let delivered = await KeepTalkingIOManager(client: kt.client)
+                        let delivered = await KeepTalkingIOManager(client: kt)
                             .deliverProducedOutputFiles(
                                 fsResult.producedFiles,
                                 persistence: persistence,
@@ -379,12 +379,12 @@ public enum KeepTalkingActionsActuator {
     }
 
     private static func stampActionUse(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ action: KeepTalkingAction
     ) async {
         action.lastUsed = .now
         do {
-            try await action.save(on: kt.localStore.database)
+            try await action.save(on: kt.database)
         } catch {
             kt.onLog?(
                 "[action-call/last-used] stamp failed action=\(action.id?.uuidString.lowercased() ?? "?") error=\(error.localizedDescription)"
@@ -393,7 +393,7 @@ public enum KeepTalkingActionsActuator {
     }
 
     private static func prepareActionCallExecution(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext?,
         approvedByContinuation: Bool = false
@@ -403,7 +403,7 @@ public enum KeepTalkingActionsActuator {
         )(kt)
         let callerNode = try await KeepTalkingNode.findOrCreate(
             request.callerNodeID,
-            on: kt.localStore.database
+            on: kt.database
         )
 
         if action.disabled == true {

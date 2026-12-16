@@ -5,14 +5,14 @@ import Foundation
 extension KeepTalkingCryptoActuator {
     @KeepTalkingOperation
     private static func encryptAsymmetricPayload(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ payload: Data,
         recipientNodeID: UUID,
         purpose: String
     ) async throws -> KeepTalkingAsymmetricCipherEnvelope {
         let node = try await KeepTalkingNode.findOrCreate(
             recipientNodeID,
-            on: kt.localStore.database
+            on: kt.database
         )
 
         let localKeyMaterial = try await localKeyAgreementMaterial(to: node)(kt)
@@ -23,7 +23,7 @@ extension KeepTalkingCryptoActuator {
             throw KeepTalkingClientError.remoteIdentityPublicKeyMissing(recipientNodeID)
         }
 
-        kt.client.debug(
+        kt.debug(
             "[asym.encrypt] purpose=\(purpose) sender=\(kt.config.node.uuidString.lowercased()) recipient=\(recipientNodeID.uuidString.lowercased()) localPublicKey=\(localKeyMaterial.publicKeyBase64) remotePublicKey=\(recipientCandidate.publicKeyBase64) relation=\(recipientCandidate.relationID.uuidString.lowercased()) payloadBytes=\(payload.count)"
         )
 
@@ -45,7 +45,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptAsymmetricPayload(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         expectedSenderNodeID: UUID,
         purpose: String
@@ -57,7 +57,7 @@ extension KeepTalkingCryptoActuator {
             remoteNodeID: envelope.senderNodeID,
             keychain: kt.keychain,
             purpose: purpose,
-            debug: { [weak client = kt.client] message in
+            debug: { [weak client = kt] message in
                 client?.debug(message)
             }
         )(kt.database)
@@ -118,7 +118,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptAsymmetricPayloadAsSender(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         purpose: String
     ) async throws -> Data {
@@ -143,7 +143,7 @@ extension KeepTalkingCryptoActuator {
                     .sharedSecretFromKeyAgreement(with: candidate.publicKey)
                 let symmetricKey = asymmetricEnvelopeSymmetricKey(from: sharedSecret)
                 if let decrypted = try? AES.GCM.open(sealed, using: symmetricKey) {
-                    kt.client.debug(
+                    kt.debug(
                         "[asym.decrypt] success-as-sender purpose=\(purpose) recipient=\(recipientNodeID.uuidString.lowercased()) relation=\(candidate.relationID.uuidString.lowercased())"
                     )
 
@@ -180,7 +180,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func localKeyAgreementMaterial(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         to node: KeepTalkingNode
     ) async throws -> LocalKeyAgreementMaterial {
         guard let nodeID = node.id else {
@@ -196,7 +196,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func localKeyAgreementMaterials(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         to node: KeepTalkingNode
     ) async throws -> [LocalKeyAgreementMaterial] {
         guard let nodeID = node.id else {
@@ -231,7 +231,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func remoteKeyAgreementPublicKeys(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         nodeID: UUID
     ) async throws -> [RemotePublicKeyCandidate] {
         try await remoteKeyAgreementPublicKeys(
@@ -266,18 +266,19 @@ extension KeepTalkingCryptoActuator {
                 .sort(\.$createdAt, .descending)
                 .all()
 
+            guard !keypairs.isEmpty else { continue }
+            let stored = KeepTalkingKeychainKey.nodeIdentityPriv(relationID: relationID)
+            guard var privateKeyData = try await keychain.get(stored), !privateKeyData.isEmpty else { continue }
+            var privateKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: privateKeyData)
+            let publicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
+            if !keypairs.contains(where: { $0.publicKey == publicKey }),
+                let fresh = try await keychain.reload(stored), !fresh.isEmpty
+            {
+                privateKeyData = fresh
+                privateKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: fresh)
+            }
+
             for key in keypairs {
-                guard
-                    let privateKeyData = try await keychain.get(
-                        .nodeIdentityPriv(relationID: relationID)
-                    ),
-                    !privateKeyData.isEmpty
-                else {
-                    continue
-                }
-                let privateKey = try Curve25519.KeyAgreement.PrivateKey(
-                    rawRepresentation: privateKeyData
-                )
                 let privateKeyBase64 = privateKeyData.base64EncodedString()
                 let derivedPublicKeyBase64 = Data(
                     privateKey.publicKey.rawRepresentation

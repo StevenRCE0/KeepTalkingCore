@@ -19,7 +19,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func turningPointMarkThreading(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> [KeepTalkingThreadDTO] {
         try await turningPointThreading(in: contextID)(kt).threadDTOs
@@ -29,10 +29,10 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func turningPointThreading(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> TurningPointThreading {
-        let db = kt.localStore.database
+        let db = kt.database
         let messages = try await KeepTalkingContextMessage.query(on: db)
             .filter(\.$context.$id == contextID)
             .all()
@@ -153,11 +153,11 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func applyLocalTurningPointMarkThreading(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> Bool {
-        try await kt.threadingGate.run(for: contextID) { [client = kt.client] in
-            try await withKeepTalkingClient(client.context) { kt in
+        try await kt.threadingGate.run(for: contextID) { [client = kt] in
+            try await withKeepTalkingClient(client) { kt in
                 try await rethread(
                     kt,
                     try await turningPointMarkThreading(in: contextID)(kt),
@@ -170,24 +170,24 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func applyTurningPointMarkThreading(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadDTOs: [KeepTalkingThreadDTO],
         in contextID: UUID
     ) async throws -> Bool {
-        try await kt.threadingGate.run(for: contextID) { [client = kt.client] in
-            try await withKeepTalkingClient(client.context) { kt in
+        try await kt.threadingGate.run(for: contextID) { [client = kt] in
+            try await withKeepTalkingClient(client) { kt in
                 try await rethread(kt, threadDTOs, in: contextID)
             }
         }
     }
 
     static func rethread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadDTOs: [KeepTalkingThreadDTO],
         in contextID: UUID
     ) async throws -> Bool {
         guard !threadDTOs.isEmpty else { return false }
-        let db = kt.localStore.database
+        let db = kt.database
 
         guard let context = try await KeepTalkingContext.find(contextID, on: db) else {
             throw KeepTalkingClientError.missingContext(contextID)

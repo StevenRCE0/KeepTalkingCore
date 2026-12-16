@@ -37,7 +37,8 @@ struct RemoteActionCallTests {
                 contextID: try #require(context.id),
                 node: ownerID
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: ownerID, localStore: store),
+            transport: .unavailable
         )
         let preferredRelation = try await KeepTalkingActionsActuator.preferredTrustedRelation(
             from: ownerID,
@@ -66,7 +67,7 @@ struct RemoteActionCallTests {
         )
         try await approval.save(on: store.database)
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let permission = try await KeepTalkingActionsActuator.allowedActionScope(
                 node: caller,
                 action: action,
@@ -99,7 +100,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: localNodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let localNode = KeepTalkingNode(id: localNodeID)
@@ -155,7 +157,7 @@ struct RemoteActionCallTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
 
             let mergedRelation = try await KeepTalkingNodeRelation.query(
@@ -191,7 +193,8 @@ struct RemoteActionCallTests {
                 contextID: UUID(),
                 node: try #require(local.id)
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: try #require(local.id), localStore: store),
+            transport: .unavailable
         )
         let advertised:
             (_ name: String, _ description: String, _ kind: KeepTalkingPrimitiveActionKind) ->
@@ -217,7 +220,7 @@ struct RemoteActionCallTests {
                     )
                 }
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingActionsActuator.mergeNodeActions([
                 advertised("original-action", "Original description", .openWithURL)
             ])(kt)
@@ -272,7 +275,8 @@ struct RemoteActionCallTests {
                 contextID: grantedContextID,
                 node: localNodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let localNode = KeepTalkingNode(id: localNodeID)
@@ -324,7 +328,7 @@ struct RemoteActionCallTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
 
             let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
@@ -375,7 +379,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: ownerNodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let ownerNode = KeepTalkingNode(id: ownerNodeID)
@@ -413,7 +418,7 @@ struct RemoteActionCallTests {
             node: ownedHostNode
         )(localStore.database)
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 actionID: try #require(action.id),
                 toNodeID: targetNodeID,
@@ -448,7 +453,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: localNodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let localNode = KeepTalkingNode(id: localNodeID)
@@ -505,7 +511,7 @@ struct RemoteActionCallTests {
             ]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(status)(kt)
 
             let action = try await KeepTalkingAction.find(actionID, on: localStore.database)
@@ -553,7 +559,8 @@ struct RemoteActionCallTests {
                 contextID: try #require(firstContext.id),
                 node: try #require(local.id)
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: try #require(local.id), localStore: store),
+            transport: .unavailable
         )
         let advertised: (KeepTalkingActionScope) -> KeepTalkingAdvertisedAction = {
             scope in
@@ -591,7 +598,7 @@ struct RemoteActionCallTests {
                     )
                 }
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(
                 try status(firstContext, [advertised(.verbs([.named("read")]))])
             )(kt)
@@ -668,9 +675,10 @@ struct RemoteActionCallTests {
                 contextID: try #require(context.id),
                 node: try #require(owner.id)
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: try #require(owner.id), localStore: store),
+            transport: .unavailable
         )
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let status = try await KeepTalkingNodesActuator.currentNodeStatus(
                 context: context,
                 recipientNodeID: recipient.id
@@ -827,7 +835,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: ownerNodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let ownerNode = KeepTalkingNode(id: ownerNodeID)
@@ -863,7 +872,7 @@ struct RemoteActionCallTests {
             node: ownerNode
         )(localStore.database)
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 actionID: try #require(action.id),
                 toNodeID: targetNodeID,
@@ -902,7 +911,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: ownerNodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         let ownerNode = KeepTalkingNode(id: ownerNodeID)
@@ -931,7 +941,7 @@ struct RemoteActionCallTests {
             node: ownerNode
         )(localStore.database)
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 actionID: try #require(action.id),
                 toNodeID: targetNodeID,
@@ -1037,7 +1047,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: callerNodeID
             ),
-            localStore: try await KeepTalkingInMemoryStore.make()
+            identity: KeepTalkingIdentity(node: callerNodeID, localStore: try await KeepTalkingInMemoryStore.make()),
+            transport: .unavailable
         )
         let result = KeepTalkingActionCallResult(
             requestID: requestID,
@@ -1048,7 +1059,7 @@ struct RemoteActionCallTests {
             content: [.text(text: "ok", annotations: nil, _meta: nil)]
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             #expect(!KeepTalkingActionsActuator.resolvePendingActionCall(result)(kt))
 
             // The result was cached by resolvePendingActionCall above, so this
@@ -1079,7 +1090,8 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: callerNodeID
             ),
-            localStore: try await KeepTalkingInMemoryStore.make()
+            identity: KeepTalkingIdentity(node: callerNodeID, localStore: try await KeepTalkingInMemoryStore.make()),
+            transport: .unavailable
         )
         let acknowledgement = KeepTalkingRequestAck(
             requestID: requestID,
@@ -1092,7 +1104,7 @@ struct RemoteActionCallTests {
             message: "Received by target node."
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             #expect(!KeepTalkingActionsActuator.resolvePendingActionCallAcknowledgement(acknowledgement)(kt))
 
             let received = try await KeepTalkingActionsActuator.waitForActionCallAcknowledgement(
@@ -1117,7 +1129,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: selfNodeID
             ),
-            runtime: KeepTalkingActionRuntime(
+            identity: KeepTalkingIdentity(
                 node: selfNodeID,
                 localStore: localStore,
                 keychain: KeepTalkingInMemoryKeychainStore(),
@@ -1126,7 +1138,7 @@ struct RemoteActionCallTests {
                     callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
                 )
             ),
-            localStore: localStore
+            transport: .unavailable
         )
         let activityRecorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { activityRecorder.record($0) }
@@ -1173,7 +1185,7 @@ struct RemoteActionCallTests {
             )
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
                 try await KeepTalkingActionsActuator.handleIncomingActionCallRequest(request)(kt)
             }

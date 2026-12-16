@@ -73,7 +73,7 @@ extension KeepTalkingPeerClient {
 
         for (nodeID, handle) in targets {
             do {
-                try await withKeepTalkingClient(client.context) { kt in
+                try await withKeepTalkingClient(client) { kt in
                     guard let wakeService = kt.wakeService else { return }
                     let sealed = try await KeepTalkingCryptoActuator.encryptAsymmetricPayload(
                         try JSONEncoder().encode(payload),
@@ -146,7 +146,7 @@ extension KeepTalkingPeerClient {
                 error: KeepTalkingPeerClientError.noExecutor.localizedDescription)
         }
 
-        return await withKeepTalkingClient(client.context) { kt in
+        return await withKeepTalkingClient(client) { kt in
             switch request {
                 case .answer(let card, _, let approve):
                     let state = await KeepTalkingActionsActuator.hostCardState(card)(kt)

@@ -121,7 +121,7 @@ struct LinkPreviewSendPathTests {
         client.setLinkPreviewFetcher(StubFetcher(previews: [Self.postURL: Self.postPreview]))
         let contextID = UUID()
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
             try await KeepTalkingMessagingActuator.send(
                 "Look at this:\n\(Self.postURL.absoluteString)",
@@ -154,7 +154,7 @@ struct LinkPreviewSendPathTests {
         let client = makeClient(localStore: localStore)
         let contextID = UUID()
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
             try await KeepTalkingMessagingActuator.send(
                 Self.postURL.absoluteString,
@@ -231,7 +231,9 @@ struct LinkPreviewSendPathTests {
                 contextID: UUID(uuidString: "F0000000-0000-0000-0000-000000000001")!,
                 node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(
+                node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!, localStore: localStore),
+            transport: .unavailable
         )
     }
 }

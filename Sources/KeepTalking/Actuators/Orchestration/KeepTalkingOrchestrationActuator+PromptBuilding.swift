@@ -191,7 +191,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func currentPromptUserMessage(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         prompt: String,
         attachments: [KeepTalkingPreparedAttachment],
         includeAttachmentContents: Bool = true

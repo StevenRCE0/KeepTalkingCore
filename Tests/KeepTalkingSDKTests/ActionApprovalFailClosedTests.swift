@@ -50,7 +50,8 @@ struct ActionApprovalFailClosedTests {
                 contextID: try context.requireID(),
                 node: nodeID
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
+            transport: .unavailable
         )
 
         let request = KeepTalkingActionCallRequest(
@@ -84,7 +85,7 @@ struct ActionApprovalFailClosedTests {
         polling interval: Duration = .milliseconds(10)
     ) async throws -> KeepTalkingActionCallResult {
         let running = Task {
-            await withKeepTalkingClient(fixture.client.context) { kt in
+            await withKeepTalkingClient(fixture.client) { kt in
                 await KeepTalkingActionsActuator.executeActionCallRequest(
                     fixture.request,
                     context: fixture.context
@@ -98,7 +99,7 @@ struct ActionApprovalFailClosedTests {
             if card == nil { try await Task.sleep(for: interval) }
         }
         let cardID = try #require(card)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: approve)(kt)
         }
         let result = await running.value
@@ -144,7 +145,7 @@ struct ActionApprovalFailClosedTests {
             try await KeepTalkingContextMessage.query(on: fixture.client.localStore.database).all()
                 .first { if case .agentTurnContinuation = $0.type { return true } else { return false } }?.id
         )
-        await withKeepTalkingClient(fixture.client.context) { kt in
+        await withKeepTalkingClient(fixture.client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
                 try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(kt)
             }
@@ -157,7 +158,7 @@ struct ActionApprovalFailClosedTests {
             let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
             let database = fixture.client.localStore.database
             let running = Task {
-                await withKeepTalkingClient(fixture.client.context) { kt in
+                await withKeepTalkingClient(fixture.client) { kt in
                     await KeepTalkingActionsActuator.executeActionCallRequest(
                         fixture.request,
                         context: fixture.context
@@ -173,7 +174,7 @@ struct ActionApprovalFailClosedTests {
             await withTaskGroup(of: Void.self) { group in
                 for _ in 0..<2 {
                     group.addTask {
-                        try? await withKeepTalkingClient(fixture.client.context) { kt in
+                        try? await withKeepTalkingClient(fixture.client) { kt in
                             try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(kt)
                         }
                     }
@@ -210,7 +211,7 @@ struct ActionApprovalFailClosedTests {
         )
         try await card.save(on: fixture.client.localStore.database)
         let cardID = try card.requireID()
-        await withKeepTalkingClient(fixture.client.context) { kt in
+        await withKeepTalkingClient(fixture.client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
                 try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(kt)
             }
@@ -247,7 +248,7 @@ struct ActionApprovalFailClosedTests {
     @Test("a blocking-authorisation action is denied when the context cannot be resolved")
     func deniesWhenContextMissing() async throws {
         let fixture = try await makeFixture(blockingAuthorisation: true)
-        await withKeepTalkingClient(fixture.client.context) { kt in
+        await withKeepTalkingClient(fixture.client) { kt in
             let result = await KeepTalkingActionsActuator.executeActionCallRequest(
                 fixture.request,
                 context: nil
@@ -311,7 +312,8 @@ struct ActionApprovalFailClosedTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: ownerID),
-            localStore: store
+            identity: KeepTalkingIdentity(node: ownerID, localStore: store),
+            transport: .unavailable
         )
         let request = KeepTalkingActionCallRequest(
             contextID: contextID,
@@ -333,7 +335,7 @@ struct ActionApprovalFailClosedTests {
     @Test("approvedByContinuation skips the approval card")
     func approvedByContinuationSkipsApprovalCard() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-        await withKeepTalkingClient(fixture.client.context) { kt in
+        await withKeepTalkingClient(fixture.client) { kt in
             let result = await KeepTalkingActionsActuator.executeActionCallRequest(
                 fixture.request,
                 context: fixture.context,
@@ -358,7 +360,7 @@ struct ActionApprovalFailClosedTests {
                 ]
             )
         )
-        await withKeepTalkingClient(fixture.client.context) { kt in
+        await withKeepTalkingClient(fixture.client) { kt in
             let cancelAck = KeepTalkingActionsActuator.handleIncomingCancelRequest(
                 cancelRequest
             )(kt)

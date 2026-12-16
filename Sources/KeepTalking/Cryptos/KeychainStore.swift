@@ -57,6 +57,14 @@ public protocol KeepTalkingKeychainStore: Sendable {
     func set(_ key: KeepTalkingKeychainKey, value: Data) async throws
     func delete(_ key: KeepTalkingKeychainKey) async throws
     func deleteAll() async throws
+    /// Reads past any cache, for a value another process may have replaced.
+    func reload(_ key: KeepTalkingKeychainKey) async throws -> Data?
+}
+
+extension KeepTalkingKeychainStore {
+    public func reload(_ key: KeepTalkingKeychainKey) async throws -> Data? {
+        try await get(key)
+    }
 }
 
 public actor KeepTalkingInMemoryKeychainStore: KeepTalkingKeychainStore {

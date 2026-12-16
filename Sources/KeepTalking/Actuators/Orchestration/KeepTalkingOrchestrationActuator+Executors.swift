@@ -5,14 +5,14 @@ import MCP
 
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation(.public)
-    private static func registerLocalActionsInExecutors(_ kt: KeepTalkingClientContext) async throws {
+    private static func registerLocalActionsInExecutors(_ kt: KeepTalkingClient) async throws {
         await ensureMCPToolChangeObserverInstalled()(kt)
 
         let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
         let context = try await KeepTalkingContextActuator.requireContext(
             kt.config.contextID
         )(kt.database)
-        let localActions = try await selfNode.$actions.query(on: kt.localStore.database)
+        let localActions = try await selfNode.$actions.query(on: kt.database)
             .all()
         let grantedLocalActions = try await KeepTalkingActionsActuator.grantedActions(
             localActions,
@@ -69,7 +69,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func registerLocalExecutor(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ action: KeepTalkingAction
     ) async throws {
         guard let actionID = action.id else {
@@ -84,7 +84,7 @@ extension KeepTalkingOrchestrationActuator {
                 graceSeconds: 10,
                 pollSeconds: 5,
                 log: kt.onLog,
-                isAlive: { [weak client = kt.client] in
+                isAlive: { [weak client = kt] in
                     guard let client else { return false }
                     guard source == "mcp" else { return true }
                     if case .failed = await client.mcpManager.actionHealth(actionID: actionID) {
@@ -153,7 +153,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func invalidateActionToolCatalog(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID? = nil,
         reason: String
     ) async {
@@ -168,7 +168,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func discoverActionToolCatalog(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in context: KeepTalkingContext
     ) async throws -> KeepTalkingActionToolCatalog {
         try await resolveActionRuntimeCatalog(in: context)(kt).catalog
@@ -176,14 +176,14 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func makeSkillPlannerACTAgent(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID
     ) async throws -> AIOrchestrator.ACTAgent {
         let agent = try await resolveAgentConfiguration(
             .init(contextID: contextID, purpose: .skillPlanner)
         )(kt)
         let connector = agent.act.connector
-        let db = kt.localStore.database
+        let db = kt.database
         guard let context = try await KeepTalkingContext.find(contextID, on: db) else {
             throw KeepTalkingClientError.aiNotConfigured
         }
@@ -191,10 +191,10 @@ extension KeepTalkingOrchestrationActuator {
 
         return AIOrchestrator.ACTAgent(
             canHandle: { $0.name == runActionToolFunctionName },
-            execute: { [weak client = kt.client] toolCalls, _ in
+            execute: { [weak client = kt] toolCalls, _ in
                 guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
-                return try await withKeepTalkingClient(client.context) { kt in
+                return try await withKeepTalkingClient(client) { kt in
                     var executions: [AIOrchestrator.ToolExecution] = []
                     for toolCall in toolCalls {
                         let toolCallID =
@@ -224,7 +224,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func publishAgentRunFailure(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID,
         agentTurnID: UUID?,
         roleName: String,
@@ -252,7 +252,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func publishAgentRunCancellation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextID: UUID,
         agentTurnID: UUID?
     ) async {
@@ -273,8 +273,8 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     @KeepTalkingOperation
-    private static func ensureMCPToolChangeObserverInstalled(_ kt: KeepTalkingClientContext) async {
-        await kt.mcpManager.setActionToolsChangedHandler { [weak client = kt.client] actionID in
+    private static func ensureMCPToolChangeObserverInstalled(_ kt: KeepTalkingClient) async {
+        await kt.mcpManager.setActionToolsChangedHandler { [weak client = kt] actionID in
             client?.trackBackgroundTask {
                 await invalidateActionToolCatalog(
                     reason: "mcp_tools_list_changed action=\(actionID.uuidString.lowercased())"
@@ -284,7 +284,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     static func logInjectedAITools(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         allCompletionTools: [KeepTalkingActionToolDefinition],
         context: KeepTalkingContext,

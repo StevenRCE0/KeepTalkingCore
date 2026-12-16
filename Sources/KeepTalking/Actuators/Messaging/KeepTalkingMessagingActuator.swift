@@ -8,7 +8,7 @@ public enum KeepTalkingMessagingActuator {
     /// Saves a message locally, then schedules and attempts delivery to peers.
     @KeepTalkingOperation(.public)
     private static func send(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         in context: KeepTalkingContext,
         sender: KeepTalkingContextMessage.Sender? = nil,
@@ -30,7 +30,7 @@ public enum KeepTalkingMessagingActuator {
     /// Convenience overload that resolves the target context by identifier.
     @KeepTalkingOperation(.public)
     private static func send(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         in contextID: UUID,
         sender: KeepTalkingContextMessage.Sender? = nil,
@@ -51,7 +51,7 @@ public enum KeepTalkingMessagingActuator {
     /// Saves a message with attachments sourced from local files.
     @KeepTalkingOperation(.public)
     private static func send(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         attachments: [KeepTalkingLocalAttachmentInput],
         in context: KeepTalkingContext,
@@ -75,7 +75,7 @@ public enum KeepTalkingMessagingActuator {
     /// Convenience overload that resolves the target context by identifier.
     @KeepTalkingOperation(.public)
     private static func send(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         attachments: [KeepTalkingLocalAttachmentInput],
         in contextID: UUID,
@@ -98,7 +98,7 @@ public enum KeepTalkingMessagingActuator {
     /// Sends a message that attaches blobs already written to the local blob store.
     @KeepTalkingOperation(.public)
     private static func send(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         existingBlobs: [KeepTalkingExistingBlobReference],
         in context: KeepTalkingContext,
@@ -122,7 +122,7 @@ public enum KeepTalkingMessagingActuator {
     /// Convenience overload that resolves the target context by identifier.
     @KeepTalkingOperation(.public)
     private static func send(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         existingBlobs: [KeepTalkingExistingBlobReference],
         in contextID: UUID,
@@ -147,7 +147,7 @@ public enum KeepTalkingMessagingActuator {
     /// Canonical local-first path after attachment preparation.
     @KeepTalkingOperation
     private static func persistAndBroadcastMessage(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ text: String,
         preparedAttachments: [KeepTalkingPreparedAttachment],
         in context: KeepTalkingContext,
@@ -165,7 +165,7 @@ public enum KeepTalkingMessagingActuator {
             )
         }
 
-        let database = kt.localStore.database
+        let database = kt.database
         let node = try await KeepTalkingNodesActuator.getCurrentNodeInstance()(kt)
         let persistedContext = try await KeepTalkingContextActuator.requireContext(
             try context.requireID()
@@ -243,7 +243,7 @@ public enum KeepTalkingMessagingActuator {
 
     /// The message is stored whether or not threading follows.
     static func adoptHeldLiveThread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async {
         do {
@@ -256,20 +256,20 @@ public enum KeepTalkingMessagingActuator {
     }
 
     private static func outgoingMessageContext(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for contextID: UUID
     ) async throws -> KeepTalkingContext {
-        try await KeepTalkingContextActuator.requireContext(contextID)(kt.localStore.database)
+        try await KeepTalkingContextActuator.requireContext(contextID)(kt.database)
     }
 
     private static func preparedAttachments(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         from references: [KeepTalkingExistingBlobReference]
     ) async throws -> [KeepTalkingPreparedAttachment] {
         guard !references.isEmpty else { return [] }
         let records = try await KeepTalkingTransferActuator.blobRecordsByBlobID(
             references.map(\.blobID)
-        )(kt.localStore.database)
+        )(kt.database)
         return try references.map { reference in
             guard let record = records[reference.blobID] else {
                 throw KeepTalkingBlobStoreError.blobNotFound(reference.blobID)

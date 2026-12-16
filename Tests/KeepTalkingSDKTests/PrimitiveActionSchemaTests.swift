@@ -30,7 +30,7 @@ struct PrimitiveActionSchemaTests {
                 contextID: UUID(),
                 node: UUID()
             ),
-            runtime: KeepTalkingActionRuntime(
+            identity: KeepTalkingIdentity(
                 node: UUID(),
                 localStore: store,
                 keychain: KeepTalkingInMemoryKeychainStore(),
@@ -39,9 +39,9 @@ struct PrimitiveActionSchemaTests {
                     callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "") }
                 )
             ),
-            localStore: store
+            transport: .unavailable
         )
-        try withKeepTalkingClient(client.context) { kt in
+        try withKeepTalkingClient(client) { kt in
             let definition = KeepTalkingOrchestrationActuator.makePrimitiveActionProxyDefinition(
                 actionID: UUID(),
                 ownerNodeID: UUID(),

@@ -105,20 +105,20 @@ extension KeepTalkingEnvelopeHandlers {
 extension KeepTalkingEnvelopeAsyncHandlers {
     public mutating func onVoiceCallStarted(
         _ handler:
-            @escaping @Sendable (KeepTalkingClientContext, KeepTalkingVoiceCallStartedPayload) async throws -> Void
+            @escaping @Sendable (KeepTalkingClient, KeepTalkingVoiceCallStartedPayload) async throws -> Void
     ) {
         register(KeepTalkingVoiceCallStartedPayload.self, handler)
     }
 
     public mutating func onVoiceCallEnded(
-        _ handler: @escaping @Sendable (KeepTalkingClientContext, KeepTalkingVoiceCallEndedPayload) async throws -> Void
+        _ handler: @escaping @Sendable (KeepTalkingClient, KeepTalkingVoiceCallEndedPayload) async throws -> Void
     ) {
         register(KeepTalkingVoiceCallEndedPayload.self, handler)
     }
 
     public mutating func onVoiceCallTranscriptLine(
         _ handler:
-            @escaping @Sendable (KeepTalkingClientContext, KeepTalkingVoiceCallTranscriptLinePayload) async throws ->
+            @escaping @Sendable (KeepTalkingClient, KeepTalkingVoiceCallTranscriptLinePayload) async throws ->
             Void
     ) {
         register(KeepTalkingVoiceCallTranscriptLinePayload.self, handler)
@@ -131,7 +131,7 @@ extension KeepTalkingEnvelopeAsyncHandlers {
     /// on the copy that changed nothing.
     public mutating func onVoiceCallTranscriptLine(
         _ handler:
-            @escaping @Sendable (KeepTalkingClientContext, KeepTalkingVoiceCallTranscriptLinePayload) async throws ->
+            @escaping @Sendable (KeepTalkingClient, KeepTalkingVoiceCallTranscriptLinePayload) async throws ->
             Bool
     ) {
         registerReportingApplied(

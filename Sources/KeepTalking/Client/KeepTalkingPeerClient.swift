@@ -42,11 +42,12 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
 
     static let noContext = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 
-    public let localNodeID: UUID
+    public let identity: KeepTalkingIdentity
+    public var localNodeID: UUID { identity.node }
     public let signals = KeepTalkingPeerSignals()
 
-    let localStore: any KeepTalkingLocalStore
-    let keychain: any KeepTalkingKeychainStore
+    var localStore: any KeepTalkingLocalStore { identity.localStore }
+    var keychain: any KeepTalkingKeychainStore { identity.keychain }
     let runtime: KeepTalkingActionRuntime
     private let transport: KeepTalkingTransport
     private let configuration: Host.Configuration
@@ -73,39 +74,28 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     }
 
     init(
-        localNodeID: UUID,
-        localStore: any KeepTalkingLocalStore,
-        keychain: any KeepTalkingKeychainStore,
+        identity: KeepTalkingIdentity,
         transport: KeepTalkingTransport,
         configuration: Host.Configuration,
-        runtime: KeepTalkingActionRuntime,
         executor: @escaping Executor
     ) {
-        self.localNodeID = localNodeID
-        self.localStore = localStore
-        self.keychain = keychain
+        self.identity = identity
         self.transport = transport
         self.configuration = configuration
-        self.runtime = runtime
+        runtime = identity.runtime
         self.executor = executor
     }
 
     public convenience init(
-        localNodeID: UUID,
-        localStore: any KeepTalkingLocalStore,
-        keychain: any KeepTalkingKeychainStore,
+        identity: KeepTalkingIdentity,
         transport: KeepTalkingTransport,
         relayURL: String?,
-        runtime: KeepTalkingActionRuntime,
         executor: @escaping Executor
     ) {
         self.init(
-            localNodeID: localNodeID,
-            localStore: localStore,
-            keychain: keychain,
+            identity: identity,
             transport: transport,
             configuration: .init(relayURL: relayURL),
-            runtime: runtime,
             executor: executor
         )
     }
@@ -134,7 +124,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 return true
             }
             guard installed else { return }
-            transport.multiplexer?.observeNetworkChanges(localNodeID) { [weak host] in
+            transport.multiplexer.observeNetworkChanges(localNodeID) { [weak host] in
                 await host?.networkChanged()
             }
             try await host.start()
@@ -175,7 +165,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             task.cancel()
             await task.value
         }
-        transport.multiplexer?.observeNetworkChanges(localNodeID, nil)
+        transport.multiplexer.observeNetworkChanges(localNodeID, nil)
         await host?.shutdown()
         signals.lifecycle.send(.init(state: .stopped))
     }
@@ -407,7 +397,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             )
         }
 
-        return await withKeepTalkingClient(client.context) { kt in
+        return await withKeepTalkingClient(client) { kt in
             await KeepTalkingActionsActuator.answerDirectActionCatalogRequest(request)(kt)
         }
     }
@@ -421,7 +411,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             )
             return
         }
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             KeepTalkingTransferActuator.prefetchOneTimeBlobs(for: request)(kt)
             do {
                 try await KeepTalkingActionsActuator.handleIncomingActionCallRequest(request)(kt)

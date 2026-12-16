@@ -22,12 +22,13 @@ struct SealedCallParametersTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            localStore: store
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
+            transport: .unavailable
         )
 
         // Connect-time bootstrap: this is what has to leave the local identity
         // relation usable, not merely present.
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)
 
             let parameters = ["command": "echo hello", "timeout": "30"]
@@ -70,9 +71,10 @@ struct SealedCallParametersTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            localStore: store
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
+            transport: .unavailable
         )
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)
 
             let keysAfter = try await KeepTalkingNodeIdentityKey.query(on: store.database)

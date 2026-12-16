@@ -15,7 +15,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func upsertSideNote(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         key: String,
         value: String,
         in contextID: UUID
@@ -49,17 +49,17 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func assertLiveNoteCapacity(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for key: String,
         in contextID: UUID
     ) async throws {
-        let existing = try await KeepTalkingSideNote.query(on: kt.localStore.database)
+        let existing = try await KeepTalkingSideNote.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .filter(\.$key == key)
             .first()
         guard existing == nil || existing?.isArchived == true else { return }
 
-        let liveCount = try await KeepTalkingSideNote.query(on: kt.localStore.database)
+        let liveCount = try await KeepTalkingSideNote.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .filter(\.$isArchived == false)
             .count()
@@ -74,12 +74,12 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func archiveSideNote(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         key: String,
         in contextID: UUID
     ) async throws -> KeepTalkingSideNoteDTO? {
         let trimmedKey = normalizedSideNoteKey(key)
-        let existing = try await KeepTalkingSideNote.query(on: kt.localStore.database)
+        let existing = try await KeepTalkingSideNote.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .filter(\.$key == trimmedKey)
             .first()
@@ -98,10 +98,10 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func pruneTombstones(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws {
-        let tombstones = try await KeepTalkingSideNote.query(on: kt.localStore.database)
+        let tombstones = try await KeepTalkingSideNote.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .filter(\.$isArchived == true)
             .sort(\.$versionCounter, .descending)
@@ -113,7 +113,7 @@ extension KeepTalkingMessagingActuator {
             KeepTalkingSideNoteLimits.maximumTombstones
         )
         for tombstone in expired {
-            try await tombstone.delete(on: kt.localStore.database)
+            try await tombstone.delete(on: kt.database)
         }
         kt.onLog?(
             "[side-note] pruned \(expired.count) tombstone(s) in context=\(contextID.uuidString.lowercased())"
@@ -121,14 +121,14 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func writeSideNote(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         key: String,
         value: String,
         isArchived: Bool,
         in contextID: UUID
     ) async throws -> KeepTalkingSideNoteDTO {
         let writer = kt.config.node
-        return try await kt.localStore.database.transaction { db in
+        return try await kt.database.transaction { db in
             let maximum =
                 try await KeepTalkingSideNote.query(on: db)
                 .filter(\.$context.$id == contextID)
@@ -164,10 +164,10 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func allSideNoteDTOs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> [KeepTalkingSideNoteDTO] {
-        try await KeepTalkingSideNote.query(on: kt.localStore.database)
+        try await KeepTalkingSideNote.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .all()
             .map(KeepTalkingSideNoteDTO.init)
@@ -176,14 +176,14 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func sideNoteDigest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> Data {
         try await sideNoteSet(kt, in: contextID).localDigest()
     }
 
     static func sideNoteSet(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) -> KeepTalkingSyncSet<KeepTalkingSideNoteDTO, KeepTalkingSideNotePageKey> {
         KeepTalkingSyncSet(
@@ -220,7 +220,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func mergeSideNotes(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ incoming: [KeepTalkingSideNoteDTO],
         contextID: UUID
     ) async throws -> Bool {
@@ -234,11 +234,11 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func applyMergedSideNotes(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ incoming: [KeepTalkingSideNoteDTO],
         contextID: UUID
     ) async throws -> Bool {
-        try await kt.localStore.database.transaction { db -> Bool in
+        try await kt.database.transaction { db -> Bool in
             var changed = false
             let existing = try await KeepTalkingSideNote.query(on: db)
                 .filter(\.$context.$id == contextID)
@@ -277,7 +277,7 @@ extension KeepTalkingMessagingActuator {
     // MARK: - Propagation
 
     private static func publishSideNoteChange(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ dto: KeepTalkingSideNoteDTO,
         in contextID: UUID
     ) async {
@@ -287,7 +287,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func notifySideNotesChanged(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ contextID: UUID
     ) async {
         kt.signals.sideNoteChanges.send(contextID)

@@ -4,7 +4,7 @@ import MCP
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func executePluginResourcesToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -39,7 +39,7 @@ extension KeepTalkingOrchestrationActuator {
 
         #if os(macOS)
         guard
-            let action = try? await KeepTalkingAction.find(actionID, on: kt.localStore.database),
+            let action = try? await KeepTalkingAction.find(actionID, on: kt.database),
             case .plugin(let bundle) = action.payload
         else {
             return fail("unknown_plugin_action", "\(stub.name) is no longer a plugin action.")

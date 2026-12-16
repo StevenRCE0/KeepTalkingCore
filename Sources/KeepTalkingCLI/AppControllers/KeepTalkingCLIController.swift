@@ -21,8 +21,8 @@ final class KeepTalkingCLIController {
         self.agentSelection = KeepTalkingCLIAgentSelection(cliConfig: cliConfig)
         self.client = KeepTalkingClient(
             config: cliConfig.sdkConfig,
-            transport: transport,
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: cliConfig.sdkConfig.node, localStore: localStore),
+            transport: transport
         )
         self.activeContext = KeepTalkingContext(id: cliConfig.sdkConfig.contextID)
     }
@@ -103,7 +103,7 @@ final class KeepTalkingCLIController {
 
         // Register local action executors explicitly, off the connection path.
         // Forgiving: a failing executor must not abort the session.
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try? await KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()(kt)
 
             if let oneShot = cliConfig.singleMessage {
@@ -187,7 +187,7 @@ final class KeepTalkingCLIController {
             )
         }
         print("[you] \(prompt)")
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let reply = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 prompt,
                 in: contextID,

@@ -26,7 +26,8 @@ struct MessageDeletionTests {
         let nodeID = UUID()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            localStore: store
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
+            transport: .unavailable
         )
         return Node(store: store, client: client, context: context, nodeID: nodeID)
     }
@@ -69,7 +70,7 @@ struct MessageDeletionTests {
     }
 
     private func threads(_ node: Node) async throws -> [KeepTalkingThread] {
-        return try await withKeepTalkingClient(node.client.context) { kt in
+        return try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.threads(for: contextID)(kt)
         }
     }
@@ -95,7 +96,7 @@ struct MessageDeletionTests {
 
     /// Page fetches answered directly by `responder`, standing in for transport.
     private func pages(from responder: Node) -> KeepTalkingContextSyncSetPages {
-        let context = responder.client.context
+        let context = responder.client
 
         return KeepTalkingContextSyncSetPages(
             sideNotes: { request in
@@ -117,7 +118,7 @@ struct MessageDeletionTests {
     /// does to threading.
     @discardableResult
     private func sync(_ requester: Node, from responder: Node) async throws -> KeepTalkingContextSyncSummaryResult {
-        return try await withKeepTalkingClient(requester.client.context) { kt in
+        return try await withKeepTalkingClient(requester.client) { kt in
             let request = KeepTalkingContextSyncSummaryRequest(
                 context: contextID,
                 requester: requester.nodeID,
@@ -125,7 +126,7 @@ struct MessageDeletionTests {
                 sideNoteDigest: try await KeepTalkingMessagingActuator.sideNoteDigest(in: contextID)(kt),
                 messageDeletionDigest: try await KeepTalkingMessagingActuator.messageDeletionDigest(in: contextID)(kt)
             )
-            let result = try await withKeepTalkingClient(responder.client.context) { kt in
+            let result = try await withKeepTalkingClient(responder.client) { kt in
                 try await KeepTalkingSyncActuator.executeContextSyncSummaryRequest(request)(kt)
             }
             try await KeepTalkingSyncActuator.absorbSummarySets(
@@ -161,7 +162,7 @@ struct MessageDeletionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Middle", at: 0.5)
         try await mark(node, target: ids[7], previous: "Middle", current: "Last", at: 0.6)
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
             let before = try await boundaries(node)
             #expect(before.count == 3)
@@ -192,12 +193,12 @@ struct MessageDeletionTests {
             try await mark(node, id: marks.1, target: ids[7], previous: "Middle", current: "Last", at: 0.6)
         }
 
-        try await withKeepTalkingClient(deleter.client.context) { kt in
+        try await withKeepTalkingClient(deleter.client) { kt in
             try await KeepTalkingMessagingActuator.deleteMessages([ids[3]], in: contextID)(kt)
             try await sync(peer, from: deleter)
 
             let expected = try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: contextID)(kt)
-            try await withKeepTalkingClient(peer.client.context) { kt async throws in
+            try await withKeepTalkingClient(peer.client) { kt async throws in
                 #expect(try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: contextID)(kt) == expected)
             }
             #expect(expected.map(\.startMessageID) == [marks.0, ids[4], ids[7]])
@@ -211,7 +212,7 @@ struct MessageDeletionTests {
         let ids = (0..<10).map { _ in UUID() }
         try await seed(node, ids: ids)
         try await mark(node, target: ids[7], previous: "Before", current: "After", at: 0.5)
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
             let before = try await boundaries(node)
             let leading = try #require(before.first { $0.value.state == .stored }?.key)
@@ -232,7 +233,7 @@ struct MessageDeletionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Middle", at: 0.5)
         try await mark(node, target: ids[7], previous: "Middle", current: "Last", at: 0.6)
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
             let middleID = try #require(try await boundaries(node).first { $0.value.start == ids[3] }?.key)
 
@@ -252,7 +253,7 @@ struct MessageDeletionTests {
         try await seed(node, ids: ids)
         try await mark(node, target: ids[3], previous: "First", current: "Middle", at: 0.5)
         try await mark(node, target: ids[7], previous: "Middle", current: "Last", at: 0.6)
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
 
             // The whole middle thread goes: both marks now land on m7.
@@ -298,7 +299,7 @@ struct MessageDeletionTests {
         try await mark(node, target: prompt, previous: nil, current: "Topic", at: 4.5)
 
         // By default only the named row goes, even from inside a turn.
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             #expect(try await KeepTalkingMessagingActuator.deleteMessages([toolCall], in: contextID)(kt) == [toolCall])
 
             let deleted = try await KeepTalkingMessagingActuator.deleteMessages(
@@ -331,7 +332,7 @@ struct MessageDeletionTests {
         try await seed(a, ids: ids)
         try await seed(b, ids: ids)
 
-        try await withKeepTalkingClient(a.client.context) { kt in
+        try await withKeepTalkingClient(a.client) { kt in
             try await KeepTalkingMessagingActuator.deleteMessages([ids[2]], in: contextID)(kt)
 
             // A pulls from B, which still holds the row: intake refuses it.
@@ -341,10 +342,10 @@ struct MessageDeletionTests {
             // B pulls from A and learns the tombstone.
             try await sync(b, from: a)
             #expect(!(try await messageIDs(b)).contains(ids[2]))
-            let aDigest = try await withKeepTalkingClient(a.client.context) { kt in
+            let aDigest = try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingMessagingActuator.messageDeletionDigest(in: contextID)(kt)
             }
-            let bDigest = try await withKeepTalkingClient(b.client.context) { kt in
+            let bDigest = try await withKeepTalkingClient(b.client) { kt in
                 try await KeepTalkingMessagingActuator.messageDeletionDigest(in: contextID)(kt)
             }
             #expect(aDigest == bDigest)
@@ -355,7 +356,7 @@ struct MessageDeletionTests {
     func earlyTombstoneBlocksIntake() async throws {
         let node = try await makeNode()
         let doomed = UUID()
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.mergeMessageDeletions(
                 [KeepTalkingMessageTombstone(messageID: doomed, timestamp: Date(timeIntervalSince1970: 5))],
                 contextID: contextID
@@ -406,7 +407,7 @@ struct MessageDeletionTests {
             try await KeepTalkingBlobRecord.find(blobID, on: node.store.database) != nil
         }
 
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.deleteMessages([ids[0]], in: contextID)(kt)
             #expect(try await blobExists())
 
@@ -420,7 +421,7 @@ struct MessageDeletionTests {
     @Test("a context accepts deletions until told otherwise")
     func acceptsDeletionByDefault() async throws {
         let node = try await makeNode()
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             #expect(try await KeepTalkingMessagingActuator.acceptsDeletion(in: contextID)(kt))
             try await KeepTalkingMessagingActuator.setAcceptsDeletion(false, in: contextID)(kt)
             #expect(try await KeepTalkingMessagingActuator.acceptsDeletion(in: contextID)(kt) == false)
@@ -434,13 +435,13 @@ struct MessageDeletionTests {
         let ids = [UUID(), UUID(), UUID()]
         try await seed(a, ids: ids)
         try await seed(b, ids: ids)
-        try await withKeepTalkingClient(b.client.context) { kt in
+        try await withKeepTalkingClient(b.client) { kt in
             try await KeepTalkingMessagingActuator.setAcceptsDeletion(false, in: contextID)(kt)
 
-            try await withKeepTalkingClient(a.client.context) { kt in
+            try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingMessagingActuator.deleteMessages([ids[1]], in: contextID)(kt)
             }
-            let tombstones = try await withKeepTalkingClient(a.client.context) { kt in
+            let tombstones = try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingMessagingActuator.messageTombstones(in: contextID)(kt.database)
             }
             try await KeepTalkingMessagingActuator.mergeMessageDeletions(tombstones, contextID: contextID)(kt)
@@ -448,10 +449,10 @@ struct MessageDeletionTests {
             let held = try await KeepTalkingContextMessage.query(on: b.store.database).count()
             #expect(held == 3)
             #expect(try await KeepTalkingMessagingActuator.messageTombstones(in: contextID)(kt.database) == tombstones)
-            let bDigest = try await withKeepTalkingClient(b.client.context) { kt in
+            let bDigest = try await withKeepTalkingClient(b.client) { kt in
                 try await KeepTalkingMessagingActuator.messageDeletionDigest(in: contextID)(kt)
             }
-            let aDigest = try await withKeepTalkingClient(a.client.context) { kt in
+            let aDigest = try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingMessagingActuator.messageDeletionDigest(in: contextID)(kt)
             }
             #expect(bDigest == aDigest)
@@ -464,7 +465,7 @@ struct MessageDeletionTests {
     @Test("a refused tombstone naming no row here reads as removed")
     func refusalWithoutRowReadsAsRemoved() async throws {
         let node = try await makeNode()
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.setAcceptsDeletion(false, in: contextID)(kt)
             let tombstone = KeepTalkingMessageTombstone(
                 messageID: UUID(),
@@ -488,17 +489,17 @@ struct MessageDeletionTests {
             Node(store: b.store, client: b.client, context: b.context, nodeID: a.nodeID),
             ids: ids
         )
-        try await withKeepTalkingClient(b.client.context) { kt in
+        try await withKeepTalkingClient(b.client) { kt in
             try await KeepTalkingMessagingActuator.setAcceptsDeletion(false, in: contextID)(kt)
 
-            let tombstones = try await withKeepTalkingClient(a.client.context) { kt in
+            let tombstones = try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingMessagingActuator.deleteMessages([ids[0]], in: contextID)(kt)
 
                 return try await KeepTalkingMessagingActuator.messageTombstones(in: contextID)(kt.database)
             }
             try await KeepTalkingMessagingActuator.mergeMessageDeletions(tombstones, contextID: contextID)(kt)
 
-            let local = try await withKeepTalkingClient(a.client.context) { kt in
+            let local = try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingSyncActuator.contextSyncSnapshot(for: contextID)(kt)
             }
             let remote = try await KeepTalkingSyncActuator.contextSyncSnapshot(for: contextID)(kt)
@@ -511,7 +512,7 @@ struct MessageDeletionTests {
         let node = try await makeNode()
         let ids = [UUID(), UUID()]
         try await seed(node, ids: ids)
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.setAcceptsDeletion(false, in: contextID)(kt)
             try await KeepTalkingMessagingActuator.mergeMessageDeletions(
                 [KeepTalkingMessageTombstone(messageID: ids[0], timestamp: Date(timeIntervalSince1970: 1))],
@@ -532,7 +533,7 @@ struct MessageDeletionTests {
         let node = try await makeNode()
         let ids = [UUID(), UUID()]
         try await seed(node, ids: ids)
-        try await withKeepTalkingClient(node.client.context) { kt in
+        try await withKeepTalkingClient(node.client) { kt in
             try await KeepTalkingMessagingActuator.setAcceptsDeletion(false, in: contextID)(kt)
             try await KeepTalkingMessagingActuator.mergeMessageDeletions(
                 [KeepTalkingMessageTombstone(messageID: ids[0], timestamp: Date(timeIntervalSince1970: 1))],
@@ -560,13 +561,13 @@ struct MessageDeletionTests {
         let tombstones = (0..<150).map {
             KeepTalkingMessageTombstone(messageID: UUID(), timestamp: Date(timeIntervalSince1970: TimeInterval($0)))
         }
-        try await withKeepTalkingClient(a.client.context) { kt in
+        try await withKeepTalkingClient(a.client) { kt in
             try await KeepTalkingMessagingActuator.mergeMessageDeletions(tombstones, contextID: contextID)(kt)
 
             let result = try await sync(b, from: a)
 
             #expect(result.messageDeletionsNextBefore != nil)
-            try await withKeepTalkingClient(b.client.context) { kt async throws in
+            try await withKeepTalkingClient(b.client) { kt async throws in
                 #expect(
                     try await KeepTalkingMessagingActuator.messageTombstones(in: contextID)(kt.database) == tombstones)
             }
@@ -578,7 +579,7 @@ struct MessageDeletionTests {
         let a = try await makeNode()
         let b = try await makeNode()
         let value = String(repeating: "v", count: KeepTalkingSideNoteLimits.maximumValueBytes)
-        try await withKeepTalkingClient(a.client.context) { kt in
+        try await withKeepTalkingClient(a.client) { kt in
             for index in 0..<KeepTalkingSideNoteLimits.maximumLiveNotes {
                 try await KeepTalkingMessagingActuator.upsertSideNote(
                     key: "note-\(index)", value: value, in: contextID)(kt)
@@ -590,10 +591,10 @@ struct MessageDeletionTests {
             let result = try await sync(b, from: a)
 
             #expect(result.sideNotesNextBefore != nil)
-            let bDigest = try await withKeepTalkingClient(b.client.context) { kt in
+            let bDigest = try await withKeepTalkingClient(b.client) { kt in
                 try await KeepTalkingMessagingActuator.sideNoteDigest(in: contextID)(kt)
             }
-            let aDigest = try await withKeepTalkingClient(a.client.context) { kt in
+            let aDigest = try await withKeepTalkingClient(a.client) { kt in
                 try await KeepTalkingMessagingActuator.sideNoteDigest(in: contextID)(kt)
             }
             #expect(bDigest == aDigest)

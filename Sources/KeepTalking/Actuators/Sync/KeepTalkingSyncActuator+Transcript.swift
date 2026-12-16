@@ -17,7 +17,7 @@ extension KeepTalkingSyncActuator {
     /// thrown (it runs inside maintenance).
     @KeepTalkingOperation
     private static func syncTranscriptLines(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         session: UUID,
         contextID: UUID,
         with node: UUID,
@@ -25,7 +25,7 @@ extension KeepTalkingSyncActuator {
     ) async {
         guard
             node != kt.config.node,
-            kt.client.isConnectionLifecycleActive(generation)
+            kt.isConnectionLifecycleActive(generation)
         else { return }
         let sessionTag = session.uuidString.prefix(8)
         let peerTag = node.uuidString.prefix(8)
@@ -88,7 +88,7 @@ extension KeepTalkingSyncActuator {
                     }
                 )
             )
-            guard kt.client.isConnectionLifecycleActive(generation) else { return }
+            guard kt.isConnectionLifecycleActive(generation) else { return }
             kt.onLog?("[voice-transcript] sync done session=\(sessionTag) peer=\(peerTag)")
         } catch {
             kt.onLog?(
@@ -98,19 +98,19 @@ extension KeepTalkingSyncActuator {
     }
 
     private static func localTranscriptSyncSnapshot(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         session: UUID
     ) async throws -> KeepTalkingVoiceTranscriptSyncSnapshot {
         let lines = try await KeepTalkingVoiceActuator.loadVoiceTranscriptLines(
             forSession: session
-        )(kt.localStore.database)
+        )(kt.database)
         return KeepTalkingVoiceTranscriptSyncSnapshot(session: session, lines: lines)
     }
 
     /// Persist backfilled lines, dedup by id, recording authors as participants.
     /// Fires `onVoiceTranscriptLine` so the live caption UI folds them in too.
     private static func persistTranscriptLines(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingContextSyncTranscriptLinesResult
     ) async throws {
         guard !result.lines.isEmpty else { return }
@@ -125,14 +125,14 @@ extension KeepTalkingSyncActuator {
             // of being skipped as a duplicate with stale text.
             if let existing = try await KeepTalkingVoiceTranscriptLine.find(
                 dto.id,
-                on: kt.localStore.database
+                on: kt.database
             ) {
                 guard existing.text != dto.text else { continue }
                 existing.text = dto.text
                 existing.sender = dto.sender
-                try await existing.update(on: kt.localStore.database)
+                try await existing.update(on: kt.database)
             } else {
-                try await dto.makeModel().create(on: kt.localStore.database)
+                try await dto.makeModel().create(on: kt.database)
             }
             persisted += 1
             kt.signals.voiceTranscriptLines.send(
@@ -159,7 +159,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeContextSyncTranscriptSummaryRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncTranscriptSummaryRequest
     ) async throws -> KeepTalkingContextSyncTranscriptSummaryResult {
         let snapshot = try await localTranscriptSyncSnapshot(
@@ -179,7 +179,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeContextSyncTranscriptTailRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncTranscriptTailRequest
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
         let snapshot = try await localTranscriptSyncSnapshot(
@@ -204,7 +204,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeContextSyncTranscriptChunkRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncTranscriptChunkRequest
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
         let snapshot = try await localTranscriptSyncSnapshot(
@@ -231,7 +231,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTranscriptSummaryRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         to node: UUID,
         session: UUID,
         contextID: UUID,
@@ -264,7 +264,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTranscriptTailRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncTranscriptTailRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
@@ -289,7 +289,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTranscriptChunkRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncTranscriptChunkRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {

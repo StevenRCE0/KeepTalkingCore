@@ -226,8 +226,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
     let transport: KeepTalkingTransport
     let kvService: (any KeepTalkingKVService)?
     let wakeService: KeepTalkingWakeService?
-    public let localStore: any KeepTalkingLocalStore
-    public let keychain: any KeepTalkingKeychainStore
+    public let identity: KeepTalkingIdentity
+    public var localStore: any KeepTalkingLocalStore { identity.localStore }
     let livenessState: KeepTalkingContextLivenessState
     let runtime: KeepTalkingActionRuntime
     var mcpManager: MCPManager { runtime.mcpManager }
@@ -246,8 +246,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     var acpManager: ACPManager { runtime.acpManager }
     public var companionLink: KeepTalkingCompanionLink { runtime.companionLink }
     #endif
-    let blobStore: KeepTalkingBlobStore
-    let threadWorkspaces: KeepTalkingThreadWorkspaceManager
+    var threadWorkspaces: KeepTalkingThreadWorkspaceManager { identity.threadWorkspaces }
     struct ClientHandlers: @unchecked Sendable {
         var localVoiceAgentName: String?
         var mcpHTTPAuthURLHandler: MCPHTTPAuthURLHandler?
@@ -345,49 +344,21 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     /// Creates a client for one context. AI runs take their models per run —
     /// see `KeepTalkingAgentConfiguration`.
-    ///
-    /// - Parameters:
-    ///   - config: Session configuration for the local node.
-    ///   - transport: The process-wide transport `connect()` attaches this
-    ///                context to. The host app owns one and hands it to every
-    ///                client; `.unavailable` (the default) suits a client
-    ///                that only reads the store and never connects.
-    ///   - kvService: Optional KV backend used for node discovery and metadata.
-    ///   - wakeService: Optional push wake service peers' devices are woken
-    ///                  through. Without one the client sends no pushes.
-    ///   - runtime: The device's executors and one-time blob stores, shared by
-    ///              every client of this identity. Without one the client
-    ///              builds its own, with no primitive actions.
-    ///   - logon: Correlation identifier for the current client runtime.
-    ///   - localStore: Local persistence backend for models and state. Required —
-    ///                 constructing a store is asynchronous and a default argument
-    ///                 cannot await, so callers build the store first and inject it.
-    ///   - keychain: Secure backing store for secrets that must never live in the
-    ///               model database — group chat secrets, node identity private
-    ///               keys, and credentials. Defaults to an in-memory store, which
-    ///               forgets every secret on process exit; shipping hosts should
-    ///               pass a persistent implementation.
     public init(
         config: KeepTalkingConfig,
-        transport: KeepTalkingTransport = .unavailable,
+        identity: KeepTalkingIdentity,
+        transport: KeepTalkingTransport,
         kvService: (any KeepTalkingKVService)? = nil,
         wakeService: KeepTalkingWakeService? = nil,
-        runtime: KeepTalkingActionRuntime? = nil,
-        logon: UUID = UUID(),
-        // No default: constructing a store is now async, and a default argument
-        // cannot await. Callers build the store first and inject it.
-        localStore: any KeepTalkingLocalStore,
-        keychain: any KeepTalkingKeychainStore = KeepTalkingInMemoryKeychainStore()
+        logon: UUID = UUID()
     ) {
         self.transport = transport
         self.config = config
+        self.identity = identity
         self.kvService = kvService
         self.wakeService = wakeService
-        self.localStore = localStore
-        self.keychain = keychain
         self.logon = logon
-        self.blobStore = KeepTalkingBlobStore.makeDefault(for: localStore)
-        self.threadWorkspaces = KeepTalkingThreadWorkspaceManager.makeDefault(for: localStore)
+        runtime = identity.runtime
         livenessState = KeepTalkingContextLivenessState(
             localNode: config.node
         )
@@ -398,15 +369,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         self.voiceCallPresence = KeepTalkingVoiceCallPresenceRegistry(
             state: signals.voiceCallPresenceByContext
         )
-        self.runtime =
-            runtime
-            ?? KeepTalkingActionRuntime(
-                node: config.node,
-                localStore: localStore,
-                keychain: keychain,
-                onLog: { [log = signals.log] in log.send($0) }
-            )
-
         // Clear any decrypted/ciphertext OTB temp dirs orphaned by a prior run.
         // Once per process: the sweep deletes shared roots, so a later client
         // doing it again would delete staged bytes the existing clients own.
@@ -424,7 +386,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
                 [weak client, logSignal] contextID, prompt, _ in
                 guard !Task.isCancelled, let client else { return }
                 do {
-                    try await withKeepTalkingClient(client.context) { kt in
+                    try await withKeepTalkingClient(client) { kt in
                         let context = try await KeepTalkingContextActuator.requireContext(contextID)(kt.database)
                         _ = try await KeepTalkingOrchestrationActuator.runAI(prompt: prompt, in: context)(kt)
                     }
@@ -438,7 +400,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
             }
             guard !Task.isCancelled, let client else { return }
 
-            await withKeepTalkingClient(client.context) { kt in
+            await withKeepTalkingClient(client) { kt in
                 await KeepTalkingWorkspaceActuator.reapOrphanThreadWorkspaces()(kt)
             }
         }
@@ -549,7 +511,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         if contextID == config.contextID {
             trackBackgroundTask { [weak self] in
                 guard let self, !Task.isCancelled else { return }
-                await KeepTalkingWorkspaceActuator.offerStagesIfArrived(blobID: blobID)(self.context)
+                await KeepTalkingWorkspaceActuator.offerStagesIfArrived(blobID: blobID)(self)
             }
         }
     }
@@ -677,7 +639,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
                     tasks.withLockedValue { _ = $0.removeValue(forKey: taskID) }
                 }
                 if let client {
-                    await withKeepTalkingClient(client.context) { _ in
+                    await withKeepTalkingClient(client) { _ in
                         await operation()
                     }
                 } else {
@@ -702,7 +664,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     func failPendingRequestsAfterDisconnect() {
         KeepTalkingSyncActuator.failAllPendingContextSync(
             error: KeepTalkingClientError.clientDisconnected
-        )(self.context)
+        )(self)
     }
 
     func cleanupAfterDisconnect() {

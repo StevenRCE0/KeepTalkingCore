@@ -17,7 +17,7 @@ struct ExecutorRegistrationSignalTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            runtime: KeepTalkingActionRuntime(
+            identity: KeepTalkingIdentity(
                 node: nodeID,
                 localStore: store,
                 keychain: KeepTalkingInMemoryKeychainStore(),
@@ -26,7 +26,7 @@ struct ExecutorRegistrationSignalTests {
                     callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "done") }
                 )
             ),
-            localStore: store
+            transport: .unavailable
         )
         let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
@@ -46,7 +46,7 @@ struct ExecutorRegistrationSignalTests {
             relationship: .trusted
         )
         try await selfRelation.save(on: store.database)
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 actionID: try action.requireID(),
                 toNodeID: nodeID,

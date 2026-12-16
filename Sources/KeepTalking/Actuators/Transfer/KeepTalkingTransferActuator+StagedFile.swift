@@ -6,7 +6,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func sendFile(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         fileURL: URL,
         filename: String,
         mimeType: String,
@@ -69,7 +69,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func relayLocalStagedInputs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ call: KeepTalkingActionCall,
         to target: UUID,
         contextID: UUID
@@ -111,7 +111,7 @@ extension KeepTalkingTransferActuator {
     #if os(macOS)
     @KeepTalkingOperation
     private static func handleStageFilePreflight(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest
     ) async -> KeepTalkingActionCallResult {
         func failure(_ message: String) -> KeepTalkingActionCallResult {

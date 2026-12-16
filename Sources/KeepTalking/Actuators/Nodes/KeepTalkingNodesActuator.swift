@@ -31,7 +31,7 @@ public struct KeepTalkingActionSummary: Sendable {
 public enum KeepTalkingNodesActuator {
     /// Publishes the current node identifier to the configured KV service.
     @KeepTalkingOperation(.public)
-    private static func registerCurrentNodeID(_ kt: KeepTalkingClientContext) async throws {
+    private static func registerCurrentNodeID(_ kt: KeepTalkingClient) async throws {
         guard let kvService = kt.kvService else {
             throw KeepTalkingClientError.kvServiceNotConfigured
         }
@@ -41,7 +41,7 @@ public enum KeepTalkingNodesActuator {
     /// Loads known node identifiers from the configured KV service.
     @KeepTalkingOperation(.public)
     private static func fetchNodeIDs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for userID: String? = nil
     ) async throws -> [UUID] {
         guard let kvService = kt.kvService else {
@@ -55,7 +55,7 @@ public enum KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func trust(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         node targetNodeID: UUID,
         own: Bool = false
     ) async throws -> String {
@@ -76,7 +76,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func adoptPeerKey(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         node sourceNodeID: UUID,
         publicKey: String,
         overwrite: Bool = false
@@ -95,7 +95,7 @@ public enum KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func ensureGroupChatSecret(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for contextID: UUID
     ) async throws -> Data {
         if let existing = try await kt.keychain.get(.groupSecret(contextID: contextID)) {
@@ -113,7 +113,7 @@ public enum KeepTalkingNodesActuator {
     /// Replaces the stored symmetric key for a conversation context.
     @KeepTalkingOperation(.public)
     private static func setGroupChatSecret(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ secret: Data,
         for contextID: UUID
     ) async throws {
@@ -131,7 +131,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func loadGroupChatSecret(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for contextID: UUID
     ) async throws -> Data? {
         try await kt.keychain.get(.groupSecret(contextID: contextID))
@@ -141,11 +141,11 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func currentNodeStatus(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         context: KeepTalkingContext? = nil,
         recipientNodeID: UUID? = nil
     ) async throws -> KeepTalkingNodeStatus {
-        let database = kt.localStore.database
+        let database = kt.database
         let node = try await requireNode(kt.config.node)(kt)
         let currentContext = try await KeepTalkingContextActuator.requireContext(
             kt.config.contextID
@@ -255,9 +255,9 @@ public enum KeepTalkingNodesActuator {
 
     /// Broadcasts the current node record to connected peers.
     @KeepTalkingOperation(.public)
-    private static func announceCurrentNode(_ kt: KeepTalkingClientContext) async throws {
+    private static func announceCurrentNode(_ kt: KeepTalkingClient) async throws {
         let node = try await getCurrentNodeInstance()(kt)
-        try await node.save(on: kt.localStore.database)
+        try await node.save(on: kt.database)
         // Wake handles go only to trusted nodes, in the sealed status.
         node.contextWakeHandles = nil
         try KeepTalkingTransferActuator.sendEnvelope(node)(kt)
@@ -266,7 +266,7 @@ public enum KeepTalkingNodesActuator {
     /// Broadcasts a redacted node-status snapshot to the selected peers.
     @KeepTalkingOperation(.public)
     private static func broadcastCurrentNodeStatus(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in context: KeepTalkingContext,
         to nodes: [KeepTalkingNode]? = nil
     ) async throws {
@@ -286,7 +286,7 @@ public enum KeepTalkingNodesActuator {
             }
             do {
                 if kt.onLog != nil, let encoded = try? JSONEncoder().encode(status) {
-                    kt.client.debug(
+                    kt.debug(
                         "[broadcastCurrentNodeStatus] recipient=\(recipientNodeID.uuidString.lowercased()) "
                             + String(decoding: encoded, as: UTF8.self)
                     )
@@ -299,7 +299,7 @@ public enum KeepTalkingNodesActuator {
                     KeepTalkingEncryptedNodeStatusEnvelope(encryptedEnvelope)
                 )(kt)
             } catch {
-                kt.client.debug(
+                kt.debug(
                     "encrypted node status send failed node=\(recipientNodeID.uuidString.lowercased()) error=\(error.localizedDescription)"
                 )
             }
@@ -308,7 +308,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func handlePeerConnect(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         nodeID: UUID,
         generation: UInt64
     ) async {
@@ -323,17 +323,17 @@ public enum KeepTalkingNodesActuator {
     /// only then is the global alias it carries kept.
     @KeepTalkingOperation
     private static func mergeDiscoveredNodeStatus(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ status: KeepTalkingNodeStatus,
         sealed: Bool = false
     ) async throws {
         if let sender = status.node.id,
-            try await isOwnedDevice(sender, localNodeID: kt.config.node, on: kt.localStore.database)
+            try await isOwnedDevice(sender, localNodeID: kt.config.node, on: kt.database)
         {
             return
         }
         guard kt.nodeStatusWatermarks.admit(status) else {
-            kt.client.debug(
+            kt.debug(
                 "dropped stale node status node=\(status.node.id?.uuidString.lowercased() ?? "unknown")"
             )
 
@@ -365,11 +365,11 @@ public enum KeepTalkingNodesActuator {
     /// capability to push to the sender's device. An unsealed one keeps the
     /// routes the links had.
     private static func mergeIncomingActionAuthorisations(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         from status: KeepTalkingNodeStatus,
         sealed: Bool
     ) async throws {
-        let database = kt.localStore.database
+        let database = kt.database
         guard let remoteNodeID = status.node.id, remoteNodeID != kt.config.node else {
             return
         }

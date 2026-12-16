@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation
     private static func mergeNodeActions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ actions: [KeepTalkingAdvertisedAction]
     ) async throws {
         let advertisedActions = deduplicatedAndSortedActions(actions)
@@ -18,7 +18,7 @@ extension KeepTalkingActionsActuator {
 
             let fetchedAction: KeepTalkingAction?
             do {
-                fetchedAction = try await KeepTalkingAction.query(on: kt.localStore.database)
+                fetchedAction = try await KeepTalkingAction.query(on: kt.database)
                     .filter(\.$id, .equal, actionID)
                     .first()
             } catch {
@@ -27,11 +27,11 @@ extension KeepTalkingActionsActuator {
                     "[node-status] persisted action row unreadable action=\(actionID.uuidString.lowercased()) error=\(error.localizedDescription); sweeping undecodable rows"
                 )
                 try? await KeepTalkingUndecodableActionSweep.run(
-                    on: kt.localStore.database
+                    on: kt.database
                 ) { log?($0) }
                 do {
                     fetchedAction = try await KeepTalkingAction.query(
-                        on: kt.localStore.database
+                        on: kt.database
                     )
                     .filter(\.$id, .equal, actionID)
                     .first()
@@ -106,7 +106,7 @@ extension KeepTalkingActionsActuator {
                 incomingAction.createdAt ?? persistedAction.createdAt ?? .now
             persistedAction.lastUsed = incomingAction.lastUsed ?? persistedAction.lastUsed
 
-            try await persistedAction.save(on: kt.localStore.database)
+            try await persistedAction.save(on: kt.database)
 
             if persistedAction.$node.id == kt.config.node,
                 case .mcpBundle = persistedAction.payload

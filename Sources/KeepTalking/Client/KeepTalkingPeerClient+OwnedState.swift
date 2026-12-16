@@ -33,7 +33,7 @@ extension KeepTalkingPeerClient {
             return
         }
         do {
-            var snapshot = try await withKeepTalkingClient(client.context) { kt in
+            var snapshot = try await withKeepTalkingClient(client) { kt in
                 try await KeepTalkingNodesActuator.ownedDeviceState(for: nodeID)(kt)
             }
             snapshot.deviceWakeHandles = state.withLockedValue { $0.deviceWakeHandles }
@@ -58,7 +58,7 @@ extension KeepTalkingPeerClient {
         signals.ownedDeviceStates.send(admitted)
         guard let client = await deviceClient() else { return }
         do {
-            try await withKeepTalkingClient(client.context) { kt in
+            try await withKeepTalkingClient(client) { kt in
                 try await KeepTalkingNodesActuator.mergeOwnedDeviceState(incoming, from: nodeID)(kt)
             }
             log(
@@ -87,7 +87,7 @@ extension KeepTalkingPeerClient {
                 let failure: String?
                 if let client = await deviceClient() {
                     do {
-                        try await withKeepTalkingClient(client.context) { kt in
+                        try await withKeepTalkingClient(client) { kt in
                             try await KeepTalkingNodesActuator.applyOwnedDeviceCommand(command)(kt)
                         }
                         failure = nil

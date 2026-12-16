@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingSyncActuator {
     @KeepTalkingOperation
     private static func executeContextSyncSummaryRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncSummaryRequest
     ) async throws -> KeepTalkingContextSyncSummaryResult {
         // The requester's alias rides its request; ours rides the result.
@@ -40,7 +40,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeSideNotesPageRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncSideNotesPageRequest
     ) async throws -> KeepTalkingContextSyncSideNotesPageResult {
         let page = try await KeepTalkingMessagingActuator.sideNoteSet(kt, in: request.context)
@@ -58,7 +58,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeMessageDeletionsPageRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncMessageDeletionsPageRequest
     ) async throws -> KeepTalkingContextSyncMessageDeletionsPageResult {
         let page = try await KeepTalkingMessagingActuator.messageDeletionSet(kt, in: request.context)
@@ -75,7 +75,7 @@ extension KeepTalkingSyncActuator {
     }
 
     private static func setPageRequest<Cursor: Codable & Sendable & Comparable>(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for result: KeepTalkingContextSyncSummaryResult,
         before: Cursor
     ) -> KeepTalkingContextSyncSetPageRequest<Cursor> {
@@ -89,7 +89,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchSideNotesPageRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncSideNotesPageRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncSideNotesPageResult {
@@ -105,7 +105,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchMessageDeletionsPageRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncMessageDeletionsPageRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncMessageDeletionsPageResult {
@@ -120,7 +120,7 @@ extension KeepTalkingSyncActuator {
     }
 
     private static func dispatchSetPageRequest<Cursor, Result: Sendable>(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncSetPageRequest<Cursor>,
         registry: KeepTalkingSyncResponseRegistry<Result>,
         generation: UInt64?,
@@ -151,7 +151,7 @@ extension KeepTalkingSyncActuator {
     /// responder's alias is kept too.
     @KeepTalkingOperation
     private static func absorbSummarySets(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingContextSyncSummaryResult,
         pages: KeepTalkingContextSyncSetPages
     ) async throws {
@@ -180,7 +180,7 @@ extension KeepTalkingSyncActuator {
     }
 
     static func executeContextSyncTailRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncTailRequest
     ) async throws -> KeepTalkingContextSyncMessagesResult {
         let snapshot = try await contextSyncSnapshot(for: request.context)(kt)
@@ -201,7 +201,7 @@ extension KeepTalkingSyncActuator {
     }
 
     static func executeContextSyncChunkRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncChunkRequest
     ) async throws -> KeepTalkingContextSyncMessagesResult {
         let snapshot = try await contextSyncSnapshot(for: request.context)(kt)
@@ -225,7 +225,7 @@ extension KeepTalkingSyncActuator {
     /// message IDs. The requester filters out ones it already has, so it's
     /// safe to return all of them.
     static func executeContextSyncAttachmentRecordsRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingContextSyncAttachmentRecordsRequest
     ) async throws -> KeepTalkingContextSyncAttachmentRecordsResult {
         let attachmentDTOs: [KeepTalkingContextAttachmentDTO]
@@ -233,7 +233,7 @@ extension KeepTalkingSyncActuator {
             attachmentDTOs = []
         } else {
             let rows = try await KeepTalkingContextAttachment.query(
-                on: kt.localStore.database
+                on: kt.database
             )
             .filter(\.$context.$id, .equal, request.context)
             .filter(\.$parentMessage.$id ~~ request.messageIDs)
@@ -254,13 +254,13 @@ extension KeepTalkingSyncActuator {
     /// dedups against what we already have and pulls blobs for the newly-linked
     /// ones, so this both creates missing records and kicks off their downloads.
     static func persistContextSyncAttachmentRecordsResult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingContextSyncAttachmentRecordsResult
     ) async throws {
         guard !result.attachments.isEmpty else { return }
         let savedAttachments = try await KeepTalkingMessagingActuator.saveIncomingAttachments(
             result.attachments
-        )(kt.context)
+        )(kt)
         if !savedAttachments.isEmpty {
             try await KeepTalkingTransferActuator.requestAttachmentBlobsIfNeeded(
                 for: savedAttachments,
@@ -270,16 +270,16 @@ extension KeepTalkingSyncActuator {
     }
 
     static func persistContextSyncMessagesResult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingContextSyncMessagesResult
     ) async throws {
         try await KeepTalkingMessagingActuator.saveIncomingMessages(
             result.messages,
             in: result.context
-        )(kt.context)
+        )(kt)
         let savedAttachments = try await KeepTalkingMessagingActuator.saveIncomingAttachments(
             result.attachments
-        )(kt.context)
+        )(kt)
         if !savedAttachments.isEmpty {
             try await KeepTalkingTransferActuator.requestAttachmentBlobsIfNeeded(
                 for: savedAttachments,
@@ -305,7 +305,7 @@ struct KeepTalkingContextSyncSetPages: Sendable {
         @Sendable (KeepTalkingContextSyncMessageDeletionsPageRequest) async throws ->
             KeepTalkingContextSyncMessageDeletionsPageResult
 
-    static func remote(_ kt: KeepTalkingClientContext, generation: UInt64?) -> Self {
+    static func remote(_ kt: KeepTalkingClient, generation: UInt64?) -> Self {
         Self(
             sideNotes: {
                 try await KeepTalkingSyncActuator.dispatchSideNotesPageRequest(

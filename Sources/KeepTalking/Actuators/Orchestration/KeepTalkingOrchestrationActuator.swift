@@ -54,7 +54,7 @@ public enum KeepTalkingOrchestrationActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func enqueueAIPrompt(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ prompt: String,
         attachments: [KeepTalkingLocalAttachmentInput] = [],
         in contextID: UUID,
@@ -77,13 +77,13 @@ public enum KeepTalkingOrchestrationActuator {
         let agentTurnID = UUID()
 
         let runAIClosure: @Sendable () async throws -> Void = {
-            [weak client = kt.client, preparedAttachmentsResult] in
+            [weak client = kt, preparedAttachmentsResult] in
             try Task.checkCancellation()
             let preparedAttachments = try preparedAttachmentsResult.get()
             try Task.checkCancellation()
             guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
-            try await withKeepTalkingClient(client.context) { kt in
+            try await withKeepTalkingClient(client) { kt in
                 _ = try await runAgentTurn(
                     kt,
                     prompt: prompt,
@@ -97,13 +97,13 @@ public enum KeepTalkingOrchestrationActuator {
         }
 
         let work: @Sendable () async throws -> Void = {
-            [weak client = kt.client, preparedAttachmentsResult] in
+            [weak client = kt, preparedAttachmentsResult] in
             try Task.checkCancellation()
             let preparedAttachments = try preparedAttachmentsResult.get()
             try Task.checkCancellation()
             guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
-            try await withKeepTalkingClient(client.context) { kt in
+            try await withKeepTalkingClient(client) { kt in
                 try await KeepTalkingMessagingActuator.persistAndBroadcastMessage(
                     prompt,
                     preparedAttachments: preparedAttachments,
@@ -120,7 +120,7 @@ public enum KeepTalkingOrchestrationActuator {
             promptPreview: preview,
             work: work,
             retryWork: runAIClosure,
-            onCompleted: { [weak client = kt.client, agentRunCompletions = kt.signals.agentRunCompletions] error in
+            onCompleted: { [weak client = kt, agentRunCompletions = kt.signals.agentRunCompletions] error in
                 if let client {
                     if let error {
                         let errorMessage = error.localizedDescription
@@ -154,11 +154,11 @@ public enum KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func cancelAgentRun(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ runID: UUID
     ) {
         let coordinator = kt.agentCoordinator
-        kt.client.trackBackgroundTask { [coordinator] in
+        kt.trackBackgroundTask { [coordinator] in
             let snapshot = await coordinator.currentSnapshots.first { $0.id == runID }
             await coordinator.cancel(runID: runID)
             guard !Task.isCancelled, let snapshot else { return }
@@ -172,7 +172,7 @@ public enum KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func retryAgentRun(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ runID: UUID
     ) {
         let coordinator = kt.agentCoordinator
@@ -181,7 +181,7 @@ public enum KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func dismissAgentRun(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ runID: UUID
     ) {
         let coordinator = kt.agentCoordinator
@@ -191,7 +191,7 @@ public enum KeepTalkingOrchestrationActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func runDequeuedAIPrompt(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ prompt: String,
         attachments: [KeepTalkingLocalAttachmentInput] = [],
         in contextID: UUID,
@@ -240,7 +240,7 @@ public enum KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func runAI(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         prompt: String,
         in context: KeepTalkingContext,
         agent: KeepTalkingAgentConfiguration? = nil,
@@ -270,7 +270,7 @@ public enum KeepTalkingOrchestrationActuator {
     }
 
     private static func runAgentTurn(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         prompt: String,
         in context: KeepTalkingContext,
         agent: KeepTalkingAgentConfiguration,
@@ -298,16 +298,16 @@ public enum KeepTalkingOrchestrationActuator {
 
         let persistedContext = try await KeepTalkingContextActuator.requireContext(
             try context.requireID()
-        )(kt.localStore.database)
+        )(kt.database)
 
         let taggedPromptMessageID: UUID? = try? await KeepTalkingContextMessage
-            .query(on: kt.localStore.database)
+            .query(on: kt.database)
             .filter(\.$context.$id == (try persistedContext.requireID()))
             .filter(\.$agentTurnID, .equal, agentTurnID)
             .sort(\.$timestamp, .ascending)
             .first()?.id
         let latestMessageID: UUID? = try? await KeepTalkingContextMessage
-            .query(on: kt.localStore.database)
+            .query(on: kt.database)
             .filter(\.$context.$id == (try persistedContext.requireID()))
             .sort(\.$timestamp, .descending)
             .first()?.id
@@ -325,7 +325,7 @@ public enum KeepTalkingOrchestrationActuator {
         let skillNameByActionID = skillNamesByActionID(
             routesByFunctionName: runtimeCatalog.routesByFunctionName
         )
-        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.localStore.database)
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.database)
             .scoped(to: try persistedContext.requireID())
         let hasCurrentPromptAttachments =
             !preparedPromptAttachments.isEmpty && modelTakesAttachments
@@ -356,7 +356,7 @@ public enum KeepTalkingOrchestrationActuator {
             reasoning: effectiveEffort.map { AIReasoning(effort: $0) }
         )
 
-        let assistantPublisher: AIOrchestrator.AssistantPublisher = { [weak client = kt.client] payload in
+        let assistantPublisher: AIOrchestrator.AssistantPublisher = { [weak client = kt] payload in
             guard let client else { throw KeepTalkingClientError.clientDisconnected }
             let (assistantText, messageType, speaker) = payload
             try await KeepTalkingMessagingActuator.send(
@@ -370,7 +370,7 @@ public enum KeepTalkingOrchestrationActuator {
                 type: messageType,
                 agentTurnID: agentTurnID,
                 emitLocalEnvelope: true
-            )(client.context)
+            )(client)
         }
 
         let toolHintPublisher: AIOrchestrator.ToolHintPublisher = { name, messageType, parameters in
@@ -453,7 +453,7 @@ public enum KeepTalkingOrchestrationActuator {
                 dependencies: .init(
                     aiConnector: aiConnector,
                     turnRunner: {
-                        [weak client = kt.client, aiConnector, role = transcript.role]
+                        [weak client = kt, aiConnector, role = transcript.role]
                         messages, tools, model, toolChoice, stage, configuration, nativeExecutor in
                         let messages =
                             modelTakesImages
@@ -502,7 +502,7 @@ public enum KeepTalkingOrchestrationActuator {
                     },
                     toolTranscriptAdapter: { executions in
 
-                        return await KeepTalkingIOManager(client: kt.client)
+                        return await KeepTalkingIOManager(client: kt)
                             .transcriptMessagesForProducedResources(from: executions, context: persistedContext)
                     },
                     actAgent: actAgent,

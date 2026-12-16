@@ -9,7 +9,7 @@ struct ContextAttachmentAIToolTests {
     func attachmentListingStaysInContext() async throws {
         let fixture = try await makeFixture()
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let messages = try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
                 [
                     toolCall(
@@ -39,7 +39,7 @@ struct ContextAttachmentAIToolTests {
     func attachmentReadRejectsOtherContextAttachment() async throws {
         let fixture = try await makeFixture()
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let messages = try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
                 [
                     toolCall(
@@ -132,7 +132,8 @@ struct ContextAttachmentAIToolTests {
                 contextID: try #require(visibleContext.id),
                 node: nodeID
             ),
-            localStore: localStore
+            identity: KeepTalkingIdentity(node: nodeID, localStore: localStore),
+            transport: .unavailable
         )
 
         try await visibleContext.save(on: localStore.database)

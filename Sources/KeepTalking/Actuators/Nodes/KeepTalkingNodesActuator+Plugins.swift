@@ -71,7 +71,7 @@ extension KeepTalkingNodesActuator {
     /// One bounded, tool-less ACT turn on THIS node's local connector.
     @KeepTalkingOperation
     private static func performPluginACTTurn(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KTPPActTurnRequest,
         boundTo call: KTPPActCallContext
     ) async throws -> KTPPActResult {
@@ -146,7 +146,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func refreshPluginInstanceDescriptorIfStale(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ action: KeepTalkingAction
     ) async {
         guard case .plugin(let bundle) = action.payload,
@@ -171,7 +171,7 @@ extension KeepTalkingNodesActuator {
                 + "kind=\(bundle.kindName) objects=\(kind.objects?.count ?? 0)"
         )
         do {
-            try await action.save(on: kt.localStore.database)
+            try await action.save(on: kt.database)
         } catch {
             kt.onLog?(
                 "[plugin] instance heal failed to persist: \(error.localizedDescription)"
@@ -181,7 +181,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func setPluginCatalogACTConsent(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ allowed: Bool,
         catalogID: UUID
     ) async throws {
@@ -190,7 +190,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func pluginCatalogAllowsACT(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ catalogID: UUID
     ) async throws -> Bool {
         await kt.companionLink.catalogue.allowsACT(catalogID)
@@ -199,14 +199,14 @@ extension KeepTalkingNodesActuator {
     // MARK: Catalogue
 
     @KeepTalkingOperation(.public)
-    private static func pluginCatalogues(_ kt: KeepTalkingClientContext) async throws
+    private static func pluginCatalogues(_ kt: KeepTalkingClient) async throws
         -> [KeepTalkingPluginCatalogueEntry]
     {
         await kt.companionLink.catalogue.catalogues()
     }
 
     @KeepTalkingOperation(.public)
-    private static func availablePluginKinds(_ kt: KeepTalkingClientContext) async throws
+    private static func availablePluginKinds(_ kt: KeepTalkingClient) async throws
         -> [KeepTalkingPluginActionKindSummary]
     {
         await kt.companionLink.catalogue.availableKinds()
@@ -214,7 +214,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func pluginKindSummary(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         catalogID: UUID,
         kindName: String
     ) async throws -> KeepTalkingPluginActionKindSummary? {
@@ -226,7 +226,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func pluginScopeOptions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for kind: KeepTalkingPluginActionKindSummary,
         key: String,
         scope: [String: Value] = [:],
@@ -247,7 +247,7 @@ extension KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func instantiatePluginAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         catalogID: UUID,
         kindName: String,
         name: String? = nil,
@@ -280,11 +280,11 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func updatePluginActionScope(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         scope: [String: Value]?
     ) async throws {
-        guard let action = try await KeepTalkingAction.find(actionID, on: kt.localStore.database)
+        guard let action = try await KeepTalkingAction.find(actionID, on: kt.database)
         else {
             throw KeepTalkingClientError.missingAction
         }
@@ -293,12 +293,12 @@ extension KeepTalkingNodesActuator {
         }
         bundle.scope = scope
         action.payload = .plugin(bundle)
-        try await action.save(on: kt.localStore.database)
+        try await action.save(on: kt.database)
     }
 
     @KeepTalkingOperation(.public)
     private static func removePluginAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID
     ) async throws {
         try await KeepTalkingActionsActuator.removeAction(actionID: actionID)(kt)
@@ -306,7 +306,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func forgetPluginCatalogue(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ catalogID: UUID
     ) async throws {
         await kt.companionLink.catalogue.removeCatalog(catalogID)

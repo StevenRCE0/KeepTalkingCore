@@ -4,7 +4,7 @@ import Foundation
 
 extension KeepTalkingTransferActuator {
     static func storeReceivedBlob(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ blobID: String,
         offer: KeepTalkingBlobTransferEnvelope.Offered
     ) async throws {
@@ -31,7 +31,7 @@ extension KeepTalkingTransferActuator {
                     byteCount: byteCount,
                     receivedBytes: 0
                 )(kt)
-                kt.client.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
+                kt.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
                 throw KeepTalkingBlobStoreError.blobNotFound(blobID)
             }
             stored = try kt.blobStore.promotePartial(blobID: blobID, pathExtension: pathExtension)
@@ -44,15 +44,15 @@ extension KeepTalkingTransferActuator {
             byteCount: byteCount,
             receivedBytes: byteCount
         )(kt)
-        kt.client.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
+        kt.notifyBlobAvailabilityChange(contextID: kt.config.contextID, blobID: blobID)
     }
 
     static func recentAttachments(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID,
         since: Date
     ) async throws -> [KeepTalkingContextAttachment] {
-        let attachments = try await KeepTalkingContextAttachment.query(on: kt.localStore.database)
+        let attachments = try await KeepTalkingContextAttachment.query(on: kt.database)
             .filter(\.$context.$id, .equal, contextID)
             .all()
         return
@@ -71,17 +71,17 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func blobRecord(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for blobID: String
     ) async throws -> KeepTalkingBlobRecord? {
-        try await KeepTalkingBlobRecord.query(on: kt.localStore.database)
+        try await KeepTalkingBlobRecord.query(on: kt.database)
             .filter(\.$id, .equal, blobID)
             .first()
     }
 
     @KeepTalkingOperation
     private static func isBlobReady(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         blobID: String
     ) async throws -> Bool {
         guard let blobRecord = try await blobRecord(for: blobID)(kt),

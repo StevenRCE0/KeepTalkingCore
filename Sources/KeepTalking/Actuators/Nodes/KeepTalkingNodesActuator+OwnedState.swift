@@ -4,10 +4,10 @@ import Foundation
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation
     private static func ownedDeviceState(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for recipientNodeID: UUID
     ) async throws -> KeepTalkingOwnedDeviceState {
-        let database = kt.localStore.database
+        let database = kt.database
         let selfNodeID = kt.config.node
         let node = try await getCurrentNodeInstance()(kt)
         let revision = KeepTalkingNodeStatus.nextRevision()
@@ -141,11 +141,11 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func mergeOwnedDeviceState(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ state: KeepTalkingOwnedDeviceState,
         from senderNodeID: UUID
     ) async throws {
-        let database = kt.localStore.database
+        let database = kt.database
         let selfNodeID = kt.config.node
         guard state.node.id == senderNodeID, senderNodeID != selfNodeID else { return }
 
@@ -210,10 +210,10 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func applyOwnedDeviceCommand(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ command: KeepTalkingOwnedDeviceCommand
     ) async throws {
-        let database = kt.localStore.database
+        let database = kt.database
         let actionID: UUID
         switch command {
             case .grant(let id, _, _, _), .revoke(let id, _, _):

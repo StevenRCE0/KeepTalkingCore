@@ -5,18 +5,18 @@ import NIOConcurrencyHelpers
 public enum KeepTalkingVoiceActuator {
     /// Builds a `KeepTalkingVoiceSession` bound to `client`'s context.
     @KeepTalkingOperation(.public)
-    private static func makeVoiceSession(_ kt: KeepTalkingClientContext) async throws -> KeepTalkingVoiceSession {
+    private static func makeVoiceSession(_ kt: KeepTalkingClient) async throws -> KeepTalkingVoiceSession {
         let contextSecret = try await KeepTalkingNodesActuator.ensureGroupChatSecret(
             for: kt.config.contextID
         )(kt)
         let session = KeepTalkingVoiceSession(
             config: kt.config,
-            sendEnvelope: { [weak client = kt.client] envelope in
+            sendEnvelope: { [weak client = kt] envelope in
                 guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
                 try client.connection.send(envelope)
             },
-            sendDatagram: { [weak client = kt.client] datagram in
+            sendDatagram: { [weak client = kt] datagram in
                 guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
                 try client.connection.sendDatagram(datagram)
@@ -24,7 +24,7 @@ public enum KeepTalkingVoiceActuator {
             frameSecret: contextSecret
         )
         let sawRunning = NIOLockedValueBox(false)
-        let subscription = session.state.observe { [weak client = kt.client, weak session] snapshot in
+        let subscription = session.state.observe { [weak client = kt, weak session] snapshot in
             if snapshot.isRunning {
                 sawRunning.withLockedValue { $0 = true }
 
@@ -33,7 +33,7 @@ public enum KeepTalkingVoiceActuator {
             let transitionedToStopped = sawRunning.withLockedValue { $0 }
             guard transitionedToStopped, let client, let session else { return }
 
-            clearVoiceSession(session)(client.context)
+            clearVoiceSession(session)(client)
         }
         let previousSubscription = kt.voiceSessionSlot.withLockedValue {
             slot -> KeepTalkingSignalSubscription? in
@@ -50,7 +50,7 @@ public enum KeepTalkingVoiceActuator {
 
     @KeepTalkingOperation
     private static func clearVoiceSession(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ session: KeepTalkingVoiceSession
     ) {
         let result = kt.voiceSessionSlot.withLockedValue {
@@ -71,7 +71,7 @@ public enum KeepTalkingVoiceActuator {
     /// True if a voice call is ongoing in `contextID`.
     @KeepTalkingOperation(.public)
     private static func hasOngoingVoiceCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) -> Bool {
         if kt.voiceCallPresence.hasJoinableCall(in: contextID, excluding: kt.config.node) {
@@ -90,7 +90,7 @@ public enum KeepTalkingVoiceActuator {
     /// Session ids of in-memory active calls scoped to `contextID`.
     @KeepTalkingOperation(.public)
     private static func ongoingVoiceSessionIDs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) -> [UUID] {
 

@@ -5,17 +5,6 @@ import SwiftSyntaxBuilder
 import SwiftSyntaxMacros
 
 public struct KeepTalkingOperationMacro: PeerMacro {
-    enum Tier {
-        case client, database
-
-        var argument: String {
-            switch self {
-                case .client: "kt"
-                case .database: "database"
-            }
-        }
-    }
-
     public static func expansion(
         of node: AttributeSyntax,
         providingPeersOf declaration: some DeclSyntaxProtocol,
@@ -27,15 +16,24 @@ public struct KeepTalkingOperationMacro: PeerMacro {
         var parameters = Array(function.signature.parameterClause.parameters)
         guard let scope = parameters.first, scope.firstName.tokenKind == .wildcard else {
             throw Failure(
-                "the first parameter must be the unlabelled scope: `_ kt: KeepTalkingClientContext` or `_ database: any Database`",
+                "the first parameter must be the unlabelled context, such as `_ kt: any KeepTalkingOperationContext` or `_ database: any Database`",
                 at: function.signature)
         }
-        let tier: Tier
-        switch scope.type.trimmedDescription {
-            case "KeepTalkingClientContext": tier = .client
-            case "any Database": tier = .database
-            default: throw Failure("the scope must be `KeepTalkingClientContext` or `any Database`", at: scope.type)
+        let contextType = scope.type.trimmedDescription
+        let isDatabase = contextType == "any Database"
+        guard isDatabase || contextType == "KeepTalkingClient" || isContextProtocol(scope.type) else {
+            throw Failure(
+                "the context must be `any Database`, `KeepTalkingClient`, or `any` of the `KeepTalking…Context` protocols, combined with `&` if it needs several",
+                at: scope.type)
         }
+        if isContextProtocol(scope.type), let name = scope.secondName?.text, let body = function.body {
+            let finder = IdentityFinder(contextName: name)
+            finder.walk(body)
+            if let use = finder.found {
+                throw Failure("use the context's getters; `\(name).identity` goes around the type check", at: use)
+            }
+        }
+        let argument = isDatabase ? "database" : "kt"
         parameters.removeFirst()
 
         let effects = function.signature.effectSpecifiers
@@ -47,23 +45,18 @@ public struct KeepTalkingOperationMacro: PeerMacro {
             $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "discardableResult"
         }
         let wrapper: String? =
-            switch (discardable, tier, isAsync, isThrowing) {
-                case (true, .client, true, true): "KeepTalkingDiscardableClientActuator"
-                case (true, .client, false, false): "KeepTalkingDiscardableClientSyncActuator"
-                case (true, .database, true, true): "KeepTalkingDiscardableDatabaseActuator"
+            switch (discardable, isAsync, isThrowing) {
+                case (true, true, true): "KeepTalkingDiscardableActuator"
+                case (true, false, false): "KeepTalkingDiscardableSynchronousActuator"
                 default: nil
             }
         let actuator =
-            if let wrapper { "\(wrapper)<\(output)>" } else {
-                switch (tier, isAsync, isThrowing) {
-                    case (.client, true, true): "KeepTalkingClientActuator<\(output)>"
-                    case (.client, true, false): "nonisolated(nonsending) (KeepTalkingClientContext) async -> \(output)"
-                    case (.client, false, true): "KeepTalkingClientSyncActuator<\(output)>"
-                    case (.client, false, false): "(KeepTalkingClientContext) -> \(output)"
-                    case (.database, true, true): "KeepTalkingDatabaseActuator<\(output)>"
-                    case (.database, true, false): "nonisolated(nonsending) (any Database) async -> \(output)"
-                    case (.database, false, true): "(any Database) throws -> \(output)"
-                    case (.database, false, false): "(any Database) -> \(output)"
+            if let wrapper { "\(wrapper)<\(contextType), \(output)>" } else {
+                switch (isAsync, isThrowing) {
+                    case (true, true): "KeepTalkingActuator<\(contextType), \(output)>"
+                    case (true, false): "nonisolated(nonsending) (\(contextType)) async -> \(output)"
+                    case (false, true): "KeepTalkingSynchronousActuator<\(contextType), \(output)>"
+                    case (false, false): "(\(contextType)) -> \(output)"
                 }
             }
 
@@ -74,7 +67,7 @@ public struct KeepTalkingOperationMacro: PeerMacro {
             return parameter.trimmedDescription
         }
         let arguments =
-            [tier.argument]
+            [argument]
             + parameters.map { parameter in
                 let name = (parameter.secondName ?? parameter.firstName).text
                 return parameter.firstName.tokenKind == .wildcard ? name : "\(parameter.firstName.text): \(name)"
@@ -100,10 +93,20 @@ public struct KeepTalkingOperationMacro: PeerMacro {
         return [
             """
             @inline(__always) \(raw: access)\(raw: modifiers.joined(separator: " ")) func \(function.name.trimmed)\(raw: generics)(\(raw: peerParameters.joined(separator: ", "))) -> \(raw: actuator)\(raw: constraints) {
-                \(raw: wrapper.map { "\($0)(body: " } ?? ""){ \(raw: tier.argument) in \(raw: scoped) }\(raw: wrapper == nil ? "" : ")")
+                \(raw: wrapper.map { "\($0)(body: " } ?? ""){ \(raw: argument) in \(raw: scoped) }\(raw: wrapper == nil ? "" : ")")
             }
             """
         ]
+    }
+
+    private static func isContextProtocol(_ type: TypeSyntax) -> Bool {
+        guard let some = type.as(SomeOrAnyTypeSyntax.self), some.someOrAnySpecifier.tokenKind == .keyword(.any) else {
+            return false
+        }
+        let parts =
+            some.constraint.as(CompositionTypeSyntax.self)?.elements.map(\.type.trimmedDescription)
+            ?? [some.constraint.trimmedDescription]
+        return parts.allSatisfy { $0.hasPrefix("KeepTalking") && $0.hasSuffix("Context") }
     }
 
     private static func escaping(_ type: TypeSyntax) -> TypeSyntax {
@@ -118,6 +121,21 @@ public struct KeepTalkingOperationMacro: PeerMacro {
             return "@escaping \(type.trimmed)"
         }
         return type
+    }
+}
+
+private final class IdentityFinder: SyntaxVisitor {
+    let contextName: String
+    var found: MemberAccessExprSyntax?
+
+    init(contextName: String) {
+        self.contextName = contextName
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
+        if node.declName.baseName.text == "identity", node.base?.trimmedDescription == contextName { found = node }
+        return found == nil ? .visitChildren : .skipChildren
     }
 }
 

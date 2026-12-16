@@ -8,13 +8,13 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func deleteMessages(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ messageIDs: [UUID],
         in contextID: UUID,
         scope: KeepTalkingMessageDeletionScope = .messages
     ) async throws -> [UUID] {
         guard !messageIDs.isEmpty else { return [] }
-        let db = kt.localStore.database
+        let db = kt.database
         var messages = try await KeepTalkingContextMessage.query(on: db)
             .filter(\.$context.$id == contextID)
             .filter(\.$id ~~ messageIDs)
@@ -63,7 +63,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func acceptsDeletion(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> Bool {
         try await KeepTalkingContextActuator.requireContext(contextID)(kt.database).acceptsDeletion
@@ -71,25 +71,25 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func setAcceptsDeletion(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ accepts: Bool,
         in contextID: UUID
     ) async throws {
-        try await kt.messageDeletionGate.run(for: contextID) { [client = kt.client] in
-            try await withKeepTalkingClient(client.context) { kt in
+        try await kt.messageDeletionGate.run(for: contextID) { [client = kt] in
+            try await withKeepTalkingClient(client) { kt in
                 let context = try await KeepTalkingContextActuator.requireContext(contextID)(kt.database)
                 context.acceptDeletion = accepts
-                try await context.save(on: kt.localStore.database)
+                try await context.save(on: kt.database)
             }
         }
     }
 
     @KeepTalkingOperation(.public)
     private static func messageDeletionSummary(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> KeepTalkingMessageDeletionSummary {
-        let db = kt.localStore.database
+        let db = kt.database
         let tombstones = try await messageTombstones(in: contextID)(db)
         guard !tombstones.isEmpty else { return KeepTalkingMessageDeletionSummary() }
         let kept = try await heldMessageIDs(
@@ -109,16 +109,16 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func mergeMessageDeletions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ tombstones: [KeepTalkingMessageTombstone],
         contextID: UUID,
         overridingRefusal: Bool = false
     ) async throws -> [KeepTalkingMessageTombstone] {
         guard !tombstones.isEmpty else { return [] }
 
-        return try await kt.messageDeletionGate.run(for: contextID) { [client = kt.client] in
-            try await client.threadingGate.run(for: contextID) { [client = kt.client] in
-                try await withKeepTalkingClient(client.context) { kt in
+        return try await kt.messageDeletionGate.run(for: contextID) { [client = kt] in
+            try await client.threadingGate.run(for: contextID) { [client = kt] in
+                try await withKeepTalkingClient(client) { kt in
                     try await applyMessageDeletions(
                         kt,
                         tombstones,
@@ -131,12 +131,12 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func applyMessageDeletions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ tombstones: [KeepTalkingMessageTombstone],
         contextID: UUID,
         overridingRefusal: Bool
     ) async throws -> [KeepTalkingMessageTombstone] {
-        let outcome = try await kt.localStore.database.transaction {
+        let outcome = try await kt.database.transaction {
             db -> MessageDeletionOutcome? in
             guard let context = try await KeepTalkingContext.find(contextID, on: db) else {
                 return nil
@@ -185,7 +185,7 @@ extension KeepTalkingMessagingActuator {
         let prunedBlobIDs = try await KeepTalkingTransferActuator.pruneStrayBlobs(
             among: outcome.blobIDs,
             blobStore: kt.blobStore
-        )(kt.localStore.database)
+        )(kt.database)
 
         if outcome.threadsChanged {
             kt.signals.threadChanges.send(contextID)
@@ -372,7 +372,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func deletedMessageIDs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> Set<UUID> {
         Set(try await messageTombstones(in: contextID)(kt.database).map(\.messageID))
@@ -380,14 +380,14 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func messageDeletionDigest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws -> Data {
         try await messageDeletionSet(kt, in: contextID).localDigest()
     }
 
     static func messageDeletionSet(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) -> KeepTalkingSyncSet<KeepTalkingMessageTombstone, KeepTalkingContextSyncPageKey> {
         KeepTalkingSyncSet(
@@ -419,7 +419,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func publishMessageDeletions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ tombstones: [KeepTalkingMessageTombstone],
         in contextID: UUID
     ) {

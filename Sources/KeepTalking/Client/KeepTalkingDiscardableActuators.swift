@@ -1,46 +1,37 @@
 import FluentKit
 
-public struct KeepTalkingDiscardableClientActuator<T> {
-    let body: KeepTalkingClientActuator<T>
+public struct KeepTalkingDiscardableActuator<Context, T> {
+    let body: KeepTalkingActuator<Context, T>
 
     @discardableResult @inline(__always)
-    public nonisolated(nonsending) func callAsFunction(_ kt: KeepTalkingClientContext) async throws -> T {
-        try await body(kt)
+    public nonisolated(nonsending) func callAsFunction(_ context: Context) async throws -> T {
+        try await body(context)
     }
 }
 
-public struct KeepTalkingDiscardableClientSyncActuator<T> {
-    let body: (KeepTalkingClientContext) -> T
+public struct KeepTalkingDiscardableSynchronousActuator<Context, T> {
+    let body: (Context) -> T
 
     @discardableResult @inline(__always)
-    public func callAsFunction(_ kt: KeepTalkingClientContext) -> T {
-        body(kt)
-    }
-}
-
-public struct KeepTalkingDiscardableDatabaseActuator<T> {
-    let body: KeepTalkingDatabaseActuator<T>
-
-    @discardableResult @inline(__always)
-    public nonisolated(nonsending) func callAsFunction(_ database: any Database) async throws -> T {
-        try await body(database)
+    public func callAsFunction(_ context: Context) -> T {
+        body(context)
     }
 }
 
 @discardableResult
 public nonisolated(nonsending) func withKeepTalkingClient<T>(
-    _ context: KeepTalkingClientContext,
+    _ client: KeepTalkingClient,
     lane: KeepTalkingDatabaseLane? = nil,
-    _ actuator: KeepTalkingDiscardableClientActuator<T>
+    _ actuator: KeepTalkingDiscardableActuator<KeepTalkingClient, T>
 ) async throws -> T {
-    try await withKeepTalkingClient(context, lane: lane, actuator.body)
+    try await withKeepTalkingClient(client, lane: lane, actuator.body)
 }
 
 @discardableResult
 public nonisolated(nonsending) func withDatabase<T>(
     _ database: any Database,
     lane: KeepTalkingDatabaseLane? = nil,
-    _ actuator: KeepTalkingDiscardableDatabaseActuator<T>
+    _ actuator: KeepTalkingDiscardableActuator<any Database, T>
 ) async throws -> T {
     try await withDatabase(database, lane: lane, actuator.body)
 }

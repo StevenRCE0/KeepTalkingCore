@@ -185,11 +185,12 @@ struct VoiceSessionTests {
         try await context.save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: Self.contextID, node: try node.requireID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: try node.requireID(), localStore: store),
+            transport: .unavailable
         )
         await client.awaitStartupWork()
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let session = try await KeepTalkingVoiceActuator.makeVoiceSession()(kt)
             // Allow initial pre-start replay (`isRunning == false`) to settle; session must stay attached.
             try await Task.sleep(for: .milliseconds(30))

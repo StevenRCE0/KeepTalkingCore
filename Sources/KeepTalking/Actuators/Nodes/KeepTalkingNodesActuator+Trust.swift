@@ -4,9 +4,9 @@ import Foundation
 
 extension KeepTalkingNodesActuator {
     static func ensureLocalIdentityRelation(
-        _ kt: KeepTalkingClientContext
+        _ kt: KeepTalkingClient
     ) async throws -> KeepTalkingNodeRelation {
-        let database = kt.localStore.database
+        let database = kt.database
         _ = try await getCurrentNodeInstance()(kt)
         let relation = try await KeepTalkingNodeRelation.firstOrCreate(
             from: kt.config.node,
@@ -29,14 +29,14 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingP2PPresence(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ presence: KeepTalkingP2PPresencePayload
     ) async throws {
         let nodeIDText = presence.node.uuidString.lowercased()
         do {
             try await markNodeDiscovered(presence.node)(kt)
         } catch {
-            kt.client.debug(
+            kt.debug(
                 "mark node discovered failed node=\(nodeIDText) error=\(error.localizedDescription)"
             )
         }

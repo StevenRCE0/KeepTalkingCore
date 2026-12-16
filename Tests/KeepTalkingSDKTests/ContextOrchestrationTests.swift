@@ -152,7 +152,7 @@ struct ContextOrchestrationTests {
     private func seededSurface(_ model: ScriptedModel) async throws -> AgentSurface {
         let surface = try await AgentSurface.make(aiConnector: model)
         let topics = ["alpha", "bravo", "charlie", "delta"]
-        return try await withKeepTalkingClient(surface.client.context) { kt in
+        return try await withKeepTalkingClient(surface.client) { kt in
             for topic in topics {
                 for index in 0..<4 {
                     try await KeepTalkingMessagingActuator.send(
@@ -194,7 +194,7 @@ struct ContextOrchestrationTests {
     ) async throws -> OrchestrationPlan {
         let lookup = try await KeepTalkingNodesActuator.aliasLookup()(surface.store.database).scoped(
             to: surface.contextID)
-        return try await withKeepTalkingClient(surface.client.context) { kt in
+        return try await withKeepTalkingClient(surface.client) { kt in
             let ledger = try await KeepTalkingOrchestrationActuator.orchestrationLedger(
                 contextID: surface.contextID, layout: .orchestrated, revealedThreadsKept: 0, revealedCeilingTokens: 0,
                 aliasLookup: lookup, excludingAgentTurnID: nil
@@ -236,7 +236,7 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         let config = agent(model, consults: false)
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "first question", in: surface.contextID, agent: config)(kt)
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
@@ -305,7 +305,7 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         let config = agent(model, consults: true)
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "first", in: surface.contextID, agent: config)(kt)
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
@@ -329,7 +329,7 @@ struct ContextOrchestrationTests {
         await model.setConsultReply(
             #"{"relevant": [{"thread": "t2", "verdict": "present", "facts": ["bravo said 2"], "refs": ["t2.3", "bogus"]}]}"#
         )
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "what did bravo say?", in: surface.contextID, agent: agent(model, consults: true))(kt)
             let collector = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
@@ -348,7 +348,7 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         await model.setConsultReply(#"{"relevant": [{"thread": "t2", "verdict": "answer", "refs": ["t2.1"]}]}"#)
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             let before = try await KeepTalkingMessagingActuator.threads(for: surface.contextID)(kt).count
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "back to bravo", in: surface.contextID, agent: agent(model, consults: true))(kt)
@@ -373,7 +373,7 @@ struct ContextOrchestrationTests {
         let surface = try await seededSurface(model)
         let before = try await KeepTalkingContextMessage.query(on: surface.store.database)
             .filter(\.$context.$id == surface.contextID).count()
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "one", in: surface.contextID, agent: agent(model, consults: true))(kt)
             let notes = try await KeepTalkingSideNote.query(on: surface.store.database)
@@ -488,7 +488,7 @@ struct ContextOrchestrationTests {
     private func search(
         _ surface: AgentSurface, _ query: String, handOver: ThreadSearchHandOver
     ) async throws -> [String: Any] {
-        return try await withKeepTalkingClient(surface.client.context) { kt in
+        return try await withKeepTalkingClient(surface.client) { kt in
             let payload = try await KeepTalkingOrchestrationActuator.executeSearchThreadsToolCall(
                 rawArguments: #"{"query": "\#(query)"}"#,
                 remoteSemanticRetrievalActions: [],
@@ -513,7 +513,7 @@ struct ContextOrchestrationTests {
     private func longThreadSurface(_ model: ScriptedModel) async throws -> AgentSurface {
         let surface = try await AgentSurface.make(aiConnector: model)
         let filler = String(repeating: "padding words for length ", count: 3)
-        return try await withKeepTalkingClient(surface.client.context) { kt in
+        return try await withKeepTalkingClient(surface.client) { kt in
             for index in 0..<120 {
                 try await KeepTalkingMessagingActuator.send(
                     "echo note \(index): \(filler)",
@@ -612,7 +612,7 @@ struct ContextOrchestrationTests {
     func fanOutPrecedesTheLoop() async throws {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "first", in: surface.contextID, agent: agent(model, consults: true))(kt)
             let roles = await model.requests.map { $0.configuration?.telemetry?.role }
@@ -629,7 +629,7 @@ struct ContextOrchestrationTests {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
         // Connect-time bootstrap: mints the keypair the Output row seals to.
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)
             await model.setConsultReply(
                 #"{"relevant": [{"thread": "t1", "verdict": "answer", "facts": ["bravo ended on 3"], "refs": ["t1.4"]}]}"#
@@ -675,7 +675,7 @@ struct ContextOrchestrationTests {
     func irrelevantSearchRevealsNothing() async throws {
         let model = ScriptedModel()
         let surface = try await seededSurface(model)
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)
             await model.callToolOnce(
                 AIToolCall(id: "search-1", name: "kt_search_threads", argumentsJSON: #"{"query": "bravo"}"#))
@@ -721,7 +721,7 @@ struct ContextOrchestrationTests {
             main: .init(connector: AIMiddlewareConnector(model, middleware: recorder), model: "test"),
             orchestrationStrategy: strategy(consults: true)
         )
-        try await withKeepTalkingClient(surface.client.context) { kt in
+        try await withKeepTalkingClient(surface.client) { kt in
             _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
                 "first", in: surface.contextID, agent: config)(kt)
             let calls = await recorder.log.calls

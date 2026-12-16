@@ -5,10 +5,10 @@ import Foundation
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func renderContextAttachmentListingPayload(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         context: KeepTalkingContext
     ) async throws -> String {
-        let db = kt.localStore.database
+        let db = kt.database
         let contextID = try context.requireID()
         let attachments = try await contextAttachments(in: contextID)(db)
         let blobRecords = try await KeepTalkingTransferActuator.blobRecordsByBlobID(
@@ -42,7 +42,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeResourceReadToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
@@ -94,7 +94,7 @@ extension KeepTalkingOrchestrationActuator {
             ]
         }
 
-        return try await KeepTalkingIOManager(client: kt.client).readContextResource(
+        return try await KeepTalkingIOManager(client: kt).readContextResource(
             handleText: attachmentIDText,
             mode: mode,
             maxCharacters: maxCharacters,
@@ -106,12 +106,12 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func executeContextAttachmentUpdateMetadataToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         context: KeepTalkingContext
     ) async throws -> String {
-        let db = kt.localStore.database
+        let db = kt.database
         let functionName = contextAttachmentUpdateMetadataToolFunctionName
         let arguments = try decodeToolArguments(rawArguments)
 
@@ -121,7 +121,7 @@ extension KeepTalkingOrchestrationActuator {
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             !attachmentIDText.isEmpty,
             let contextID = context.id,
-            let attachmentID = await KeepTalkingIOManager(client: kt.client)
+            let attachmentID = await KeepTalkingIOManager(client: kt)
                 .resolveResourceHandle(attachmentIDText, contextID: contextID).settledID
         else {
             return jsonString([

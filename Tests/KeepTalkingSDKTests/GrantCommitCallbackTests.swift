@@ -80,7 +80,8 @@ struct GrantCommitCallbackTests {
                 contextID: try context.requireID(),
                 node: try owner.requireID()
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: try owner.requireID(), localStore: store),
+            transport: .unavailable
         )
         let recorder = GrantCommitRecorder()
         client.grantCommits.observe { recorder.record($0) }
@@ -102,7 +103,7 @@ struct GrantCommitCallbackTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: fixture.contextID, actionID: fixture.actionID, to: fixture.recipientID)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 transaction: grant,
                 lane: .workbench
@@ -141,7 +142,7 @@ struct GrantCommitCallbackTests {
     func laneDefaultsToOther() async throws {
         let fixture = try await makeFixture()
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 actionID: fixture.actionID,
                 toNodeID: fixture.recipientID,
@@ -164,7 +165,7 @@ struct GrantCommitCallbackTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: fixture.contextID, actionID: fixture.actionID, to: fixture.recipientID)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 transaction: grant,
                 lane: .chat
@@ -219,7 +220,7 @@ struct GrantCommitCallbackTests {
         try await firstTag.save(on: fixture.store.database)
         try await secondTag.save(on: fixture.store.database)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingNodesActuator.grantAliasPermission(
                 aliasID: try firstTag.requireID(),
                 toNodeID: fixture.recipientID,
@@ -259,7 +260,7 @@ struct GrantCommitCallbackTests {
         let fixture = try await makeFixture()
         let stranger = UUID()
 
-        try await withKeepTalkingClient(fixture.client.context) { kt async throws in
+        try await withKeepTalkingClient(fixture.client) { kt async throws in
             await #expect(throws: (any Error).self) {
                 try await KeepTalkingActionsActuator.grantActionPermission(
                     actionID: fixture.actionID,
@@ -280,7 +281,7 @@ struct GrantCommitCallbackTests {
 
         var grant = KeepTalkingGrantTransaction()
         grant.grant(in: fixture.contextID, actionID: fixture.actionID, to: fixture.recipientID)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingActionsActuator.grantActionPermission(
                 transaction: grant,
                 lane: .chat

@@ -65,13 +65,13 @@ final class AgentSurface {
                 contextID: try context.requireID(),
                 node: try node.requireID()
             ),
-            runtime: KeepTalkingActionRuntime(
+            identity: KeepTalkingIdentity(
                 node: try node.requireID(),
                 localStore: store,
                 keychain: KeepTalkingInMemoryKeychainStore(),
                 primitiveRegistry: primitiveRegistry
             ),
-            localStore: store
+            transport: .unavailable
         )
         if let aiConnector {
             client.setAgentConfigurationProvider { _ in
@@ -173,7 +173,7 @@ final class AgentSurface {
                     id: UUID(), name: outputName, persistence: $0)
             ]
         }
-        return try await withKeepTalkingClient(client.context) { kt in
+        return try await withKeepTalkingClient(client) { kt in
             let proxied = try await KeepTalkingOrchestrationActuator.executeActionProxyToolCall(
                 functionName: definition.functionName,
                 definition: definition,
@@ -229,7 +229,7 @@ final class AgentSurface {
             id: "read-1",
             name: KeepTalkingOrchestrationActuator.resourceReadToolFunctionName,
             argumentsJSON: Self.jsonString(["handle": handle, "mode": mode]))
-        return try await withKeepTalkingClient(client.context) { kt in
+        return try await withKeepTalkingClient(client) { kt in
             let executions = try await KeepTalkingOrchestrationActuator.executeAgentToolCalls(
                 [call],
                 runtimeCatalog: KeepTalkingActionRuntimeCatalog(

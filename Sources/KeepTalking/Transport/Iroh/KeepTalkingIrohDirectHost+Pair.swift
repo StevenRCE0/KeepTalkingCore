@@ -81,7 +81,7 @@ extension KeepTalkingIrohDirectHost {
     // MARK: - Attaching
 
     func syncPairs() {
-        guard let multiplexer = pairTransport.multiplexer else { return }
+        let multiplexer = pairTransport.multiplexer
         let (wanted, doomed) = state.withLockedValue { state -> ([Peer], [PairLink]) in
             guard !state.isShutDown, state.started else { return ([], []) }
             var doomed: [PairLink] = []

@@ -4,7 +4,7 @@ import MCP
 
 extension KeepTalkingActionsActuator {
     static func dispatchRemoteActionCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionOwner: UUID,
         request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext,
@@ -35,20 +35,20 @@ extension KeepTalkingActionsActuator {
                 requestID: request.id,
                 targetNodeID: deliveryNodeID
             )(kt)
-        } onCancel: { [weak client = kt.client] in
+        } onCancel: { [weak client = kt] in
             client?.trackBackgroundTask { [weak client] in
                 guard let client else { return }
                 sendCancelFireAndForget(
                     requestID: request.id,
                     targetNodeID: deliveryNodeID,
                     contextID: request.contextID
-                )(client.context)
+                )(client)
             }
         }
     }
 
     static func withActionCallActivity(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for request: KeepTalkingActionCallRequest,
         operation: () async throws -> KeepTalkingActionCallResult
     ) async rethrows -> KeepTalkingActionCallResult {
@@ -69,7 +69,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func dispatchBlockingActionCallViaContinuation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         request: KeepTalkingActionCallRequest,
         context: KeepTalkingContext,
         agentTurnID: UUID
@@ -83,10 +83,10 @@ extension KeepTalkingActionsActuator {
 
         let encryptedRequest = try await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(
             request
-        )(kt.context)
+        )(kt)
 
         let kind =
-            (try? await KeepTalkingAction.find(call.action, on: kt.localStore.database))
+            (try? await KeepTalkingAction.find(call.action, on: kt.database))
             .map(continuationKind(of:)) ?? actionID
 
         let selfNode = try await KeepTalkingNodesActuator.getCurrentNodeInstance()(kt)
@@ -102,7 +102,7 @@ extension KeepTalkingActionsActuator {
             encryptedPayload: encryptedRequest.ciphertext,
             context: context,
             sender: sender
-        )(kt.context)
+        )(kt)
 
         return KeepTalkingActionCallResult(
             requestID: request.id,
@@ -119,7 +119,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func sendRemoteActionCallRequest(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ request: KeepTalkingActionCallRequest,
         deliveryDescription: String
     ) async throws {
@@ -162,7 +162,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func waitForActionCallAcknowledgement(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         requestID: UUID,
         timeoutSeconds: TimeInterval
     ) async throws -> KeepTalkingRequestAck? {
@@ -171,7 +171,7 @@ extension KeepTalkingActionsActuator {
         }
 
         return try await withThrowingTaskGroup(of: KeepTalkingRequestAck?.self) { group in
-            group.addTask { [weak client = kt.client] in
+            group.addTask { [weak client = kt] in
                 guard let client else {
                     return nil
                 }
@@ -186,10 +186,10 @@ extension KeepTalkingActionsActuator {
                             )
                         }
                     },
-                    onCancel: { [weak client = kt.client] in
+                    onCancel: { [weak client = kt] in
                         guard let client else { return }
 
-                        cancelPendingActionCallAcknowledgement(client.context, requestID: requestID)
+                        cancelPendingActionCallAcknowledgement(client, requestID: requestID)
                     }
                 )
             }
@@ -209,7 +209,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func waitForActionCallResult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         requestID: UUID,
         targetNodeID: UUID
     ) async throws -> KeepTalkingActionCallResult {
@@ -222,7 +222,7 @@ extension KeepTalkingActionsActuator {
             graceSeconds: actionCallResultGraceSeconds,
             pollSeconds: actionCallResultPollSeconds,
             log: kt.onLog,
-            isAlive: { [weak client = kt.client] in
+            isAlive: { [weak client = kt] in
                 client?.isNodeReachable(targetNodeID) == true
             },
             onDeath: {
@@ -231,7 +231,7 @@ extension KeepTalkingActionsActuator {
                     targetNodeID: targetNodeID
                 )
             }
-        ) { [weak client = kt.client] in
+        ) { [weak client = kt] in
             guard let client else {
                 throw KeepTalkingClientError.clientDisconnected
             }
@@ -244,7 +244,7 @@ extension KeepTalkingActionsActuator {
                         continuation: continuation
                     )
                 }
-            } onCancel: { [weak client = kt.client] in
+            } onCancel: { [weak client = kt] in
                 client?.actionCallCoordinator.failCall(requestID: requestID, error: CancellationError())
             }
         }
@@ -252,7 +252,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func resolvePendingActionCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingActionCallResult
     ) -> Bool {
 
@@ -261,7 +261,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func resolvePendingActionCallAcknowledgement(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ acknowledgement: KeepTalkingRequestAck
     ) -> Bool {
 
@@ -269,13 +269,13 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func shouldUseWakeAssistedDelivery(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for actionID: UUID,
         to hostNodeID: UUID
     ) async -> Bool {
         guard
-            !kt.client.isNodeReachable(hostNodeID),
-            let action = try? await KeepTalkingAction.query(on: kt.localStore.database)
+            !kt.isNodeReachable(hostNodeID),
+            let action = try? await KeepTalkingAction.query(on: kt.database)
                 .filter(\.$id, .equal, actionID)
                 .first()
         else {
@@ -288,7 +288,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func failPendingActionCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         requestID: UUID,
         error: Error
     ) {
@@ -297,35 +297,35 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func failAllPendingActionCalls(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         error: Error
     ) {
         kt.actionCallCoordinator.failAllPending(error: error)
     }
 
     private static func consumeReceivedActionCallAcknowledgement(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for requestID: UUID
     ) -> KeepTalkingRequestAck? {
         kt.actionCallCoordinator.consumeReceivedAcknowledgement(for: requestID)
     }
 
     private static func cancelPendingActionCallAcknowledgement(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         requestID: UUID
     ) {
         kt.actionCallCoordinator.cancelPendingAcknowledgement(requestID: requestID)
     }
 
     private static func consumeReceivedActionCallResult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for requestID: UUID
     ) -> KeepTalkingActionCallResult? {
         kt.actionCallCoordinator.consumeReceivedResult(for: requestID)
     }
 
     private static func cachedReceivedActionCallResult(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for requestID: UUID
     ) -> KeepTalkingActionCallResult? {
         kt.actionCallCoordinator.cachedReceivedResult(for: requestID)
@@ -341,7 +341,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func runPrimitiveActionPostResultHookIfNeeded(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         call: KeepTalkingActionCall,
         result: KeepTalkingActionCallResult

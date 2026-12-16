@@ -9,13 +9,13 @@ import Foundation
 
 extension KeepTalkingEnvelopeAsyncHandlers {
     mutating func registerMessagingHandlers(for client: KeepTalkingClient) {
-        onMessage { (kt: KeepTalkingClientContext, message: KeepTalkingContextMessage) async throws -> Bool in
+        onMessage { (kt: KeepTalkingClient, message: KeepTalkingContextMessage) async throws -> Bool in
             let applied = try await KeepTalkingMessagingActuator.handleIncomingMessage(message)(kt)
-            kt.client.debug("Message cast to envelope")
+            kt.debug("Message cast to envelope")
             return applied
         }
         onAttachment {
-            (kt: KeepTalkingClientContext, attachment: KeepTalkingContextAttachmentDTO) async throws -> Bool in
+            (kt: KeepTalkingClient, attachment: KeepTalkingContextAttachmentDTO) async throws -> Bool in
             return try await KeepTalkingMessagingActuator.handleIncomingAttachment(attachment)(kt)
         }
     }

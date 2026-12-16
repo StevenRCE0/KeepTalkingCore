@@ -5,11 +5,11 @@ import MCP
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation
     private static func resolveLocalActionForExecution(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID
     ) async throws -> KeepTalkingAction {
         guard
-            let action = try await KeepTalkingAction.query(on: kt.localStore.database)
+            let action = try await KeepTalkingAction.query(on: kt.database)
                 .filter(\.$id, .equal, actionID)
                 .filter(\.$node.$id, .equal, kt.config.node)
                 .first()
@@ -22,7 +22,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func isActionGrantedToNode(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         node: KeepTalkingNode,
         action: KeepTalkingAction,
         context: KeepTalkingContext?
@@ -37,7 +37,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func grantedActions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ actions: [KeepTalkingAction],
         for node: KeepTalkingNode,
         context: KeepTalkingContext?

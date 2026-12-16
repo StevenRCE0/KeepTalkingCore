@@ -20,7 +20,7 @@ struct ThreadOwnershipTests {
         try await stored.save(on: store.database)
         try await main.save(on: store.database)
 
-        try await withKeepTalkingClient(client.context) { kt async throws in
+        try await withKeepTalkingClient(client) { kt async throws in
             #expect(
                 try await KeepTalkingMessagingActuator.owningThread(for: messages[1].id!, in: contextID)(kt)?.id
                     == stored.id)
@@ -39,7 +39,7 @@ struct ThreadOwnershipTests {
     func setChitterChatterUnheld() async throws {
         let (client, store, contextID, messages) = try await Self.fixture()
         // No threads at all: nothing owns the row.
-        try await withKeepTalkingClient(client.context) { kt async throws in
+        try await withKeepTalkingClient(client) { kt async throws in
             #expect(
                 try await KeepTalkingMessagingActuator.setChitterChatter(
                     messageID: messages[0].id!, in: contextID, marked: true)(kt) == false)
@@ -59,7 +59,7 @@ struct ThreadOwnershipTests {
         let subscription = client.threadChanges.observe { changes.record($0) }
         defer { subscription.cancel() }
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingMessagingActuator.toggleChitterChatter(messageID: messages[1].id!, in: thread.id!)(kt)
             #expect(
                 try await KeepTalkingMessagingActuator.setChitterChatter(
@@ -80,7 +80,8 @@ struct ThreadOwnershipTests {
         try await KeepTalkingContext(id: contextID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
         await client.awaitStartupWork()
         var messages: [KeepTalkingContextMessage] = []

@@ -68,7 +68,7 @@ extension ThreadSearchHandOver {
     }
 
     func consult(
-        _ kt: KeepTalkingClientContext, _ threads: [RetrievedThread], query: String
+        _ kt: KeepTalkingClient, _ threads: [RetrievedThread], query: String
     ) async -> ThreadConsultResolution? {
         guard !threads.isEmpty else { return nil }
         let labelled = threads.sorted(by: RetrievedThread.chronological).enumerated()
@@ -174,13 +174,13 @@ extension KeepTalkingOrchestrationActuator {
     /// stored here (a peer's, in a context this node doesn't hold).
     @KeepTalkingOperation
     private static func retrievedThread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadID: UUID,
         score: Double,
         aliasLookup: KeepTalkingAliasLookup,
         ceilingTokens: Int
     ) async throws -> RetrievedThread? {
-        let database = kt.localStore.database
+        let database = kt.database
         guard let thread = try await KeepTalkingThread.find(threadID, on: database),
             let range = try await KeepTalkingMessagingActuator.threadRange(threadID)(database)
         else { return nil }
@@ -258,7 +258,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func publishRevealedThreads(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadIDs: [UUID],
         query: String,
         publisher: AIOrchestrator.ToolHintPublisher?
@@ -291,7 +291,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func revealedThreadIDs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in messages: [KeepTalkingContextMessage],
         excludingAgentTurnID: UUID?,
         limit: Int,

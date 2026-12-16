@@ -13,7 +13,8 @@ struct SideNoteSyncTests {
         try await context.save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
         return (client, contextID)
     }
@@ -98,7 +99,7 @@ struct SideNoteSyncTests {
     @Test("an oversized value is refused instead of breaking sync later")
     func oversizedValueIsRefused() async throws {
         let (client, contextID) = try await makeClient()
-        try await withKeepTalkingClient(client.context) { kt async throws in
+        try await withKeepTalkingClient(client) { kt async throws in
             await #expect(throws: KeepTalkingClientError.self) {
                 try await KeepTalkingMessagingActuator.upsertSideNote(
                     key: "note",
@@ -116,7 +117,7 @@ struct SideNoteSyncTests {
     @Test("a new note past the live cap is refused but updates still work")
     func liveNoteCapRefusesNewKeysOnly() async throws {
         let (client, contextID) = try await makeClient()
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             for index in 0..<KeepTalkingSideNoteLimits.maximumLiveNotes {
                 try await KeepTalkingMessagingActuator.upsertSideNote(
                     key: "note-\(index)",
@@ -145,7 +146,7 @@ struct SideNoteSyncTests {
     func tombstonesArePruned() async throws {
         let (client, contextID) = try await makeClient()
         let overflow = 5
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             for index in 0..<(KeepTalkingSideNoteLimits.maximumTombstones + overflow) {
                 try await KeepTalkingMessagingActuator.upsertSideNote(
                     key: "note-\(index)", value: "v", in: contextID)(kt)
@@ -193,7 +194,7 @@ struct SideNoteSyncTests {
     @Test("merge takes strictly greater versions and is idempotent")
     func mergeTakesStrictlyGreaterVersionsOnly() async throws {
         let (client, contextID) = try await makeClient()
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingMessagingActuator.upsertSideNote(key: "topic", value: "local", in: contextID)(kt)
             let local = try #require(
                 try await KeepTalkingMessagingActuator.allSideNoteDTOs(in: contextID)(kt).first
@@ -321,7 +322,7 @@ struct SideNoteSyncTests {
     @Test("keys are normalized on write so one key cannot become two rows")
     func keysAreNormalizedOnWrite() async throws {
         let (client, contextID) = try await makeClient()
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingMessagingActuator.upsertSideNote(key: "caf\u{00E9}", value: "one", in: contextID)(kt)
             try await KeepTalkingMessagingActuator.upsertSideNote(key: "cafe\u{0301}", value: "two", in: contextID)(kt)
 

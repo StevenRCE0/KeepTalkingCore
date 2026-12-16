@@ -33,7 +33,8 @@ struct ContextMarkPartialSyncTests {
         let ids = messageIDs ?? (0..<total).map { _ in UUID() }
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            localStore: store
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
+            transport: .unavailable
         )
         let fixture = Fixture(
             store: store,
@@ -145,7 +146,7 @@ struct ContextMarkPartialSyncTests {
         try await markTurningPoint(
             fixture, at: 8, previousTopicName: "Middle", currentTopicName: "Last", timestamp: 200)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let threadDTOs = try await KeepTalkingMessagingActuator.turningPointMarkThreading(
                 in: fixture.contextID)(kt)
             let rows = indexed(fixture, threadDTOs)
@@ -166,7 +167,7 @@ struct ContextMarkPartialSyncTests {
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Middle", timestamp: 200)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let rows = indexed(
                 fixture, try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: fixture.contextID)(kt))
 
@@ -191,7 +192,7 @@ struct ContextMarkPartialSyncTests {
             ),
         ]
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let applied = try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
                 threadDTOs, in: fixture.contextID)(kt)
 
@@ -213,7 +214,7 @@ struct ContextMarkPartialSyncTests {
             ),
             KeepTalkingThreadDTO(startMessageID: fixture.messageIDs[5], topicName: "Second"),
         ]
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             #expect(
                 try await KeepTalkingMessagingActuator.applyTurningPointMarkThreading(
                     threadDTOs, in: fixture.contextID)(kt) == false)
@@ -248,9 +249,9 @@ struct ContextMarkPartialSyncTests {
             try await markTurningPoint(
                 node, at: 8, previousTopicName: "Middle", currentTopicName: "Last", timestamp: 200)
         }
-        try await withKeepTalkingClient(nodeA.client.context) { kt in
+        try await withKeepTalkingClient(nodeA.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
-            try await withKeepTalkingClient(nodeB.client.context) { kt in
+            try await withKeepTalkingClient(nodeB.client) { kt in
                 try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: contextID)(kt)
             }
 
@@ -266,7 +267,7 @@ struct ContextMarkPartialSyncTests {
         let fixture = try await makeFixture(total: 6, present: 0..<6)
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Second", timestamp: 100)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let threadDTOs = try await KeepTalkingMessagingActuator.turningPointMarkThreading(
                 in: fixture.contextID)(kt)
 
@@ -295,7 +296,7 @@ struct ContextMarkPartialSyncTests {
             fixture, at: 6, previousTopicName: "Considered", currentTopicName: "Latest",
             timestamp: 200)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let rows = indexed(
                 fixture, try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: fixture.contextID)(kt))
 
@@ -322,7 +323,7 @@ struct ContextMarkPartialSyncTests {
 
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Second", timestamp: 100)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let threadDTOs = try await KeepTalkingMessagingActuator.turningPointMarkThreading(
                 in: fixture.contextID)(kt)
             #expect(
@@ -340,7 +341,7 @@ struct ContextMarkPartialSyncTests {
     func unmarkedContextDerivesOneThread() async throws {
         let fixture = try await makeFixture(total: 5, present: 0..<5)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             let rows = indexed(
                 fixture, try await KeepTalkingMessagingActuator.turningPointMarkThreading(in: fixture.contextID)(kt))
 
@@ -358,7 +359,7 @@ struct ContextMarkPartialSyncTests {
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Second", timestamp: 100)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: fixture.contextID)(kt)
 
             #expect(try await resolvedRanges(fixture) == [0...2, 3...7])
@@ -374,7 +375,7 @@ struct ContextMarkPartialSyncTests {
         let fixture = try await makeFixture(total: 10, present: 0..<10)
         try await markTurningPoint(
             fixture, at: 3, previousTopicName: "First", currentTopicName: "Middle", timestamp: 100)
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingMessagingActuator.applyLocalTurningPointMarkThreading(in: fixture.contextID)(kt)
             #expect(try await resolvedRanges(fixture) == [0...2, 3...9])
 
@@ -402,7 +403,7 @@ struct ContextMarkPartialSyncTests {
         )
         try await mark.save(on: fixture.store.database)
 
-        try await withKeepTalkingClient(fixture.client.context) { kt in
+        try await withKeepTalkingClient(fixture.client) { kt in
             try await KeepTalkingMessagingActuator.consumePendingMarks(in: fixture.contextID)(kt)
 
             let saved = try #require(

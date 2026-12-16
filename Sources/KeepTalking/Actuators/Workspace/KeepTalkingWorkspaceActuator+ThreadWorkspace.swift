@@ -4,16 +4,16 @@ import Foundation
 extension KeepTalkingWorkspaceActuator {
     @KeepTalkingOperation
     private static func threadWorkspace(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for threadID: UUID
     ) async throws -> URL {
         let dir = try await kt.threadWorkspaces.workspace(for: threadID)
-        let existing = try? await KeepTalkingThreadWorkspace.query(on: kt.localStore.database)
+        let existing = try? await KeepTalkingThreadWorkspace.query(on: kt.database)
             .filter(\.$thread.$id == threadID)
             .first()
         if existing == nil {
             let row = KeepTalkingThreadWorkspace(threadID: threadID, path: dir.path)
-            try? await row.save(on: kt.localStore.database)
+            try? await row.save(on: kt.database)
         }
 
         return dir
@@ -21,7 +21,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func beginThreadWorkspaceRun(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadID: UUID
     ) async {
         await kt.threadWorkspaces.beginRun(threadID: threadID)
@@ -29,7 +29,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func endThreadWorkspaceRun(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadID: UUID
     ) async {
         await kt.threadWorkspaces.endRun(threadID: threadID)
@@ -37,22 +37,22 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func sealThreadWorkspace(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadID: UUID
     ) async {
         await kt.threadWorkspaces.seal(threadID: threadID)
-        if let row = try? await KeepTalkingThreadWorkspace.query(on: kt.localStore.database)
+        if let row = try? await KeepTalkingThreadWorkspace.query(on: kt.database)
             .filter(\.$thread.$id == threadID)
             .first()
         {
-            try? await row.delete(on: kt.localStore.database)
+            try? await row.delete(on: kt.database)
         }
     }
 
     @KeepTalkingOperation
-    private static func reapOrphanThreadWorkspaces(_ kt: KeepTalkingClientContext) async {
+    private static func reapOrphanThreadWorkspaces(_ kt: KeepTalkingClient) async {
         let rows =
-            (try? await KeepTalkingThreadWorkspace.query(on: kt.localStore.database)
+            (try? await KeepTalkingThreadWorkspace.query(on: kt.database)
                 .with(\.$thread)
                 .all()) ?? []
         var liveThreadIDs = Set<UUID>()
@@ -61,7 +61,7 @@ extension KeepTalkingWorkspaceActuator {
                 liveThreadIDs.insert(row.$thread.id)
             } else {
                 await kt.threadWorkspaces.seal(threadID: row.$thread.id)
-                try? await row.delete(on: kt.localStore.database)
+                try? await row.delete(on: kt.database)
             }
         }
         await kt.threadWorkspaces.reapOrphans(

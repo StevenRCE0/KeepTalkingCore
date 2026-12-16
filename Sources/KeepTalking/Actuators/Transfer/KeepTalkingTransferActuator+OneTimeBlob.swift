@@ -5,7 +5,7 @@ extension KeepTalkingTransferActuator {
     // MARK: - Caller-side filesystem transfer plumbing
 
     static func withStagingResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for request: KeepTalkingActionCallRequest,
         operation: (KeepTalkingActionCallRequest) async throws -> KeepTalkingActionCallResult
     ) async throws -> KeepTalkingActionCallResult {
@@ -30,7 +30,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func preparingOutgoingFilesystemTransfers(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ call: KeepTalkingActionCall,
         recipient: UUID
     ) async throws -> KeepTalkingActionCall {
@@ -59,7 +59,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func materializingIncomingFilesystemTransfers(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingActionCallResult,
         from senderNodeID: UUID,
         into directory: URL
@@ -88,7 +88,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func materializingStagedResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ result: KeepTalkingActionCallResult,
         from senderNodeID: UUID
     ) async throws -> KeepTalkingActionCallResult {
@@ -103,7 +103,7 @@ extension KeepTalkingTransferActuator {
         )
         let producedTransfers = transfers.filter { producedOTBIDs.contains($0.transferID) }
         if !producedTransfers.isEmpty {
-            await KeepTalkingIOManager(client: kt.client)
+            await KeepTalkingIOManager(client: kt)
                 .materializeProducedOTBOutputs(producedTransfers, from: senderNodeID)
         }
 
@@ -171,7 +171,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func sendOneTimeBlob(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         fileURL: URL,
         filename: String,
         mimeType: String,
@@ -201,7 +201,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func prefetchOneTimeBlobs(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for request: KeepTalkingActionCallRequest
     ) {
         guard request.targetNodeID == kt.config.node, request.callerNodeID != kt.config.node else { return }
@@ -210,7 +210,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func materializeOneTimeBlob(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ ref: KeepTalkingOneTimeBlobRef,
         from senderNodeID: UUID,
         into directory: URL,

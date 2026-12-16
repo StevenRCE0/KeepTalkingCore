@@ -4,10 +4,10 @@ import Foundation
 extension KeepTalkingMessagingActuator {
     @KeepTalkingOperation(.public)
     private static func threads(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for contextID: UUID
     ) async throws -> [KeepTalkingThread] {
-        try await KeepTalkingThread.query(on: kt.localStore.database)
+        try await KeepTalkingThread.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .sort(\.$createdAt)
             .all()
@@ -16,10 +16,10 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func ensureContextMainThread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for contextID: UUID
     ) async throws -> KeepTalkingThread {
-        let db = kt.localStore.database
+        let db = kt.database
         let live = try await liveRows(db, in: contextID)
         if live.count == 1, live[0].$startMessage.id != nil {
             return live[0]
@@ -56,10 +56,10 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func adoptHeldLiveThreadIfNeeded(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in contextID: UUID
     ) async throws {
-        let held = try await KeepTalkingThread.query(on: kt.localStore.database)
+        let held = try await KeepTalkingThread.query(on: kt.database)
             .filter(\.$context.$id == contextID)
             .filter(\.$state == .contextMain)
             .filter(\.$startMessage.$id == nil)
@@ -82,11 +82,11 @@ extension KeepTalkingMessagingActuator {
     /// The thread that owns `messageID`.
     @KeepTalkingOperation(.public)
     private static func owningThread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for messageID: UUID,
         in contextID: UUID
     ) async throws -> KeepTalkingThread? {
-        let db = kt.localStore.database
+        let db = kt.database
         guard
             let key = try await KeepTalkingMessagingActuator.messageKeys(
                 for: [messageID],
@@ -106,11 +106,11 @@ extension KeepTalkingMessagingActuator {
     /// Toggles chitter-chatter status for a message within its thread.
     @KeepTalkingOperation(.public)
     private static func toggleChitterChatter(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         messageID: UUID,
         in threadID: UUID
     ) async throws {
-        let db = kt.localStore.database
+        let db = kt.database
         guard let thread = try await KeepTalkingThread.find(threadID, on: db) else {
             return
         }
@@ -127,7 +127,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func setChitterChatter(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         messageID: UUID,
         in contextID: UUID,
         marked: Bool
@@ -142,7 +142,7 @@ extension KeepTalkingMessagingActuator {
         } else {
             thread.chitterChatter.removeAll { $0 == messageID }
         }
-        try await thread.save(on: kt.localStore.database)
+        try await thread.save(on: kt.database)
         kt.signals.threadChanges.send(contextID)
 
         return true
@@ -150,10 +150,10 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func archiveThread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadID: UUID
     ) async throws {
-        let db = kt.localStore.database
+        let db = kt.database
         guard let thread = try await KeepTalkingThread.find(threadID, on: db) else {
             return
         }
@@ -165,13 +165,13 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func deleteThread(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ threadID: UUID
     ) async throws {
         guard
             let thread = try await KeepTalkingThread.find(
                 threadID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             let startID = thread.$startMessage.id
         else {
@@ -198,7 +198,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func markTurningPoint(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         at messageID: UUID,
         previousTopicName: String? = nil,
         currentTopicName: String? = nil,
@@ -215,7 +215,7 @@ extension KeepTalkingMessagingActuator {
         guard
             let context = try await KeepTalkingContext.find(
                 contextID,
-                on: kt.localStore.database
+                on: kt.database
             )
         else {
             throw KeepTalkingClientError.missingContext(contextID)
@@ -235,7 +235,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeTurningPoint(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         at messageID: UUID,
         in contextID: UUID
     ) async throws {
@@ -252,13 +252,13 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func moveTurningPoint(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         from messageID: UUID,
         to newMessageID: UUID,
         in contextID: UUID
     ) async throws {
         guard messageID != newMessageID else { return }
-        let db = kt.localStore.database
+        let db = kt.database
         let threading = try await turningPointThreading(in: contextID)(kt)
         guard
             let from = threading.position[messageID],

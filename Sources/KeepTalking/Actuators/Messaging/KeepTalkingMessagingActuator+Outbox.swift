@@ -6,7 +6,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func enqueueOutboxEntry(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextMessage: KeepTalkingContextMessage,
         context: KeepTalkingContext
     ) async {
@@ -15,7 +15,7 @@ extension KeepTalkingMessagingActuator {
                 contextMessage: contextMessage,
                 context: context
             )
-            try await entry.create(on: kt.localStore.database)
+            try await entry.create(on: kt.database)
         } catch {
             kt.onLog?(
                 "[outbox] failed enqueueing entry messageID=\((try? contextMessage.requireID().uuidString.lowercased()) ?? "?") error=\(error.localizedDescription)"
@@ -25,11 +25,11 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func clearOutboxEntry(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         contextMessageID: UUID
     ) async {
         do {
-            try await KeepTalkingOutboxEntry.query(on: kt.localStore.database)
+            try await KeepTalkingOutboxEntry.query(on: kt.database)
                 .filter(\.$contextMessage.$id, .equal, contextMessageID)
                 .delete()
         } catch {
@@ -42,10 +42,10 @@ extension KeepTalkingMessagingActuator {
     // MARK: - Drain
 
     @KeepTalkingOperation
-    private static func drainOutbox(_ kt: KeepTalkingClientContext) async {
+    private static func drainOutbox(_ kt: KeepTalkingClient) async {
         let rows: [KeepTalkingOutboxEntry]
         do {
-            rows = try await KeepTalkingOutboxEntry.query(on: kt.localStore.database)
+            rows = try await KeepTalkingOutboxEntry.query(on: kt.database)
                 .sort(\.$createdAt, .ascending)
                 .all()
         } catch {
@@ -82,20 +82,20 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func redeliverOutboxEntry(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         messageID: UUID
     ) async throws {
         guard
             let message = try await KeepTalkingContextMessage.find(
                 messageID,
-                on: kt.localStore.database
+                on: kt.database
             )
         else {
             throw KeepTalkingOutboxError.messageNotFound(messageID)
         }
         try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
 
-        try await message.$attachments.load(on: kt.localStore.database)
+        try await message.$attachments.load(on: kt.database)
         for attachment in message.attachments {
             guard let dto = KeepTalkingContextAttachmentDTO(attachment) else {
                 continue

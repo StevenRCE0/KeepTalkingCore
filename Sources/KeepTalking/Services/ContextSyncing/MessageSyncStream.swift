@@ -131,21 +131,21 @@ extension KeepTalkingSyncActuator {
     /// caller's task.
     @KeepTalkingOperation
     private static func contextSyncSnapshot(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for context: UUID
     ) async throws -> KeepTalkingContextSyncSnapshot {
-        try await KeepTalkingContextScanQueue.shared.run(for: kt.client, context: context) {
+        try await KeepTalkingContextScanQueue.shared.run(for: kt, context: context) {
             try await buildContextSyncSnapshot(kt, for: context)
         }
     }
 
     private static func buildContextSyncSnapshot(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for context: UUID
     ) async throws -> KeepTalkingContextSyncSnapshot {
-        let database = kt.localStore.database
+        let database = kt.database
 
-        return try await withKeepTalkingClient(kt.context) { kt in
+        return try await withKeepTalkingClient(kt) { kt in
             _ = try await KeepTalkingContextActuator.requireContext(context)(database)
             let chunkSize = kt.config.contextSyncChunkSize
             let messages = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {

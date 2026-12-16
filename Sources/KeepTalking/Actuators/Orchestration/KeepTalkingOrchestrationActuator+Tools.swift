@@ -11,7 +11,7 @@ extension KeepTalkingOrchestrationActuator {
         let pluginResourcesEnabled: Bool
 
         init(
-            _ kt: KeepTalkingClientContext,
+            _ kt: KeepTalkingClient,
             runtimeCatalog: KeepTalkingActionRuntimeCatalog,
             supportsToolCalling: Bool
         ) {
@@ -40,7 +40,7 @@ extension KeepTalkingOrchestrationActuator {
     /// respecting model capabilities and client-level tool toggles.
     @KeepTalkingOperation
     private static func registeredTools(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         supportsToolCalling: Bool
     ) -> [KeepTalkingActionToolDefinition] {

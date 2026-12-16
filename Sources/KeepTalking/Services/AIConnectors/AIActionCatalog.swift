@@ -127,7 +127,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func resolveActionRuntimeCatalog(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in context: KeepTalkingContext
     ) async throws -> KeepTalkingActionRuntimeCatalog {
         let cacheKey = KeepTalkingAICatalogCacheKey(
@@ -145,7 +145,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func buildActionRuntimeCatalog(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         in context: KeepTalkingContext
     ) async throws -> KeepTalkingActionRuntimeCatalog {
         var definitionsByName: [String: KeepTalkingActionToolDefinition] = [:]
@@ -155,23 +155,23 @@ extension KeepTalkingOrchestrationActuator {
         var remoteActionCreationEntries: [KeepTalkingActionCreationCatalogEntry] = []
         let lazyRegistry = KeepTalkingLazyToolRegistry()
 
-        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt.context)
+        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
 
-        let localActions = try await selfNode.$actions.query(on: kt.localStore.database).all()
+        let localActions = try await selfNode.$actions.query(on: kt.database).all()
         let authorizedLocalActions = try await KeepTalkingActionsActuator.grantedActions(
             localActions,
             for: selfNode,
             context: context
-        )(kt.context)
+        )(kt)
 
-        let storedRemoteActions = try await KeepTalkingAction.query(on: kt.localStore.database)
+        let storedRemoteActions = try await KeepTalkingAction.query(on: kt.database)
             .filter(\.$node.$id, .notEqual, kt.config.node)
             .all()
         let grantedRemoteActions = try await KeepTalkingActionsActuator.grantedActions(
             storedRemoteActions,
             for: selfNode,
             context: context
-        )(kt.context)
+        )(kt)
         var remoteActions: [KeepTalkingAction] = []
         remoteActions.reserveCapacity(grantedRemoteActions.count)
         for action in grantedRemoteActions {
@@ -428,7 +428,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func shouldInjectActionIntoCatalog(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ action: KeepTalkingAction,
         ownerNodeID: UUID
     ) async throws -> Bool {
@@ -437,8 +437,8 @@ extension KeepTalkingOrchestrationActuator {
         }
         let deliveryNodeID = try await KeepTalkingActionsActuator.deliveryNodeID(
             forRemoteOwnerNodeID: ownerNodeID
-        )(kt.context)
-        if kt.client.isNodeReachable(deliveryNodeID) {
+        )(kt)
+        if kt.isNodeReachable(deliveryNodeID) {
             return true
         }
         return action.blockingAuthorisation == true
@@ -489,7 +489,7 @@ extension KeepTalkingOrchestrationActuator {
     /// The resources a local plugin action's kind declares.
     @KeepTalkingOperation
     private static func declaredResourceContracts(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         for bundle: KeepTalkingPluginBundle
     ) async -> [KeepTalkingActionResourceContract] {
         let kind = await kt.companionLink.catalogue.kind(

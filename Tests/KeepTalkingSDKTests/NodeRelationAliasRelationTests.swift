@@ -205,10 +205,11 @@ struct NodeRelationAliasRelationTests {
                 contextID: try context.requireID(),
                 node: try owner.requireID()
             ),
-            localStore: store
+            identity: KeepTalkingIdentity(node: try owner.requireID(), localStore: store),
+            transport: .unavailable
         )
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             #expect(
                 try await KeepTalkingActionsActuator.allowedActionScope(
                     node: recipient,

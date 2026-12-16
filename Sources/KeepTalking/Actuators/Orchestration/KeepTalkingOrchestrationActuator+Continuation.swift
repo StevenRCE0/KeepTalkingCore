@@ -49,7 +49,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingAgentTurnContinuationResponse(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ response: KeepTalkingAgentTurnContinuationResponse
     ) async {
         guard response.originNodeID == kt.config.node else { return }
@@ -65,12 +65,12 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func updateContinuationMessageState(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         continuationMessageID: UUID,
         state: KeepTalkingContextMessage.AgentTurnContinuationState
     ) async {
         guard
-            let message = try? await KeepTalkingContextMessage.query(on: kt.localStore.database)
+            let message = try? await KeepTalkingContextMessage.query(on: kt.database)
                 .filter(\.$id, .equal, continuationMessageID)
                 .first(),
             case .agentTurnContinuation(
@@ -85,7 +85,7 @@ extension KeepTalkingOrchestrationActuator {
             encryptedPayload: encryptedPayload,
             state: state
         )
-        try? await message.save(on: kt.localStore.database)
+        try? await message.save(on: kt.database)
         kt.signals.envelopes.send(message)
     }
 
@@ -93,13 +93,13 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func cancelStaleContinuations(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         agentTurnID: UUID,
         in contextID: UUID
     ) async {
         guard
             let messages = try? await KeepTalkingContextMessage.query(
-                on: kt.localStore.database
+                on: kt.database
             )
             .filter(\.$agentTurnID, .equal, agentTurnID)
             .all()
@@ -122,16 +122,16 @@ extension KeepTalkingOrchestrationActuator {
                 encryptedPayload: encryptedPayload,
                 state: .cancelled
             )
-            try? await message.save(on: kt.localStore.database)
+            try? await message.save(on: kt.database)
             try? KeepTalkingTransferActuator.sendEnvelope(message)(kt)
         }
     }
 
     @KeepTalkingOperation(.public)
-    private static func reconcileStaleContinuations(_ kt: KeepTalkingClientContext) async {
+    private static func reconcileStaleContinuations(_ kt: KeepTalkingClient) async {
         guard
             let messages = try? await KeepTalkingContextMessage.query(
-                on: kt.localStore.database
+                on: kt.database
             )
             .all()
         else { return }
@@ -168,7 +168,7 @@ extension KeepTalkingOrchestrationActuator {
                 encryptedPayload: encryptedPayload,
                 state: .cancelled
             )
-            try? await message.save(on: kt.localStore.database)
+            try? await message.save(on: kt.database)
             try? KeepTalkingTransferActuator.sendEnvelope(message)(kt)
         }
     }
@@ -177,7 +177,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func respondToAgentTurnContinuation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         continuationMessageID: UUID,
         agentTurnID: UUID,
         originNodeID: UUID,
@@ -227,12 +227,12 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation(.public)
     private static func fulfilAgentTurnContinuation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         continuationMessageID: UUID
     ) async throws {
         guard
             let message = try await KeepTalkingContextMessage.query(
-                on: kt.localStore.database
+                on: kt.database
             )
             .filter(\.$id, .equal, continuationMessageID)
             .first(),
@@ -303,19 +303,19 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func expireContinuation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         continuationID: UUID,
         agentTurnID: UUID,
         contextID: UUID,
         targetNodeID: UUID
     ) async {
         guard
-            let message = try? await KeepTalkingContextMessage.find(continuationID, on: kt.localStore.database),
+            let message = try? await KeepTalkingContextMessage.find(continuationID, on: kt.database),
             case .agentTurnContinuation(_, _, _, _, _, .pending) = message.type
         else { return }
 
         await updateContinuationMessageState(kt, continuationMessageID: continuationID, state: .cancelled)
-        if let expired = try? await KeepTalkingContextMessage.find(continuationID, on: kt.localStore.database) {
+        if let expired = try? await KeepTalkingContextMessage.find(continuationID, on: kt.database) {
             try? KeepTalkingTransferActuator.sendEnvelope(expired)(kt)
         }
         kt.onLog?("[continuation] expired agentTurnID=\(agentTurnID.uuidString.lowercased())")
@@ -336,7 +336,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func suspendAgentTurnForContinuation(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         agentTurnID: UUID,
         toolCallID: String,
         actionID: UUID,
@@ -362,7 +362,7 @@ extension KeepTalkingOrchestrationActuator {
             ),
             agentTurnID: agentTurnID
         )
-        try await continuationMessage.save(on: kt.localStore.database)
+        try await continuationMessage.save(on: kt.database)
         let continuationID = try continuationMessage.requireID()
         try KeepTalkingTransferActuator.sendEnvelope(continuationMessage)(kt)
         Task {

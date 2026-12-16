@@ -48,7 +48,7 @@ struct ActionCallActivityTests {
         let executions = ActionExecutionCounter()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            runtime: KeepTalkingActionRuntime(
+            identity: KeepTalkingIdentity(
                 node: node.id!,
                 localStore: store,
                 keychain: KeepTalkingInMemoryKeychainStore(),
@@ -60,7 +60,7 @@ struct ActionCallActivityTests {
                     }
                 )
             ),
-            localStore: store
+            transport: .unavailable
         )
         let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
@@ -92,7 +92,7 @@ struct ActionCallActivityTests {
 
         // Arrives over the wire claiming to be us — impossible for a genuine
         // local call, which never leaves the node.
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingActionsActuator.handleIncomingActionCallRequest(
                 KeepTalkingActionCallRequest(
                     contextID: contextID,
@@ -119,7 +119,7 @@ struct ActionCallActivityTests {
                 contextID: try #require(context.id),
                 node: try #require(node.id)
             ),
-            runtime: KeepTalkingActionRuntime(
+            identity: KeepTalkingIdentity(
                 node: node.id!,
                 localStore: store,
                 keychain: KeepTalkingInMemoryKeychainStore(),
@@ -133,7 +133,7 @@ struct ActionCallActivityTests {
                     }
                 )
             ),
-            localStore: store
+            transport: .unavailable
         )
         let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
@@ -171,7 +171,7 @@ struct ActionCallActivityTests {
             node: node
         )(store.database)
 
-        try await withKeepTalkingClient(client.context) { kt in
+        try await withKeepTalkingClient(client) { kt in
             let firstResult = try await KeepTalkingActionsActuator.dispatchActionCall(
                 actionOwner: nodeID,
                 call: KeepTalkingActionCall(action: actionID),
@@ -221,13 +221,14 @@ struct ActionCallActivityTests {
                 contextID: try #require(context.id),
                 node: selfNodeID
             ),
-            localStore: try await KeepTalkingInMemoryStore.make()
+            identity: KeepTalkingIdentity(node: selfNodeID, localStore: try await KeepTalkingInMemoryStore.make()),
+            transport: .unavailable
         )
         let recorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { recorder.record($0) }
         client.disconnect()
 
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             do {
                 _ = try await KeepTalkingActionsActuator.dispatchActionCall(
                     actionOwner: remoteNodeID,
@@ -251,12 +252,13 @@ struct ActionCallActivityTests {
         let contextID = UUID()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            localStore: try await KeepTalkingInMemoryStore.make()
+            identity: KeepTalkingIdentity(node: nodeID, localStore: try await KeepTalkingInMemoryStore.make()),
+            transport: .unavailable
         )
         let recorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { recorder.record($0) }
 
-        await withKeepTalkingClient(client.context) { kt in
+        await withKeepTalkingClient(client) { kt in
             _ = await KeepTalkingActionsActuator.executeActionCallRequest(
                 KeepTalkingActionCallRequest(
                     contextID: contextID,

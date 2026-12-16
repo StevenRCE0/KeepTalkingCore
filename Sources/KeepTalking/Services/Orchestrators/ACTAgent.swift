@@ -222,7 +222,7 @@ extension KeepTalkingOrchestrationActuator {
     /// so refusing a kind here strands it with nothing else to call.
     @KeepTalkingOperation
     private static func executeRunActionToolCall(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         toolCallID: String,
         rawArguments: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -300,7 +300,7 @@ extension KeepTalkingOrchestrationActuator {
             if let contextID = try? context.requireID(),
                 let attachments = try? await contextAttachments(
                     in: contextID
-                )(kt.localStore.database)
+                )(kt.database)
             {
                 ids = attachments.compactMap(\.id)
             }
@@ -461,7 +461,7 @@ extension KeepTalkingOrchestrationActuator {
     // MARK: - Mini-loop
 
     private static func runACTMiniLoop(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         task: String,
@@ -503,7 +503,7 @@ extension KeepTalkingOrchestrationActuator {
         }
 
         let contextID = (try? context.requireID())?.uuidString.lowercased() ?? "unknown"
-        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.localStore.database)
+        let aliasLookup = try await KeepTalkingNodesActuator.aliasLookup()(kt.database)
         let skillNameByActionID = skillNamesByActionID(
             routesByFunctionName: runtimeCatalog.routesByFunctionName
         )
@@ -581,7 +581,7 @@ extension KeepTalkingOrchestrationActuator {
             var nativeExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])? = nil
             if actConnector.capabilities.executesToolsNatively {
                 nativeExecutor = { [kt] (calls: [AIToolCall]) async throws -> [AIMessage] in
-                    try await withKeepTalkingClient(kt.context) { kt in
+                    try await withKeepTalkingClient(kt) { kt in
                         let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
                         if let last = finishCalls.last {
                             finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
@@ -774,7 +774,7 @@ extension KeepTalkingOrchestrationActuator {
     /// Each line carries the canonical `KT_<KIND>_<HEX>` handle and, when
     /// resolvable, the filename. Returns "" when no handles were relayed.
     private static func describeDelegatedInputResources(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ handles: [(kind: KTResourceManifest.Kind?, id: UUID)],
         kind: KeepTalkingActionStub.Kind,
         in context: KeepTalkingContext
@@ -792,7 +792,7 @@ extension KeepTalkingOrchestrationActuator {
                     (try? await contextAttachment(
                         handle.id,
                         in: contextID
-                    )(kt.localStore.database))?.filename
+                    )(kt.database))?.filename
             }
             if name == nil, handle.kind == .otb || handle.kind == nil {
                 name = await kt.stagedFileStore.file(
@@ -824,7 +824,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func resolvedACTAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -909,7 +909,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func resolvedACTMCPAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -927,7 +927,7 @@ extension KeepTalkingOrchestrationActuator {
         guard
             let action = try await KeepTalkingAction.find(
                 actionID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             case .mcpBundle(let bundle) = action.payload
         else {
@@ -1009,7 +1009,7 @@ extension KeepTalkingOrchestrationActuator {
     /// demand, from the node that actually holds the plugin: the `pluginKind`
     /// twin of the `mcpTools` query.
     private static func resolvedACTPluginAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1032,7 +1032,7 @@ extension KeepTalkingOrchestrationActuator {
         guard
             let action = try await KeepTalkingAction.find(
                 actionID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             case .plugin(let bundle) = action.payload
         else {
@@ -1108,7 +1108,7 @@ extension KeepTalkingOrchestrationActuator {
     /// failing the run; if it is not, name the plugin so the agent can tell
     /// the user what to start.
     private static func hydratedLocalPluginAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -1117,7 +1117,7 @@ extension KeepTalkingOrchestrationActuator {
         guard
             let action = try await KeepTalkingAction.find(
                 actionID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             case .plugin(let bundle) = action.payload
         else {
@@ -1170,7 +1170,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func cacheACTHydratedDefinitions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         _ definitions: [KeepTalkingActionToolDefinition],
         for actionID: UUID,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog
@@ -1197,18 +1197,18 @@ extension KeepTalkingOrchestrationActuator {
         if !toolNames.isEmpty,
             let action = try? await KeepTalkingAction.find(
                 actionID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             case .mcpBundle(var bundle) = action.payload
         {
             bundle.cachedTools = toolNames.sorted()
             action.payload = .mcpBundle(bundle)
-            try? await action.save(on: kt.localStore.database)
+            try? await action.save(on: kt.database)
         }
     }
 
     private static func resolvedACTSkillAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1218,7 +1218,7 @@ extension KeepTalkingOrchestrationActuator {
             guard
                 let action = try await KeepTalkingAction.find(
                     actionID,
-                    on: kt.localStore.database
+                    on: kt.database
                 ),
                 case .skill(let bundle) = action.payload
             else {
@@ -1275,7 +1275,7 @@ extension KeepTalkingOrchestrationActuator {
 
         let remoteAction = try await KeepTalkingAction.find(
             actionID,
-            on: kt.localStore.database
+            on: kt.database
         )
         actLog(
             kt,
@@ -1376,7 +1376,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func cacheACTSkillDefinitions(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         actionToolDef: KeepTalkingActionToolDefinition,
         metadataToolDef: KeepTalkingActionToolDefinition,
@@ -1407,7 +1407,7 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     private static func resolvedACTFilesystemAction(
-        _ kt: KeepTalkingClientContext,
+        _ kt: KeepTalkingClient,
         actionID: UUID,
         stub: KeepTalkingActionStub,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
@@ -1422,7 +1422,7 @@ extension KeepTalkingOrchestrationActuator {
         guard
             let action = try await KeepTalkingAction.find(
                 actionID,
-                on: kt.localStore.database
+                on: kt.database
             ),
             case .filesystem(let bundle) = action.payload
         else {
@@ -1503,7 +1503,7 @@ extension KeepTalkingOrchestrationActuator {
         return clipped(payloads.joined(separator: " | "), maxCharacters: 320)
     }
 
-    private static func actLog(_ kt: KeepTalkingClientContext, _ message: String) {
+    private static func actLog(_ kt: KeepTalkingClient, _ message: String) {
         kt.onLog?("[ACT] \(message)")
     }
 
