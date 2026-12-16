@@ -236,24 +236,6 @@ struct ClientLifecycleSignalTests {
         #expect(fixture.client.lifecycle.current.phase == .idle)
     }
 
-    @Test("refreshing the transport folds in the live status")
-    func refreshTransport() async throws {
-        let fixture = try await makeFixture()
-        fixture.client.refreshTransport()
-        await fixture.lifecycle.settle()
-        #expect(fixture.lifecycle.snapshot.count == 1)
-
-        try await fixture.client.connect()
-        await fixture.lifecycle.waitForCount(3)
-        let attachment = try #require(fixture.attachment)
-
-        let degraded = KeepTalkingTransportStatus(state: .degraded, path: .relay)
-        attachment.drift(to: degraded)
-        fixture.client.refreshTransport()
-        #expect(fixture.client.lifecycle.current.transport == degraded)
-        fixture.client.disconnect()
-    }
-
     @Test("presence follows the room's online list and disconnect")
     func presence() async throws {
         let fixture = try await makeFixture()

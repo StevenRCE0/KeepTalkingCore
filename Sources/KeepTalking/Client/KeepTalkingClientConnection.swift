@@ -318,13 +318,6 @@ final class KeepTalkingClientConnection: Sendable {
         }
     }
 
-    /// Re-reads the room after the process was suspended, when its status
-    /// may have moved with no event to say so.
-    func refreshTransport() {
-        guard let attachment = state.withLockedValue({ $0.isConnected ? $0.attachment : nil }) else { return }
-        noteTransportStatus(attachment.status())
-    }
-
     // MARK: - Connect / disconnect
 
     /// Attaches the context to the process-wide transport and persists local

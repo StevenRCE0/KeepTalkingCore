@@ -601,12 +601,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         connection.transportStatus()
     }
 
-    /// Call when the app returns to the foreground: folds the room's live
-    /// status into `lifecycle`. Does nothing unless connected.
-    public func refreshTransport() {
-        connection.refreshTransport()
-    }
-
     func isConnectionActive(_ generation: UInt64) -> Bool {
         connection.isConnectionActive(generation)
     }
