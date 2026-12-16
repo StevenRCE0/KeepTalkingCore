@@ -210,6 +210,11 @@ final class ActionCallStateCoordinator: Sendable {
         }
     }
 
+    /// The host's own stop: no caller to check.
+    func stopIncoming(requestID: UUID) {
+        state.withLockedValue { $0.inFlightIncoming[requestID] }?.cancel()
+    }
+
     // MARK: - Incoming approval
 
     func openApproval(requestID: UUID, parameters: [String: String] = [:]) {

@@ -23,7 +23,14 @@ extension KeepTalkingBlobContext {
     public var blobStore: KeepTalkingBlobStore { identity.blobStore }
 }
 
-extension KeepTalkingIdentity: KeepTalkingOperationContext {
+/// For operations that reach the running actions.
+public protocol KeepTalkingActionContext: KeepTalkingOperationContext {}
+
+extension KeepTalkingActionContext {
+    public var runtime: KeepTalkingActionRuntime { identity.runtime }
+}
+
+extension KeepTalkingIdentity: KeepTalkingBlobContext, KeepTalkingActionContext {
     public var identity: KeepTalkingIdentity { self }
 }
 
@@ -51,7 +58,7 @@ public func withKeepTalkingClient<T>(
     try body(client)
 }
 
-extension KeepTalkingClient: KeepTalkingConversationContext, KeepTalkingBlobContext {
+extension KeepTalkingClient: KeepTalkingConversationContext, KeepTalkingBlobContext, KeepTalkingActionContext {
     public var contextID: UUID { config.contextID }
 
     public func send(_ envelope: any KeepTalkingEnvelope) throws {

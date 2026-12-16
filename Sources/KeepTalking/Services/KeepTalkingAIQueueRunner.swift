@@ -53,6 +53,7 @@ actor KeepTalkingAIQueueRunner {
     private var runs: [UUID: Run] = [:]
     private var observers: [UUID: [AsyncStream<KeepTalkingAIQueueEvent>.Continuation]] = [:]
     private var working = 0
+    private let createdAt = Date()
 
     var isIdle: Bool { working == 0 }
 
@@ -65,6 +66,8 @@ actor KeepTalkingAIQueueRunner {
                 KeepTalkingAIQueueEntry.self, from: [.running, .parked], to: .interrupted)(kt)
             try? await KeepTalkingQueueActuator.recover(
                 KeepTalkingOutboxEntry.self, from: [.running], to: .waiting)(kt)
+            try? await KeepTalkingQueueActuator.clear(
+                KeepTalkingExecutionQueueEntry.self, createdBefore: createdAt)(kt)
         }
         await startWaiting(in: kt)
     }

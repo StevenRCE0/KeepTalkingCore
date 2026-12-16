@@ -327,6 +327,52 @@ struct PeerClientTests {
         await bob.stop()
     }
 
+    @Test("a running call is a row on both devices until it ends, and the host can stop it")
+    func executionQueueOnBothSides() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(
+            on: sfu,
+            primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                callAction: { _, _, _, _ in
+                    try await Task.sleep(for: .seconds(30))
+                    return KeepTalkingPrimitiveActionResponse(text: "opened")
+                }
+            )
+        )
+        try await alice.trust(bob)
+        try await bob.trust(alice)
+        let contextID = UUID()
+        try await KeepTalkingContext(id: contextID).save(on: alice.store.database)
+        try await KeepTalkingContext(id: contextID).save(on: bob.store.database)
+        let action = try await Self.primitive(.openWithURL, on: bob)
+        let actionID = try action.requireID()
+        try await Self.grant(action, from: bob, to: alice.id, in: .all)
+
+        let call = Task {
+            try await KeepTalkingActionsActuator.dispatchActionCall(
+                actionOwner: bob.id,
+                call: KeepTalkingActionCall(action: actionID, arguments: ["url": .string("https://example.com")]),
+                context: KeepTalkingContext(id: contextID)
+            )(alice.executor)
+        }
+        let aliceQueue = alice.executor.identity.queues.execution
+        let bobQueue = bob.executor.identity.queues.execution
+        #expect(try await Self.eventually { aliceQueue.current.count == 1 && bobQueue.current.count == 1 })
+        #expect(aliceQueue.current.map(\.id) == bobQueue.current.map(\.id))
+        #expect(bobQueue.current.map(\.state) == [.running])
+        #expect(bobQueue.current.map(\.callerNodeID) == [alice.id])
+
+        let requestID = try #require(bobQueue.current.first?.id)
+        KeepTalkingExecutionQueueActuator.stop(requestID)(bob.executor.identity)
+        let result = try await call.value
+        #expect(result.isError)
+        #expect(try await Self.eventually { aliceQueue.current.isEmpty && bobQueue.current.isEmpty })
+        await alice.stop()
+        await bob.stop()
+    }
+
     @Test("a one-time blob crosses the direct link to its recipient, and only to it")
     func oneTimeBlobCrossesDirectLink() async throws {
         let sfu = FakePairSFU()

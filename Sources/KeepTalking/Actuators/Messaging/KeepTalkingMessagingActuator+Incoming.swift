@@ -52,11 +52,16 @@ extension KeepTalkingMessagingActuator {
         }
         await replaceContinuationStatesIfNeeded(kt, messages)
 
-        return try await storeIncomingMessages(
+        let applied = try await storeIncomingMessages(
             messages,
             in: contextID,
             localNodeID: kt.config.node
         )(kt.database)
+        for message in messages {
+            guard case .agentTurnContinuation(_, _, _, _, _, .pending) = message.type else { continue }
+            await KeepTalkingExecutionQueueActuator.follow(card: message)(kt)
+        }
+        return applied
     }
 
     /// The client-free part of `saveIncomingMessages`, so a process holding

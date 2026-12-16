@@ -54,7 +54,8 @@ extension KeepTalkingActionsActuator {
     ) async rethrows -> KeepTalkingActionCallResult {
         kt.signals.actionCallActivities.send(.init(request: request, phase: .began))
         do {
-            let result = try await operation()
+            let result = try await KeepTalkingExecutionQueueActuator.whileExecuting(
+                kt, request, operation: operation)
             kt.signals.actionCallActivities.send(
                 .init(
                     request: request,

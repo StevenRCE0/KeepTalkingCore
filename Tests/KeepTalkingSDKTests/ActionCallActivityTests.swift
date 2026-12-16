@@ -1,4 +1,5 @@
 import AIProxy
+import FluentKit
 import Foundation
 import Testing
 
@@ -208,7 +209,38 @@ struct ActionCallActivityTests {
             #expect(activities.map(\.phase.isEnded) == [false, true, false, true])
             #expect(Set(activities.map(\.requestID)).count == 2)
             #expect(activities.allSatisfy { $0.actionID == actionID })
+            #expect(
+                try await KeepTalkingExecutionQueueEntry.query(on: kt.database).count() == 0,
+                "a cancelled call takes its row with it")
         }
+    }
+
+    @Test("a call waiting for approval says so, and runs again once it's approved")
+    func rowFollowsItsCard() async throws {
+        let fixture = try await QueueTests.fixture()
+        let request = KeepTalkingActionCallRequest(
+            contextID: try fixture.contexts[0].requireID(),
+            callerNodeID: UUID(),
+            targetNodeID: fixture.identity.node,
+            call: KeepTalkingActionCall(action: UUID())
+        )
+        func card(_ state: KeepTalkingContextMessage.AgentTurnContinuationState) -> KeepTalkingContextMessage {
+            KeepTalkingContextMessage(
+                context: fixture.contexts[0], sender: .node(node: fixture.identity.node), content: "open",
+                type: .agentTurnContinuation(
+                    toolCallID: request.id.uuidString.lowercased(), actionID: request.call.action,
+                    targetNodeID: request.targetNodeID, kind: "open", encryptedPayload: Data(), state: state))
+        }
+        let queue = fixture.identity.queues.execution
+        await KeepTalkingExecutionQueueActuator.whileExecuting(fixture.identity, request) {
+            #expect(queue.current.map(\.state) == [.running])
+            await KeepTalkingExecutionQueueActuator.follow(card: card(.pending))(fixture.identity)
+            #expect(queue.current.map(\.state) == [.waitingForApproval])
+            await KeepTalkingExecutionQueueActuator.follow(card: card(.fulfilled))(fixture.identity)
+            #expect(queue.current.map(\.state) == [.running])
+        }
+        #expect(queue.current.isEmpty)
+        await fixture.identity.localStore.shutdown()
     }
 
     @Test("outgoing remote activity ends when delivery fails")

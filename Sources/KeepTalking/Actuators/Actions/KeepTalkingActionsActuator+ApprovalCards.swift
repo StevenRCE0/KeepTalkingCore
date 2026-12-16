@@ -44,6 +44,7 @@ extension KeepTalkingActionsActuator {
                 parameters: displayStrings(from: request.call.arguments)
             )
             try await card.save(on: kt.database)
+            await KeepTalkingExecutionQueueActuator.follow(card: card)(kt)
         } catch {
             kt.actionCallCoordinator.closeApproval(requestID: request.id)
             kt.onLog?(
@@ -175,6 +176,7 @@ extension KeepTalkingActionsActuator {
             state: state
         )
         try? await card.save(on: kt.database)
+        await KeepTalkingExecutionQueueActuator.follow(card: card)(kt)
         kt.signals.envelopes.send(card)
         publish(kt, card)
     }
