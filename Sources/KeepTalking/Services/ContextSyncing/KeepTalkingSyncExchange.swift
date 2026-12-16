@@ -11,6 +11,21 @@ public final class KeepTalkingSyncExchange: Sendable {
     let messageDeletionPages = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncMessageDeletionsPageResult>()
     let singleFlight = KeepTalkingContextSyncSingleFlight()
     private let generation = NIOLockedValueBox<UInt64?>(nil)
+    private let failures = NIOLockedValueBox<[UUID: Int]>([:])
+
+    /// How long to wait before syncing with `node` again after a failure; nil
+    /// once it failed too often in a row. The periodic sync still runs.
+    func retryDelay(after node: UUID) -> Duration? {
+        failures.withLockedValue { failures in
+            failures[node, default: 0] += 1
+            let count = failures[node, default: 1]
+            return count <= 5 ? .seconds(1 << count) : nil
+        }
+    }
+
+    func succeeded(with node: UUID) {
+        failures.withLockedValue { $0[node] = nil }
+    }
 
     func isOpen(_ generation: UInt64) -> Bool {
         self.generation.withLockedValue { $0 == generation }
@@ -18,6 +33,7 @@ public final class KeepTalkingSyncExchange: Sendable {
 
     func open(generation: UInt64) {
         self.generation.withLockedValue { $0 = generation }
+        failures.withLockedValue { $0 = [:] }
         summaries.open(generation: generation)
         messages.open(generation: generation)
         transcriptSummaries.open(generation: generation)

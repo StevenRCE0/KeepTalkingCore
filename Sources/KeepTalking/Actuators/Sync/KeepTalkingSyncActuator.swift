@@ -155,6 +155,7 @@ public enum KeepTalkingSyncActuator {
                     phase: .completed(changed: changed)
                 )
             )
+            kt.sync.succeeded(with: node)
         } catch {
             kt.debug(
                 "context sync failed peer=\(node.uuidString.lowercased()) error=\(error.localizedDescription)"
@@ -167,6 +168,22 @@ public enum KeepTalkingSyncActuator {
                     phase: .failed(error.localizedDescription)
                 )
             )
+            retrySync(kt, with: node, generation: generation)
+        }
+    }
+
+    /// A connection that just came back can lose a request, and nothing else
+    /// would ask again for minutes.
+    private static func retrySync(
+        _ kt: any KeepTalkingReceivingContext,
+        with node: UUID,
+        generation: UInt64
+    ) {
+        guard kt.sync.isOpen(generation), let delay = kt.sync.retryDelay(after: node) else { return }
+        Task { [weak kt] in
+            try? await Task.sleep(for: delay)
+            guard let kt, kt.sync.isOpen(generation), kt.onlineNodeIDs().contains(node) else { return }
+            await catchUp(with: node, generation: generation)(kt)
         }
     }
 

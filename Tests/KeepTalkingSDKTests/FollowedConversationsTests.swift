@@ -217,4 +217,28 @@ struct CatchUpQueueTests {
         for task in rest { await task.value }
         #expect(ran.snapshot == [contexts[3], contexts[0], contexts[1]])
     }
+
+    @Test("A sync that fails is tried again while the device is online")
+    func failedSyncIsRetried() async throws {
+        let fixture = try await Fixture(rooms: 1)
+        let requests = NIOLockedValueBox(0)
+        fixture.multiplexer.beforeSend = { attachment in
+            guard !attachment.presence().online.isEmpty else { return }
+            requests.withLockedValue { $0 += 1 }
+            throw KeepTalkingTransportError.noRoute
+        }
+        try await fixture.conversations.follow(fixture.contextIDs)
+        let failed = SignalRecorder<UUID>()
+        fixture.conversations.signals.contextSyncEvents.observe { event in
+            if case .failed = event.phase { failed.record(event.peerID) }
+        }
+        let room = try #require(fixture.multiplexer.attachment(for: fixture.contextIDs[0]))
+        let peer = UUID()
+        room.online([peer])
+        #expect(await eventually { failed.snapshot == [peer, peer] })
+        room.online([])
+        try await Task.sleep(for: .seconds(5))
+        #expect(failed.snapshot.count == 2)
+        fixture.conversations.close()
+    }
 }
