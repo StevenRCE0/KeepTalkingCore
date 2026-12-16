@@ -22,9 +22,9 @@ That split is the point of the design:
 
 ``KeepTalkingTransport`` is the handle a client is given. ``KeepTalkingTransport/iroh(_:)``
 wraps the process's ``KeepTalkingIrohTransportHost``. ``KeepTalkingTransport/unavailable``
-is for clients that never connect — façades that only read the store, previews, tests that
-need no network — and for visionOS, which builds without the iroh library. Connecting a
-client built on `.unavailable` throws.
+is for previews and tests that need no network, and for visionOS, which builds without the
+iroh library. Connecting a client built on `.unavailable` throws. Code that only reads the
+store needs no client at all: it uses the identity (see <doc:Architecture>).
 
 ```swift
 // Once per process.
@@ -36,8 +36,8 @@ let transport = KeepTalkingTransport.iroh(host)
 // One client per context, all attached to the same host.
 let client = KeepTalkingClient(
     config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-    transport: transport,
-    localStore: store
+    identity: identity,
+    transport: transport
 )
 try await client.connect()
 ```
@@ -79,12 +79,11 @@ attach to detach, and offers exactly this:
 
 Everything the room observes comes back as one stream of events: an envelope (with the
 node whose link carried it, when the route names one), a datagram, an incoming blob
-stream, a link to a member coming up, a member's traffic moving to another link, the room
+stream, who is online changing, a member's traffic moving to another link, the room
 becoming able to take sends, a status change, and log lines.
 
-The attachment holds no client state. Liveness, the presence heartbeat, and resync belong
-to the client (see *Liveness and presence*, below), and the client knows nothing about
-iroh. That is what lets the package test the client against a fake multiplexer with no
+The attachment holds no client state: it says who is online (see *Presence*, below), and
+what to do about it is up to the conversation, which knows nothing about iroh. That is what lets the package test the client against a fake multiplexer with no
 network at all, and test the host's decisions — whose turn it is to dial, who is a member,
 what a room's status is — as pure values with no iroh objects.
 
@@ -100,24 +99,34 @@ node's identity travels only inside sealed presence.
 
 It reaches members three ways.
 
-**The SFU.** One QUIC connection to the KeepTalking SFU (ALPN `keeptalking/sfu/2`), kept up
-best effort. A session stream carries room management: each attached room subscribes to
-its topic and announces a sealed presence blob, and the SFU answers with a snapshot of the
-room, then joins, departures, and presence. Publishes ride a stream per lane (see *Lanes*).
+**The SFU.** One QUIC connection to the KeepTalking SFU (ALPN `keeptalking/sfu/3`), kept up
+best effort. A session stream carries one list of rooms for the whole device:
+
+| Frame | Sent by | Meaning |
+|---|---|---|
+| `FOLLOW` [room, sealed presence] | Device | Deliver these rooms and show us online in them |
+| `UNFOLLOW` [room] | Device | We left these |
+| `LISTEN` room, on/off | Device | Send us this room's voice; off until asked |
+| `ROSTER` [room, members] | SFU | Who is in the rooms just followed |
+| `ONLINE` device [room, presence] | SFU | It appeared in these rooms, or changed its presence |
+| `OFFLINE` device [room] | SFU | It left these rooms, or dropped |
+
+Following thirty rooms is one frame, and so is one device dropping out of all of them.
+Publishes ride a stream per lane (see *Lanes*).
 The SFU fans a broadcast out to the room, so the sender uploads once; an envelope with a
 target goes to that one member (`PUBLISH_TO`).
 
 The host paces its publishes below the SFU's frame and byte rate limits, rather than
 losing frames it believes it sent. A write that makes no progress for 20 seconds marks the
 session dead, and the host reconnects with backoff from one to eight seconds. On every
-reconnect it re-subscribes each attached topic and holds publishes until those
-subscriptions are in, so the SFU never sees a publish for a room it has not joined.
+reconnect one `FOLLOW` carries every room again, and publishes wait until the rosters are
+in, so the SFU never sees a publish for a room we aren't in.
 
 **The peer mesh.** iroh connections between nodes (ALPN `keeptalking/peer/2`), one per
 remote endpoint however many contexts the two share. A link starts on the relay and moves
 to a direct path when hole punching works; the lower endpoint ID dials. Every link opens
-with a hello: freshly sealed presence for every context the sender has attached, which is
-how two devices learn which contexts they share without the SFU. A link whose hello opens
+with a hello: freshly sealed presence for every context the sender follows, and whether it
+is in the context's call, which is how two devices learn what they share without the SFU. A link whose hello opens
 none of our contexts is dropped, and until a link has shown that it shares one, no frame
 it sends may exceed 64 KiB.
 
@@ -240,10 +249,8 @@ the chunk's raw bytes, so file data isn't inflated by base64.
 The attachment seals the encoded packet with the room's payload key and publishes it. On
 receive it opens the payload — anything the room's key did not seal is dropped — decodes
 the packet, drops an envelope whose transport context ID names another context, and hands
-the rest to the client. There, trust handshake kinds go to the handshake, which runs before
-the sender is trusted, and everything else goes to the typed dispatch tables,
-``KeepTalkingEnvelopeHandlers`` and ``KeepTalkingEnvelopeAsyncHandlers``, which fan
-envelopes out by kind.
+the rest to the conversation. Two tables say what each kind does: one for what any
+conversation can take in, client or not, and one for what needs an open client.
 
 ### Status and statistics
 
@@ -264,9 +271,7 @@ envelopes out by kind.
 ``KeepTalkingClientLifecycle/transport`` on the lifecycle signal is the last one the room
 reported. ``KeepTalkingClient/runtimeStats()`` returns a ``KeepTalkingRuntimeStats``
 sample — envelopes and datagrams sent and received, the room's known and reachable
-members, and the bytes waiting in its queues — and
-``KeepTalkingClientSignals/transportStats`` samples it once a second and publishes it when
-it changed. See <doc:Events>.
+members, and the bytes waiting in its queues. Nothing samples it; read it when you show it.
 
 ### Recovery
 
@@ -294,40 +299,47 @@ events:
   back.
 - When a member's traffic moves to another live link — the network died under Bluetooth,
   or came back — whatever went into the old connection may be lost. The attachment reports
-  the member as rerouted, and the client resyncs with it.
+  the member as rerouted, and the conversation syncs with it. The same goes for everyone in
+  a room when the SFU session comes back.
 
-### Liveness and presence
+### Presence
 
-Liveness is the client's, not the transport's. Every 13 seconds a connected client sends a
-``KeepTalkingP2PPresencePayload`` to its room. That heartbeat is how members on the SFU,
-which have no link to us, see us at all. Any other traffic counts as well: an envelope a
-link carried from a peer, or a link to it coming up, marks the peer as seen.
+A member is online while the SFU lists it or a link reaches it. Nobody announces itself:
+the SFU says once when a device comes or goes, and a link that heard nothing for six
+seconds stops counting. Being a known member is not enough, since a Bluetooth member is
+remembered for thirty minutes after it leaves. When our own SFU session drops, its last
+roster counts for thirty seconds more; after that only linked members are online.
 
-Liveness is **edge-triggered**. A peer counts as online while it was seen within a window
-comfortably wider than three heartbeats (40 seconds), and the interesting event is the
-offline→online transition. On that edge, and only then, the client echoes its presence
-(rate-limited), publishes `online` on ``KeepTalkingClientSignals/presence``, and runs the
-node-online maintenance pass. A model that re-discovered every still-present peer each
-beat would re-fire all of that on a stable peer every thirteen seconds. A sweep every ten
-seconds publishes `offline` for peers that aged out of the window.
+Whoever appears gets our node's state, and the conversation syncs with it. A member whose
+traffic took another route gets the same sync. ``KeepTalkingClient/isNodeOnline(_:)`` and
+``KeepTalkingClient/onlineNodeIDs()`` read an open client's set;
+``KeepTalkingFollowedConversations/statuses`` has every conversation's.
 
-The node-online pass is the one dispatcher for that upkeep: broadcast local node state,
-re-announce a live voice call, sync the context with the peer, backfill transcripts while
-a call is live, drain the outbox, and recover attachments. A reroute runs the same pass
-even though liveness never saw the peer leave. And because disconnecting resets liveness,
-the next connect sees every peer come online again, which is what drives the resync after
-a reconnect.
+### Conversations without a client
 
-``KeepTalkingClient/isNodeOnline(_:)`` and ``KeepTalkingClient/onlineNodeIDs()`` read the
-current set.
+``KeepTalkingFollowedConversations`` holds a room for every conversation, for as long as
+it's followed. Clients connect through its
+``KeepTalkingFollowedConversations/transport``, so opening and closing one never touches
+the network:
+
+```
+envelope ──► client open? ──┬─ yes ──► the client
+                            └─ no ───► stored, synced and answered without one
+                                       └─ an agent turn's answer ──► opens a client
+```
+
+Without a client, messages, attachments' records, node state and invites are stored, other
+devices' sync and blob requests are answered, and unsent messages go out. Attachment files,
+threading and shared documents wait for the client.
 
 ### Context sync
 
-A connect edge is also the cue to reconcile history. On every peer-online edge, and again
-on each 30-second maintenance heartbeat for every online peer, the client runs a context
-sync against that peer. The maintenance pass is the one dispatcher for that upkeep — sync,
-transcript backfill while a call is live, attachment recovery, and the stale voice-call
-sweep — rather than logic scattered across `connect()` and the peer-connect path.
+A conversation syncs with a member when it comes online or changes route, and then every 30
+seconds while it's on screen and every five minutes otherwise. Coming online brings every
+shared conversation at once, so ``KeepTalkingCatchUpQueue`` runs one sync at a time per
+device: the conversation on screen, then the order the host gave, usually pinned and newest
+first. An unchanged conversation costs one row to check, because its summary is kept until
+`sync_revision` moves; triggers count every message and attachment change into it.
 
 Message sync is a three-phase reconcile — **summary → tail → chunk** — carried by
 ``KeepTalkingContextSyncEnvelope``. The peer's ``KeepTalkingContextSyncMetadata`` is fetched
@@ -522,13 +534,12 @@ asks again from its first missing chunk, and gives up after ten seconds without 
 - ``KeepTalkingEnvelopeKind/delivery``
 - ``KeepTalkingEnvelopeDelivery``
 - ``KeepTalkingEnvelopePacket``
-- ``KeepTalkingEnvelopeHandlers``
-- ``KeepTalkingEnvelopeAsyncHandlers``
 - ``KeepTalkingNodeStatus``
 
 ### Presence
 
-- ``KeepTalkingP2PPresencePayload``
+- ``KeepTalkingFollowedConversations``
+- ``KeepTalkingConversationStatus``
 - ``KeepTalkingClient/isNodeOnline(_:)``
 - ``KeepTalkingClient/onlineNodeIDs()``
 

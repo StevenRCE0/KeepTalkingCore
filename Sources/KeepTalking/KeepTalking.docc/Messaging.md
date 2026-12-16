@@ -69,8 +69,8 @@ secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect.
 ```swift
 try await KeepTalkingContextActuator.createContext(contextID: joinedContextID)(store.database)
 let config = existingConfig.withContextID(joinedContextID)
-let client = KeepTalkingClient(config: config, localStore: store, keychain: keychain)
-try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: joinedContextID)(client.context)
+let client = KeepTalkingClient(config: config, identity: identity, transport: transport)
+try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: joinedContextID)(client)
 try await client.connect()
 ```
 
@@ -122,7 +122,7 @@ files (`attachments:`) or blobs already present in the blob store
 (`existingBlobs:`).
 
 ```swift
-try await KeepTalkingMessagingActuator.send("Shipping the branch now.", in: context)(client.context)
+try await KeepTalkingMessagingActuator.send("Shipping the branch now.", in: context)(client)
 ```
 
 One check runs before anything is written. Content larger than
@@ -328,15 +328,15 @@ let urgent = try await KeepTalkingNodesActuator.tags(for: .context(contextID), n
 
 Every operation on an actuator is a closure over the scope it needs, and nothing runs
 until it is applied to one. Operations that only read or write rows, like every mapping
-operation, take a database; operations that send, sign or reach a peer take a
-``KeepTalkingClientContext``:
+operation, take a database; operations that send, sign or reach a peer take a context that
+has what they need, up to a whole client:
 
 ```swift
 // A host that only owns the store:
 try await KeepTalkingNodesActuator.addTag("archived", to: .thread(threadID))(store.database)
 
 // With a live client:
-try await KeepTalkingMessagingActuator.send("Archived it.", in: contextID)(client.context)
+try await KeepTalkingMessagingActuator.send("Archived it.", in: contextID)(client)
 ```
 
 Naming is not a connected-client concern, so a daemon answering "list contexts", a

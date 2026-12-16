@@ -475,7 +475,7 @@ try await KeepTalkingMessagingActuator.send(
             mimeType: "text/csv")
     ],
     in: context
-)(client.context)
+)(client)
 ```
 
 ``KeepTalkingExistingBlobReference`` describes a blob that some other process — a
@@ -495,7 +495,7 @@ try await KeepTalkingMessagingActuator.send(
             mimeType: "application/pdf")
     ],
     in: context
-)(client.context)
+)(client)
 ```
 
 The same shape is used on the way out: a primitive action reports its produced files

@@ -21,9 +21,21 @@ Two cross-cutting directories sit beside the stack rather than inside it: `Crypt
 
 ``KeepTalkingClient`` is the object a host application constructs for each conversation. One instance drives one conversation context, fixed at construction by ``KeepTalkingConfig`` — the room the client attaches to on the transport is derived from the context ID and its group secret, so moving to another context means building a fresh configuration with ``KeepTalkingConfig/withContextID(_:)`` and a second client rather than mutating the first. The one other object a host builds is the process-wide transport, once, which every client is handed (see *Transport*, below).
 
-The client owns the long-lived collaborators: the local store, the keychain, the execution managers, the blob store, and the agent coordinator. It holds the transport without owning it. It also owns the *push surface* — a set of signals (`envelopes`, `lifecycle`, `presence`, `contextSyncEvents`, `blobAvailabilityChanges`, `sideNoteChanges`, `actionCallActivities`, `agentRuns`, `voiceTranscriptLines`, and others; see <doc:Events>) through which everything asynchronous is reported. Hosts observe the client; they do not poll it.
+What every conversation of one node shares belongs to its ``KeepTalkingIdentity``: the database, the keys, the blob store, the execution managers, the queues, and who is in which call. It is cached by database path, so asking twice gives the same one, and a client is built on it.
 
-Bringing the transport up and registering local action executors are deliberately separate steps. ``KeepTalkingClient/connect()`` ensures the context row and its group secret exist, attaches the context's room on the process-wide transport, persists this node, and begins the maintenance and presence heartbeats — it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block the transport or trigger an auth prompt as a side effect of connecting. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
+Most conversations have no client at all. ``KeepTalkingFollowedConversations`` follows every one of them on the transport; a client exists only while a conversation is on screen, in a call, or has work running. An operation says what it needs through its context type, from rows to a whole client, and asking for more than a scope has does not compile:
+
+| Context | Has |
+|---|---|
+| `any Database` | Rows |
+| ``KeepTalkingOperationContext`` | The identity: database, keys, node, queues |
+| ``KeepTalkingConversationContext`` | Also a conversation and `send` |
+| ``KeepTalkingReceivingContext`` | Also what storing, syncing and answering need |
+| ``KeepTalkingClient`` | Everything |
+
+The client owns the *push surface* — a set of signals (`envelopes`, `lifecycle`, `presence`, `contextSyncEvents`, `blobAvailabilityChanges`, `sideNoteChanges`, `actionCallActivities`, `voiceTranscriptLines`, and others; see <doc:Events>) through which everything asynchronous is reported. Hosts observe the client; they do not poll it.
+
+Bringing the transport up and registering local action executors are deliberately separate steps. ``KeepTalkingClient/connect()`` ensures the context row and its group secret exist, attaches the context's room on the process-wide transport, persists this node, and begins its maintenance — it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block the transport or trigger an auth prompt as a side effect of connecting. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
 
 ### Client controllers
 
@@ -40,7 +52,7 @@ They are extensions rather than separate objects on purpose: each controller rea
 - **Executors** — ``SkillManager``, ``MCPManager``, ``PrimitiveActionManager``, ``FilesystemActionManager``, ``SemanticRetrievalActionManager``, and, on macOS, the ACP and scope managers. Each registers the action bundles it understands and exposes a `callAction` entry point.
 - **IO** — the centralised runtime I/O pipeline (see *IO is centralised*, below).
 - **Process** — sandboxed subprocess execution, seatbelt profile compilation on macOS, and per-thread execution workspaces via ``KeepTalkingThreadWorkspaceManager``.
-- **ContextSyncing, ContextLiveness, VoiceSession, SemanticStore, BlobStorage** — reconciliation, presence, call media, retrieval, and file transfer.
+- **ContextSyncing, VoiceSession, SemanticStore, BlobStorage** — reconciliation, call media, retrieval, and file transfer.
 
 Some services are protocols with no bundled implementation. ``KeepTalkingSemanticStore`` is the clearest case: the SDK defines index/update/remove/search and lets the app layer inject a vector backend, because embedding storage is a host concern.
 
@@ -100,14 +112,15 @@ let host = KeepTalkingIrohTransportHost(
 
 let config = KeepTalkingConfig(contextID: contextID, node: nodeID)
 let store = try await KeepTalkingModelStore.make()
-let client = KeepTalkingClient(config: config, transport: .iroh(host), localStore: store)
+let identity = KeepTalkingIdentity(node: nodeID, localStore: store)
+let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
 
 client.envelopes.observe { envelope in
     print(envelope.kind, envelope.kind.delivery.lane)
 }
 
 try await client.connect()
-try await KeepTalkingMessagingActuator.send("hello", in: config.contextID)(client.context)
+try await KeepTalkingMessagingActuator.send("hello", in: config.contextID)(client)
 ```
 
 What that last line sets in motion:
@@ -126,7 +139,7 @@ What that last line sets in motion:
 
 7. **Peer receive.** The remote host hands the frame to the attachment for its topic, which opens it with the room's key — anything else does not open — decodes the packet, and drops it if it names another context. There is no dedup here: a resync may well deliver a copy again, which is safe because every kind is idempotent. Everything goes to the client's handlers.
 
-8. **Dispatch and persist.** The client's envelope controller assembles a ``KeepTalkingEnvelopeAsyncHandlers`` table — messaging, node, context-sync, agent-turn continuation, voice, blob negotiation, workspace, peer invites — and dispatches on kind. The messaging handler filters out rows it already holds, saves what is new, and re-drives any attachments that arrived ahead of their parent. The host's `envelopes` signal fires only if that handler reports it actually applied something, so a redelivered message lands silently.
+8. **Dispatch and persist.** A table says what each kind does: most need no client, and the rest — workspace changes and an agent turn's answer — wait for one or open it. The messaging handler filters out rows it already holds, saves what is new, and re-drives any attachments that arrived ahead of their parent. The host's `envelopes` signal fires only if that handler reports it actually applied something, so a redelivered message lands silently.
 
 9. **Repair, if needed.** If step 6 threw, the outbox drains when the room reports it can take sends again, and again when a peer comes online — the latter through the context-maintenance dispatcher, which owns the whole node-online task set (node-state broadcast, context and transcript sync, attachment recovery, outbox drain) rather than scattering it across callbacks. A member whose traffic moved to another link runs the same pass, because whatever went into the old connection may be gone. Anything still missing is reconciled by the three-phase context sync — compare per-sender summaries, request the tail past each cursor, then repair any diverging chunk — which runs the same algorithm over messages and voice transcript lines through a shared stream abstraction, one reconcile per peer at a time. Side notes reconcile on a different shape: a digest over `(key, counter, writer, archived)` for the whole set, tombstones included, resolved by a monotonic counter with the writer's ID breaking ties, so two partitioned nodes reach the same answer without agreeing on a clock.
 
@@ -136,7 +149,7 @@ What that last line sets in motion:
 
 The client depends only on the transport-neutral seam: attach a room, send an envelope to the room or to its target peer, send a datagram, read the room's status. There is no reference in the client to SFU frames, topics, endpoint IDs, links, or Bluetooth. iroh lives entirely behind ``KeepTalkingTransport/iroh(_:)``.
 
-The division of labour follows from that. The transport reports what it sees — a link to a member came up, a member's traffic moved to another link, the room can take sends again, its status changed — and owns recovery: reconnecting the SFU, redialling links, abandoning a connection that lost every path. The client owns what only it can judge: liveness and the presence heartbeat, the offline→online edge, and the resync each edge runs. Nothing on either side polls a socket to ask whether it is alive.
+The division of labour follows from that. The transport reports what it sees — who is online, a member's traffic moved to another link, the room can take sends again, its status changed — and owns recovery: reconnecting the SFU, redialling links, abandoning a connection that lost every path. The conversation owns what to do about it: the sync each arrival or reroute runs. Nothing on either side polls a socket to ask whether it is alive.
 
 How an envelope travels stays a *declared* property rather than a scattered one. ``KeepTalkingEnvelopeKind`` answers ``KeepTalkingEnvelopeKind/delivery`` once — a lane and an idempotence claim — and every send inherits it. Adding a kind means answering those two questions in an exhaustive switch the compiler checks; it never means editing the transport.
 
@@ -219,8 +232,6 @@ The consequence for the model is one vocabulary and one path. Handles name files
 - ``KeepTalkingEnvelopeKind``
 - ``KeepTalkingEnvelopeDelivery``
 - ``KeepTalkingEnvelopePacket``
-- ``KeepTalkingEnvelopeHandlers``
-- ``KeepTalkingEnvelopeAsyncHandlers``
 
 ### Transport Layer
 

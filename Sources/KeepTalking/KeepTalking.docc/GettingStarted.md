@@ -56,39 +56,43 @@ Construction and migration are deliberately separate. Both initializers are sync
 
 From an async context, prefer the one-step factories — ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)`` and ``KeepTalkingInMemoryStore/make()`` — which construct and migrate together. ``KeepTalkingClient/makeDefaultLocalStore()`` is the async convenience that tries the SQLite store and falls back to the in-memory one when it cannot be opened.
 
-The client does not build a store for you. `localStore` is a required initializer parameter, precisely because constructing a store is async and a Swift default argument cannot `await`. Build the store first, then inject it.
+Nothing builds a store for you. `localStore` is a required parameter of the identity, precisely because constructing a store is async and a Swift default argument cannot `await`. Build the store first, then inject it.
 
 For the keychain, the client's default is ``KeepTalkingInMemoryKeychainStore`` — convenient, but it forgets every secret when the process exits, which means a context's group chat secret is regenerated on the next launch and previously encrypted traffic can no longer be decrypted. Shipping apps on Apple platforms should pass `KeepTalkingSecItemKeychainStore`, which stores items via `SecItem` and honours the consuming target's `keychain-access-groups` entitlement so an app and its extensions share one set of secrets. That type is compiled only where `Security` is importable — on Apple platforms — so on other platforms supply your own ``KeepTalkingKeychainStore`` conformance if you need durable secrets. Both stores address entries through ``KeepTalkingKeychainKey``, whose kinds are group secrets, node identity private keys, login credentials, and HTTP MCP credentials.
 
 ### Instantiating the client
 
-``KeepTalkingClient``'s initializer is **not** throwing and not `async` — only the stores you build for it can throw. Every parameter except `config` and `localStore` has a default:
+A client is built on a ``KeepTalkingIdentity``, which holds what every conversation of one node shares: the store, the keychain, the blob store and the execution managers. Its initializer, like the client's, is **not** throwing and not `async` — only the stores you build for it can throw:
 
 ```swift
-public init(
-    config: KeepTalkingConfig,
-    transport: KeepTalkingTransport = .unavailable,
-    kvService: (any KeepTalkingKVService)? = nil,
-    stdioTransportLauncher: (any MCPStdioTransportLaunching)? = DefaultMCPStdioTransportLauncher.current,
-    skillScriptExecutor: (any SkillScriptExecuting)? = DefaultSkillScriptExecutor.current,
-    primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
-    logon: UUID = UUID(),
-    localStore: any KeepTalkingLocalStore,
-    keychain: any KeepTalkingKeychainStore = KeepTalkingInMemoryKeychainStore()
-)
+let identity = KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain)
+let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
 ```
 
-Pass the process's transport as `transport`; leave it at `.unavailable` only for a client that will never connect.
+``KeepTalkingIdentity/open(node:databaseURL:keychain:primitiveRegistry:onLog:)`` opens and migrates the store too, and gives the same identity to everyone who asks for the same file. Pass `.unavailable` as the transport only for a client that will never connect.
+
+An app with many conversations follows them all and opens clients only where it needs them:
+
+```swift
+let conversations = KeepTalkingFollowedConversations(
+    identity: identity,
+    transport: .iroh(host),
+    config: { KeepTalkingConfig(contextID: $0, node: nodeID) },
+    openClient: { try await open($0) }          // connect a client for this conversation
+)
+try await conversations.follow(contextIDs)      // one update, in catch-up order
+let client = KeepTalkingClient(config: config, identity: identity, transport: conversations.transport)
+```
 
 There are no AI parameters: a client carries no connector and no model. Each AI run takes a ``KeepTalkingAgentConfiguration`` — pass one with a send, and install ``KeepTalkingClient/setAgentConfigurationProvider(_:)`` for the work the node serves on its own (a peer's call into a skill, a plugin ACT turn). Without a provider, `aiEnabled` reports `false` and such work fails with `aiNotConfigured`; messaging and transport still work. See <doc:AIAgents>.
 
 ### Connecting
 
-``KeepTalkingClient/connect()`` requires the configured context row (create it once with `KeepTalkingContextActuator.createContext(contextID:named:)`; without it `connect()` throws `missingContext`), makes sure its group secret exists, opens the context-sync request registries, attaches the context's room on the transport — starting the host if this is its first room — and persists this node. Only once all of that has succeeded does it commit the connection and start the maintenance heartbeat, the 13-second presence heartbeat, and the once-a-second statistics sampler. It throws at once when the client's transport is `.unavailable`.
+``KeepTalkingClient/connect()`` requires the configured context row (create it once with `KeepTalkingContextActuator.createContext(contextID:named:)`; without it `connect()` throws `missingContext`), makes sure its group secret exists, opens the context-sync request registries, attaches the context's room on the transport — starting the host if this is its first room — and persists this node. Only once all of that has succeeded does it commit the connection and start its maintenance. It throws at once when the client's transport is `.unavailable`.
 
 Attaching does not wait for peers. `connect()` returns as soon as the room exists on the transport; whether anyone is reachable yet is the room's status, read with ``KeepTalkingClient/transportStatus()`` or from the `lifecycle` signal (see <doc:Events>). A message sent before any route exists stays on the outbox and goes out when the room reports it can take sends.
 
-Two pieces of work deliberately run *after* `connect()` returns, on a post-connect task: the initial `.connected` maintenance pass (which broadcasts local node state and reconciles stale agent-turn continuations) and, if a ``KeepTalkingKVService`` was supplied, registering this node's ID with it. Neither can fail the connection — a KV registration error is logged, not thrown — so a reachable transport is never held hostage by a slow or broken discovery backend.
+Two pieces of work deliberately run *after* `connect()` returns, on a post-connect task: the initial maintenance pass (which threads what arrived while there was no client and reconciles stale agent-turn continuations) and, if a ``KeepTalkingKVService`` was supplied, registering this node's ID with it. Neither can fail the connection — a KV registration error is logged, not thrown — so a reachable transport is never held hostage by a slow or broken discovery backend.
 
 `connect()` is guarded against overlap. A second call while one is already in flight, or while the client is connected, throws `KeepTalkingClientError.alreadyConnected` rather than racing.
 
@@ -140,26 +144,22 @@ let config = KeepTalkingConfig(
     node: UUID(uuidString: "2B2F4C53-13E7-4A0A-A1FB-FA460279EEA9")!
 )
 
-// 4. The client. The initializer does not throw, and `localStore` is required.
-let client = KeepTalkingClient(
-    config: config,
-    transport: .iroh(host),
-    localStore: store,
-    keychain: keychain
-)
+// 4. The identity, shared by every conversation, and a client for this one.
+let identity = KeepTalkingIdentity(node: config.node, localStore: store, keychain: keychain)
+let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
 client.log.observe { line in print(line) }
 
 // 5. Create the context and mint its group chat secret.
 let context = try await KeepTalkingContextActuator.createContext(
     contextID: config.contextID, named: "First context"
 )(store.database)
-try await KeepTalkingNodesActuator.ensureGroupChatSecret(for: config.contextID)(client.context)
+try await KeepTalkingNodesActuator.ensureGroupChatSecret(for: config.contextID)(client)
 
 // 6. Attach the context's room to the transport.
 try await client.connect()
 
 // 7. Send a message.
-try await KeepTalkingMessagingActuator.send("Hello from my first node.", in: context)(client.context)
+try await KeepTalkingMessagingActuator.send("Hello from my first node.", in: context)(client)
 
 // 8. Shut down: detach, stop the transport, then drain the store.
 client.disconnect()
@@ -170,9 +170,9 @@ await store.shutdown()
 To join a context this node did not create, replace steps 5 to 7 with the shared secret you received out of band. Install it before connecting, so the client attaches to the context's room the first time:
 
 ```swift
-try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: config.contextID)(client.context)
+try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: config.contextID)(client)
 try await client.connect()
-try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)(client.context)
+try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)(client)
 ```
 
 ## Where to go next

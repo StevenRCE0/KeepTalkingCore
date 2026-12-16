@@ -14,8 +14,7 @@ and treat the signals as the only supported way to learn that something changed.
 Every signal is a stored member of one box, ``KeepTalkingClientSignals``, reachable
 as ``KeepTalkingClient/signals``. The client is `@dynamicMemberLookup` over that box, so
 `client.envelopes` and `client.signals.envelopes` are the same handle; use whichever
-reads better. Components that *produce* a signal — the connection, the agent
-coordinator, the voice-call presence registry — are handed the box's handle at init
+reads better. Components that *produce* a signal, like the connection, are handed the box's handle at init
 and only write it. Ownership is the client's; a signal is always the client
 instance's view, never a hook on the component that happens to emit it.
 
@@ -159,7 +158,7 @@ through its scope, `kt.signals`:
 ```swift
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation(.public)
-    private static func updateSideNote(_ kt: KeepTalkingClientContext, in contextID: UUID, …) async throws {
+    private static func updateSideNote(_ kt: any KeepTalkingReceivingContext, in contextID: UUID, …) async throws {
         try await kt.localStore.write(…)            // do the work first
         kt.signals.sideNoteChanges.send(contextID)  // then tell the world
     }
@@ -168,8 +167,7 @@ extension KeepTalkingNodesActuator {
 
 `send` is a synchronous, non-blocking yield: a producer may call it while holding its
 own locks, and no handler will ever re-enter it. State signals add a dedupe variant,
-`send(ifChanged:)`, for `Equatable` values such as
-``KeepTalkingClientSignals/transportStats``.
+`send(ifChanged:)`, for `Equatable` values.
 
 ### Adding a signal
 
@@ -200,8 +198,7 @@ final class SummaryEngine {
 self.summaryEngine = SummaryEngine(refreshes: signals.summaryRefreshes)
 ```
 
-That is exactly how the connection, the agent coordinator (`AgentCoordinator(runs:)`)
-and the presence registry (`KeepTalkingVoiceCallPresenceRegistry(changes:)`) are wired.
+That is exactly how the connection is wired.
 
 ### Testing
 
@@ -215,7 +212,7 @@ func sideNotePing() async throws {
     let pings = SignalRecorder<UUID>()
     client.sideNoteChanges.observe { pings.record($0) }
 
-    try await KeepTalkingNodesActuator.updateSideNote(in: contextID, …)(client.context)
+    try await KeepTalkingNodesActuator.updateSideNote(in: contextID, …)(client)
 
     await pings.waitForCount(1)
     #expect(pings.snapshot == [contextID])
@@ -271,19 +268,8 @@ lifecycle only reports what it sees. See <doc:Transport>.
 
 ``KeepTalkingClientSignals/presence`` is a state signal of ``KeepTalkingClientPresence``: the
 set of reachable remote peers and the ``KeepTalkingClientPresence/change`` that
-produced it. `online` follows the client's reachability edge immediately — the first
-presence heartbeat, envelope, or link from a peer after a gap; `offline`
-comes from a sweep that runs every ten seconds while connected and diffs the liveness
-window, so a peer that stopped announcing is reported within the 40-second window plus
-one sweep. Teardown publishes `reset` with an empty set.
-
-### transportStats
-
-``KeepTalkingClientSignals/transportStats`` is a state signal of ``KeepTalkingRuntimeStats``,
-sampled once a second while connected and published only when the sample changed: the
-room's envelope and datagram counters, its known and reachable members, the bytes
-waiting in its queues, and its status. It replaces polling
-``KeepTalkingClient/runtimeStats()`` from a UI timer, and resets to zero on disconnect.
+produced it. Both edges come from the transport, which knows who the SFU lists and whom a
+link reaches. Teardown publishes `reset` with an empty set.
 
 ### executorRegistration
 
@@ -305,16 +291,24 @@ continuation message whose state moved. Every payload is `Sendable`. Blob negoti
 never appears here; its outcome is reported through
 ``KeepTalkingClientSignals/blobAvailabilityChanges``.
 
-## Agent runs
+## Queues
 
-- ``KeepTalkingClientSignals/agentRuns`` — a state signal with the flat list of
-  ``KeepTalkingAgentRunSnapshot`` values, republished on every coordinator transition.
-- ``KeepTalkingClientSignals/agentRunCompletions`` — one ``KeepTalkingAgentRunCompletion``
-  per finished run, carrying the error's description on failure.
-- ``KeepTalkingClientSignals/agentTurnSuspensions`` and ``KeepTalkingClientSignals/agentTurnResumptions``
-  — a turn parked on an out-of-band continuation, and the same turn running again. A
-  non-blocking driver (the voice bridge) acknowledges and detaches on the first and
-  flips its UI back on the second.
+What is waiting or running belongs to the identity, not to a client, and lives in the
+database. ``KeepTalkingQueues`` on ``KeepTalkingIdentity/queues`` has a state signal per
+table, republished after every change:
+
+- the AI queue — ``KeepTalkingAgentRunSnapshot`` per prompt;
+- the execution queue — a ``KeepTalkingExecutionQueueEntry/Snapshot`` per action call this
+  device runs or waits for. ``KeepTalkingPeerSignals/ownedDeviceExecutions`` has what the
+  user's other devices run.
+
+## Conversations without a client
+
+``KeepTalkingFollowedConversations`` has a box of its own,
+``KeepTalkingFollowedConversations/signals``, with the same signals for whatever arrives
+while a conversation has no client. Bind it once with the handlers you bind to clients.
+``KeepTalkingFollowedConversations/statuses`` says how every conversation is doing, and
+``KeepTalkingFollowedConversations/arrivals`` who just came online where.
 
 ## Threads, mappings, and notes
 
@@ -345,6 +339,7 @@ source of truth.
 
 - ``KeepTalkingClientSignals/contextSyncEvents`` — ``KeepTalkingContextSyncEvent`` values
   (`started`, `messagesApplied`, `completed`, `failed`) correlated by `syncID`.
+  `completed` says whether the sync changed anything; reload only if it did.
 - ``KeepTalkingClientSignals/blobAvailabilityChanges`` — a blob became ready, went missing,
   or crossed a visible receive-progress step.
 
@@ -352,8 +347,8 @@ source of truth.
 
 - ``KeepTalkingClientSignals/voiceTranscriptLines`` — every persisted transcript line, own
   mic or a peer's, as the `Sendable` envelope payload.
-- ``KeepTalkingClientSignals/voiceCallPresenceByContext`` — active call participants per
-  context, backing ``KeepTalkingClient/voiceCallPresence``.
+- ``KeepTalkingIdentity/voiceCallPresence`` — active call participants in every conversation,
+  open or not.
 
 ## Diagnostics
 
@@ -382,7 +377,6 @@ handed the same sink at init, so nothing has to be forwarded by hand.
 - ``KeepTalkingTransportStatus``
 - ``KeepTalkingClientSignals/presence``
 - ``KeepTalkingClientPresence``
-- ``KeepTalkingClientSignals/transportStats``
 - ``KeepTalkingClientSignals/executorRegistration``
 - ``KeepTalkingExecutorRegistration``
 
@@ -392,11 +386,9 @@ handed the same sink at init, so nothing has to be forwarded by hand.
 
 ### Agent runs
 
-- ``KeepTalkingClientSignals/agentRuns``
-- ``KeepTalkingClientSignals/agentRunCompletions``
-- ``KeepTalkingAgentRunCompletion``
-- ``KeepTalkingClientSignals/agentTurnSuspensions``
-- ``KeepTalkingClientSignals/agentTurnResumptions``
+- ``KeepTalkingQueues``
+- ``KeepTalkingAgentRunSnapshot``
+- ``KeepTalkingExecutionQueueEntry``
 
 ### Threads, mappings, and notes
 
@@ -421,7 +413,7 @@ handed the same sink at init, so nothing has to be forwarded by hand.
 ### Voice
 
 - ``KeepTalkingClientSignals/voiceTranscriptLines``
-- ``KeepTalkingClientSignals/voiceCallPresenceByContext``
+- ``KeepTalkingVoiceCallPresenceRegistry``
 
 ### Diagnostics
 

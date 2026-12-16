@@ -54,8 +54,8 @@ Sources/KeepTalking/
 │   │   ├── KeepTalkingIOManager+Transcript.swift # AIMessage/readout presentation
 │   │   ├── KeepTalkingStagingIOManager.swift # Per-call staging: attachments, OTB resolve, scratch dirs
 │   │   └── KeepTalkingStagingIOStore.swift # Caller-scoped, TTL/quota-bounded staged-handle actor
-│   ├── AgentCoordinator.swift      # Cross-context agent run queue + suspension/resume
-│   ├── KeepTalkingDelegationCoordinator.swift # Delegated (on-behalf-of) execution seam
+│   ├── AgentCoordinator.swift      # Agent turns waiting for an answer
+│   ├── KeepTalkingAIQueueRunner.swift # Runs the AI queue, one row per conversation at a time
 │   ├── ModelStore.swift            # KeepTalkingModelStore / KeepTalkingInMemoryStore
 │   ├── Executors/                  # Skill & tool execution managers
 │   │   ├── SkillManager.swift      # Skill lifecycle (+Manifest / +Prompting / +ToolCalls)
@@ -82,7 +82,6 @@ Sources/KeepTalking/
 │   ├── BlobStorage/                # Blob store, pull tracker, one-time blobs (OTB) + holder outbox
 │   │   └── KeepTalkingBlobReferenceIndex.swift # Which blob files the DB still references
 │   ├── VoiceSession/               # Group (N-peer) voice session: sealed datagrams on the room
-│   ├── ContextLiveness/            # Edge-triggered peer liveness (last-seen, connect edges)
 │   ├── ContextSyncing/             # Message / voice-transcript / side-note reconciliation
 │   │   ├── ContextSyncSingleFlight.swift # One reconcile in flight per peer
 │   │   ├── ContextSyncEvent.swift  # KeepTalkingContextSyncEvent — started/messagesApplied/completed/failed
@@ -96,7 +95,7 @@ Sources/KeepTalking/
 │       ├── KeepTalkingIrohTransportHost*.swift # Process-wide host: SFU session, peer links,
 │       │                           #   Bluetooth, per-member lane queues, instruments
 │       ├── KeepTalkingIrohAttachment.swift # One context's room, from attach to detach
-│       ├── KeepTalkingIrohSFUFrame / PeerFrame # Wire formats (keeptalking/sfu/2, peer/2)
+│       ├── KeepTalkingIrohSFUFrame / PeerFrame # Wire formats (keeptalking/sfu/3, peer/2)
 │       ├── KeepTalkingIrohMembership / LinkTable / Delivery / Pacer # Pure, unit-tested cores
 │       └── KeepTalkingIrohBluetooth*.swift # Process-wide Bluetooth radio + identity reader
 ├── Envelope/                       # Wire contract: kinds, lanes, kind-tagged packet coding, typed dispatch
@@ -176,28 +175,30 @@ One transport per process, owned by the host app. A client never builds, starts,
 
 ```swift
 let host = KeepTalkingIrohTransportHost(configuration: .init(relayURL: "https://relay.example/"))
-let client = KeepTalkingClient(config: config, transport: .iroh(host), localStore: store)
+let identity = KeepTalkingIdentity(node: nodeID, localStore: store)
+let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
 ```
 
-`KeepTalkingTransport.unavailable` (the default) is for clients that never connect — façades that only read the store — and for visionOS. The client sees the transport through a transport-neutral seam (`Transport/KeepTalkingTransport.swift`): a multiplexer of rooms and an attachment per room that sends envelopes and datagrams, opens blob streams and reports status, with one event stream coming back. Liveness, the 13 s presence heartbeat and resync-on-reachability are the client's; recovery is the host's.
+`KeepTalkingTransport.unavailable` is for previews and visionOS. An app with many conversations follows all of them with `KeepTalkingFollowedConversations`, which receives, syncs and answers for those without a client, and opens clients only where they're needed. The client sees the transport through a transport-neutral seam (`Transport/KeepTalkingTransport.swift`): a multiplexer of rooms and an attachment per room that sends envelopes and datagrams, opens blob streams and reports status, with one event stream coming back. Who is online and recovery are the host's; syncing with whoever appears is the conversation's.
 
 | Concern | How it works |
 |---|---|
 | Rooms | A context's group secret derives its 32-byte topic and the key that seals every payload; no context or node id travels in the clear. A new secret moves the client to the new room. |
-| Routes | `keeptalking/sfu/2` (one session; the SFU fans each publish out, `PUBLISH_TO` for one member) and `keeptalking/peer/2` links (relay first, direct when hole punching works; the lower id dials). `KeepTalkingIrohDeliveryPolicy.automatic(sfuAtMembers: 4)` puts small rooms on the mesh, larger ones on the SFU. Bluetooth (`off` / `whenNetworkFails` / `always`) carries the mesh offline; voice never rides it. |
+| Routes | `keeptalking/sfu/3` (one session, one `FOLLOW` for every room; the SFU fans each publish out, `PUBLISH_TO` for one member) and `keeptalking/peer/2` links (relay first, direct when hole punching works; the lower id dials). `KeepTalkingIrohDeliveryPolicy.automatic(sfuAtMembers: 4)` puts small rooms on the mesh, larger ones on the SFU. Bluetooth (`off` / `whenNetworkFails` / `always`) carries the mesh offline; voice never rides it. |
 | Membership | Only from presence sealed with the context secret, via the SFU or the hello every link opens with. The SFU roster is discovery, not membership. |
-| Lanes | `KeepTalkingEnvelopeKind.delivery` gives each kind a lane and an idempotence claim: `control` (presence, trust, call state, acks, blob negotiation), `interactive` (messages, attachments, transcript lines, action traffic), `bulk` (context sync, node state; a stream per envelope). Each lane is its own QUIC stream on every route. |
+| Presence | Online means the SFU lists the member now or a link reaches it. Nothing is announced on a timer. |
+| Lanes | `KeepTalkingEnvelopeKind.delivery` gives each kind a lane and an idempotence claim: `control` (trust, call state, acks, blob negotiation), `interactive` (messages, attachments, transcript lines, action traffic), `bulk` (context sync, node state; a stream per envelope). Each lane is its own QUIC stream on every route. |
 | Sending | Never waits on a connection: on the mesh every member has a 16 MiB queue per lane, drained by whichever link carries it. Throws only with no route, not connected, or over the 1 MiB frame ceiling (the outbox drops that row; nothing fragments). |
-| Status | `KeepTalkingTransportStatus`: `connecting` / `ready` / `degraded` / `offline` + a display path (`sfu` / `direct` / `relay` / `bluetooth`). `client.transportStatus()`, the `lifecycle` signal, `transportStats`. |
+| Status | `KeepTalkingTransportStatus`: `connecting` / `ready` / `degraded` / `offline` + a display path (`sfu` / `direct` / `relay` / `bluetooth`). `client.transportStatus()`, the `lifecycle` signal, `KeepTalkingFollowedConversations.statuses`. |
 | Dedup | None at transport. Every kind but the trust request is idempotent; duplicates are absorbed at persistence by row id. Node status carries `issuedAtMs`; receivers keep the newest. |
 | Blobs | Pull-only: `wanted` → `offer` → `pull` from one holder → a blob stream per transfer, point to point, resumable from an offset, digest-checked. One-time blobs are snapshotted into a holder outbox and pulled as soon as the request/result carrying the ref arrives. |
-| Voice | Datagrams only; sender and target ride inside the call's seal. No modes, ICE or SDP. |
+| Voice | Datagrams only, to members in the call (`LISTEN`); sender and target ride inside the call's seal. No modes, ICE or SDP. |
 
 **Prerequisites:** a reachable iroh relay; the SFU id is looked up at `<relay>/kt/sfu` unless configured. See the DocC article *Transport* for the whole design.
 
 ## SDK Usage
 
-`KeepTalkingClient` is the single long-lived entry point. Its initializer is **not** throwing and **not** async — but `localStore` has no default, because constructing a store is async and a Swift default argument cannot `await`. Build the store first, then inject it.
+`KeepTalkingClient` is the single long-lived entry point. It is built on a `KeepTalkingIdentity`, which holds the store, keys, blobs and executors every conversation of one node shares. Neither initializer throws or is async; build the store first, then inject it.
 
 ```swift
 import Foundation
@@ -217,12 +218,12 @@ let config = KeepTalkingConfig(
 
 // 4. Client. The default keychain is in-memory and forgets every secret on exit;
 //    Apple-platform hosts should pass the SecItem-backed store.
-let client = KeepTalkingClient(
-    config: config,
-    transport: .iroh(host),
+let identity = KeepTalkingIdentity(
+    node: config.node,
     localStore: store,
     keychain: KeepTalkingSecItemKeychainStore.shared
 )
+let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
 client.log.observe { line in print(line) }
 
 // 5. Create the context (mints its secret), attach its room, and send.

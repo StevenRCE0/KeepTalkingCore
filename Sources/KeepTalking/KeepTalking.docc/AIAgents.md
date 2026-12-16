@@ -165,42 +165,39 @@ Sealing is never worth failing a turn over: if it fails, the arguments are dropp
 
 ### Queueing runs
 
-`KeepTalkingOrchestrationActuator.enqueueAIPrompt(_:attachments:in:agent:roleName:)` is the normal entry point. It prepares attachments, mints an agent turn ID, and hands a unit of work to the coordinator, returning a stable run ID immediately.
+Prompts wait in ``KeepTalkingAIQueueEntry`` rows, so they survive navigation and a relaunch. Start the queue once per identity with a ``KeepTalkingAIQueueHost``, which says when work may start, connects a client for a conversation, and picks the models; then add rows:
 
 ```swift
-let runID = try await KeepTalkingOrchestrationActuator.enqueueAIPrompt(
-    "Summarise what changed in this conversation today.",
-    in: contextID,
-    agent: agent             // connectors, models, effort for this run
-)(client.context)
+try await KeepTalkingAIQueueActuator.startQueues(host)(identity)
+try await KeepTalkingAIQueueActuator.enqueue(
+    KeepTalkingAIQueueEntry(contextID: contextID, kind: .prompt, text: "Summarise today.")
+)(identity)
 ```
 
-Two details matter. The user's prompt message is sent to the conversation only when the run actually starts, so a queued prompt stays invisible until it is its turn — the conversation never shows a question that has not begun being answered. And the queued work is split in two: the full closure sends the prompt and then runs the AI, while the retry closure runs only the AI, because on retry the prompt is already in the context from the first attempt.
+A conversation runs one row at a time, oldest first, and conversations do not wait for each other. The prompt's message is sent only when its run starts, so the conversation never shows a question nobody has begun answering. Each step leaves an ``AIAgentCheckpoint`` on the row, and a run the app quit in the middle of continues from it without sending the prompt again. `enqueueAndFollow(_:)` also returns the run's events, which is how the voice bridge speaks an answer.
 
-Within a context, local turns are serialized: the first enqueued run starts immediately and the rest form a per-context backlog that advances automatically. Runs are not globally serial, though — different contexts proceed independently, a suspended turn frees its slot, and work this node performs on behalf of other nodes joins the same queue. That is why the component is a coordinator rather than a queue.
-
-Hosts that need a prompt to survive navigation, app switching, or process death should own their own durable queue and call `KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(_:attachments:in:agent:roleName:sendPromptMessage:promptType:agentTurnID:onPromptMessageSent:checkpoint:onCheckpoint:)` when an item reaches the head; it deliberately does not touch the in-memory coordinator, and it returns the run's final assistant text so a caller such as the voice bridge can speak it. It also takes an ``AIAgentCheckpoint`` to resume an interrupted run from, plus a callback fired with each new one to persist. `KeepTalkingOrchestrationActuator.runAI(prompt:in:agent:roleName:currentPromptAttachments:)` is the direct, unqueued path used by the CLI and internal callers; without an `agent` it asks the configuration provider.
+`KeepTalkingOrchestrationActuator.runAI(prompt:in:agent:roleName:currentPromptAttachments:)` is the direct, unqueued path used by the CLI and internal callers; without an `agent` it asks the configuration provider.
 
 ### Run lifecycle
 
-Every run the coordinator knows about appears in ``KeepTalkingAgentRunSnapshot``, published through `agentRuns` on each transition. A run is in exactly one ``KeepTalkingAgentRunSnapshot/State``:
+Every row appears in ``KeepTalkingAgentRunSnapshot``, published by the AI queue's signal on ``KeepTalkingIdentity/queues``. A run is in exactly one ``KeepTalkingAgentRunSnapshot/State``:
 
 | State | Meaning |
 |---|---|
-| `queued` | In a context's backlog, not yet started. Its prompt is not in the conversation yet. |
-| `running` | Holds the context's active slot, or has resumed from suspension. |
-| `suspended` | Parked awaiting an out-of-band continuation. Its slot has been released. |
-| `failed(message:)` | Threw, and is being kept so the user can retry or dismiss it. |
+| `queued` | Waiting its turn. Its prompt is not in the conversation yet. |
+| `running` | Being answered. |
+| `suspended` | Waiting for an approval or another device. Its turn went to the next row. |
+| `failed(message:)` | Threw, and is kept so the user can retry or dismiss it. |
 
-There is no completed state: a run that finishes simply leaves the snapshot list. Failures are parked only for resumable local turns — a delegated run has already unwound its awaiting caller by the time it fails, so re-running it would be unsound, and it is discarded instead. `KeepTalkingOrchestrationActuator.retryAgentRun(_:)` re-runs a parked failure using the AI-only closure, `KeepTalkingOrchestrationActuator.dismissAgentRun(_:)` drops it, and `KeepTalkingOrchestrationActuator.cancelAgentRun(_:)` stops a run in any state and writes a permanent cancellation marker into the conversation so the transcript records where it stopped. Cancellation frees the slot at once and lets the next queued run start while the cancelled task unwinds in the background.
+There is no completed state: a finished run's row is deleted. `KeepTalkingAIQueueActuator.cancel(_:)` removes a row in any state, stopping its run, and `retry(_:)` runs a failed one again from its last checkpoint.
 
 ### Suspension and resumption
 
-A turn suspends when it needs an answer that cannot come from the model: a remote node must execute something, a user must approve an authorization bubble, someone must pick a file. The SDK writes a continuation message into the conversation, emits `agentTurnSuspensions` with a ``KeepTalkingAgentTurnSuspension`` naming the turn, the step within it, the kind, and the node that must respond, and then parks.
+A turn suspends when it needs an answer that cannot come from the model: a remote node must execute something, a user must approve an authorization bubble, someone must pick a file. The SDK writes a continuation message into the conversation, its approval card, and the turn parks.
 
-One run can suspend more than once — a multi-step turn may need two approvals, or a remote execution and then a file. So a suspension is identified by its own persisted continuation message rather than by the run it belongs to: that ID is the `agentStepID` on both the suspension and the resumption, and it is what a response is matched against. `agentTurnID` still names the outer run, which is what cancellation and reconciliation work in terms of.
+One run can suspend more than once — a multi-step turn may need two approvals, or a remote execution and then a file. So a suspension is identified by its own persisted continuation message rather than by the run it belongs to, and that is what a response is matched against. `agentTurnID` still names the outer run, which is what cancellation and reconciliation work in terms of.
 
-Parking releases the context's active slot on purpose. A turn waiting on a human or a remote peer must not hold the conversation hostage, so a queued run may start while this one waits, and the two may briefly overlap when it resumes. When the response arrives, `agentTurnResumptions` emits with a ``KeepTalkingAgentTurnResumption`` — on rejection as well as fulfilment, since either way the turn is running again. A response that arrives before its continuation has finished parking is stashed against that continuation's ID and picked up the moment it does, so the race is closed rather than lost.
+Parking lets the conversation's next run start on purpose. A turn waiting on a human or a remote peer must not hold the conversation hostage, so a queued run may start while this one waits, and the two may briefly overlap when it resumes. The five minutes on a card limit the decision, not the run: once approved, the turn waits for as long as the host can be reached. A response that arrives before its continuation has finished parking is stashed against that continuation's ID and picked up the moment it does, so the race is closed rather than lost.
 
 The responding side calls `KeepTalkingOrchestrationActuator.respondToAgentTurnContinuation(continuationMessageID:agentTurnID:originNodeID:state:resultContent:producedResources:outputTransfers:)`, which encrypts the full result — content plus produced resources plus private output transfers — to the originating node, because a blocking action must deliver everything the direct result path would. When the approval is local, `KeepTalkingOrchestrationActuator.fulfilAgentTurnContinuation(continuationMessageID:)` executes the original call on this node instead. Cancelling a suspended run resolves its continuation with a cancellation error, and `KeepTalkingOrchestrationActuator.reconcileStaleContinuations()` cleans up on connect, cancelling pending continuations whose turns are no longer alive.
 
