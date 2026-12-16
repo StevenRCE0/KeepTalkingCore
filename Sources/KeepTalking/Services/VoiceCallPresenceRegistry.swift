@@ -64,34 +64,22 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
         return changed
     }
 
-    /// Reconcile best-effort presence against ground-truth liveness: drop every
-    /// participant whose node isn't in `online`, across all contexts. Returns the
-    /// contexts whose membership changed.
+    /// Drops every participant of `contextID`'s call whose node isn't in
+    /// `online`.
     ///
     /// Presence is fed solely by `voiceCallStarted`/`voiceCallEnded` envelopes, so
     /// a peer that vanished (crash, network loss, app kill) WITHOUT a clean
     /// `ended` leaves a **ghost** participant. A ghost otherwise sticks forever:
     /// it keeps a call from ever sealing (it vetoes both the active leave-probe and
     /// the passive stale sweep) and keeps the toolbar's joinable-call glow lit.
-    /// The maintenance heartbeat calls this with `onlineNodeIDs()`, so a ghost
-    /// clears once it ages out of liveness (last-seen older than the online
-    /// timeout). A peer that merely missed a beat stays online and is untouched.
-    @discardableResult
-    public func retainOnline(_ online: Set<UUID>) -> [UUID] {
-        let touched = state.mutate { byContext -> ([UUID], Bool) in
-            var hits: [UUID] = []
-            for (contextID, entries) in byContext {
-                let live = entries.filter { online.contains($0.nodeID) }
-                guard live.count != entries.count else { continue }
-                if live.isEmpty {
-                    byContext.removeValue(forKey: contextID)
-                } else {
-                    byContext[contextID] = live
-                }
-                hits.append(contextID)
-            }
-            return (hits, !hits.isEmpty)
+    /// Called whenever who's online changes.
+    public func retainOnline(_ online: Set<UUID>, in contextID: UUID) {
+        state.mutate { byContext -> (Void, Bool) in
+            guard let entries = byContext[contextID] else { return ((), false) }
+            let live = entries.filter { online.contains($0.nodeID) }
+            guard live.count != entries.count else { return ((), false) }
+            byContext[contextID] = live.isEmpty ? nil : live
+            return ((), true)
         }
-        return touched
     }
 }

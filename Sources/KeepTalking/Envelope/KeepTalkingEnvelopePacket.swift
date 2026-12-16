@@ -86,11 +86,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                     try cast(KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.self),
                     forKey: .payload
                 )
-            case .p2pPresence:
-                try container.encode(
-                    try cast(KeepTalkingP2PPresencePayload.self),
-                    forKey: .payload
-                )
             case .voiceCallStarted:
                 try container.encode(
                     try cast(KeepTalkingVoiceCallStartedPayload.self),
@@ -222,11 +217,6 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
             case .encryptedAgentTurnContinuationResponse:
                 return try container.decode(
                     KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.self,
-                    forKey: .payload
-                )
-            case .p2pPresence:
-                return try container.decode(
-                    KeepTalkingP2PPresencePayload.self,
                     forKey: .payload
                 )
             case .voiceCallStarted:

@@ -15,8 +15,7 @@ import Foundation
 /// The Bluetooth id is announced while the SFU is still reachable, so peers
 /// already know it when they fall back to Bluetooth with the SFU gone.
 enum KeepTalkingIrohPresenceSeal {
-    static let magic = Data("ktp2".utf8)
-    static let legacyMagic = Data("ktp1".utf8)
+    static let magic = Data("ktp3".utf8)
     private static let salt = Data("KTIrohPresence".utf8)
     private static let aad = Data("keeptalking/iroh-presence/1".utf8)
 
@@ -38,12 +37,16 @@ enum KeepTalkingIrohPresenceSeal {
         let nodeID: UUID
         let endpointID: Data
         var bluetoothEndpointID: Data? = nil
+        /// In the room's call, so it wants the voice. Only a hello says so;
+        /// the SFU is told with LISTEN.
+        var isListening = false
     }
 
     static func seal(
         nodeID: UUID,
         endpointID: Data,
         bluetoothEndpointID: Data? = nil,
+        isListening: Bool = false,
         contextID: UUID,
         secret: Data
     ) throws -> Data {
@@ -51,6 +54,7 @@ enum KeepTalkingIrohPresenceSeal {
             nodeID: nodeID,
             endpointID: endpointID,
             bluetoothEndpointID: bluetoothEndpointID,
+            isListening: isListening,
             key: Key(contextID: contextID, secret: secret)
         )
     }
@@ -59,10 +63,12 @@ enum KeepTalkingIrohPresenceSeal {
         nodeID: UUID,
         endpointID: Data,
         bluetoothEndpointID: Data? = nil,
+        isListening: Bool = false,
         key: Key
     ) throws -> Data {
         var plaintext = magic
         plaintext.append(nodeID.rfc4122Bytes)
+        plaintext.append(isListening ? 1 : 0)
         plaintext.append(endpointID)
         if let bluetoothEndpointID { plaintext.append(bluetoothEndpointID) }
         let box = try AES.GCM.seal(plaintext, using: key.key, authenticating: aad)
@@ -85,19 +91,14 @@ enum KeepTalkingIrohPresenceSeal {
             let plaintext = try? AES.GCM.open(box, using: key.key, authenticating: aad),
             plaintext.count >= 4
         else { return nil }
-        let head = plaintext.prefix(4)
         let body = Data(plaintext.dropFirst(4))
-        let base = 16 + idLength
-        switch head {
-            case legacyMagic where body.count == base,
-                magic where body.count == base || body.count == base + idLength:
-                return Presence(
-                    nodeID: UUID(rfc4122Bytes: Data(body.prefix(16))),
-                    endpointID: Data(body.dropFirst(16).prefix(idLength)),
-                    bluetoothEndpointID: body.count == base + idLength ? Data(body.suffix(idLength)) : nil
-                )
-            default:
-                return nil
-        }
+        let base = 17 + idLength
+        guard plaintext.prefix(4) == magic, body.count == base || body.count == base + idLength else { return nil }
+        return Presence(
+            nodeID: UUID(rfc4122Bytes: Data(body.prefix(16))),
+            endpointID: Data(body.dropFirst(17).prefix(idLength)),
+            bluetoothEndpointID: body.count == base + idLength ? Data(body.suffix(idLength)) : nil,
+            isListening: body[body.startIndex + 16] == 1
+        )
     }
 }

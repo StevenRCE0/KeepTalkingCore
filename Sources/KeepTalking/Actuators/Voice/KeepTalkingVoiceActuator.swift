@@ -26,7 +26,11 @@ public enum KeepTalkingVoiceActuator {
         let sawRunning = NIOLockedValueBox(false)
         let subscription = session.state.observe { [weak client = kt, weak session] snapshot in
             if snapshot.isRunning {
-                sawRunning.withLockedValue { $0 = true }
+                let started = sawRunning.withLockedValue { sawRunning in
+                    defer { sawRunning = true }
+                    return !sawRunning
+                }
+                if started { client?.connection.setListening(true) }
 
                 return
             }
@@ -64,6 +68,7 @@ public enum KeepTalkingVoiceActuator {
         }
         result.subscription?.cancel()
         if result.cleared {
+            kt.connection.setListening(false)
             kt.onLog?("[voice] cleared active session reference")
         }
     }

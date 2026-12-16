@@ -30,20 +30,3 @@ extension KeepTalkingPeerInviteEnvelope: KeepTalkingEnvelope {
     public var targetPeerNodeID: UUID? { invite.invitee }
     public var transportContextID: UUID? { context }
 }
-
-extension KeepTalkingEnvelopeAsyncHandlers {
-    mutating func registerPeerInviteHandlers(for client: KeepTalkingClient) {
-        register(KeepTalkingPeerInviteEnvelope.self) { kt, envelope in
-            guard envelope.invite.invitee == kt.config.node, envelope.invite.inviter != kt.config.node,
-                envelope.context == kt.config.contextID, !envelope.invite.isExpired
-            else { return }
-            kt.signals.peerInvites.send(
-                KeepTalkingPeerInviteReceived(
-                    contextID: envelope.context,
-                    invite: envelope.invite,
-                    claimingSlot: envelope.claimingSlot
-                )
-            )
-        }
-    }
-}

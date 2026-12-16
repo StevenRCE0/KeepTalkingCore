@@ -10,9 +10,8 @@ import NIOConcurrencyHelpers
 /// No context or node id travels in the clear. Inbound frames arrive through
 /// the SFU or a peer link and count only if they open.
 ///
-/// The attachment holds no client state. Liveness, heartbeats and resyncs
-/// belong to the client; this only reports what the host sees:
-/// - links coming up or changing carrier;
+/// The attachment holds no client state; it only reports what the host sees:
+/// - who is online, and whose traffic moved to another route;
 /// - the room's status;
 /// - the room becoming able to take sends.
 final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalkingTransportPairAttachment,
@@ -35,6 +34,7 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
         var datagramsSent = 0
         var datagramsReceived = 0
         var lastStatus: KeepTalkingTransportStatus?
+        var presence = KeepTalkingRoomPresence()
     }
 
     private let state = NIOLockedValueBox(State())
@@ -85,7 +85,7 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
                     case .readyToSend: events(.readyToSend)
                     case .statusChanged(let status): events(.statusChanged(status))
                     case .log(let line): events(.log(line))
-                    case .envelope, .datagram, .peerConnected, .peerRerouted: break
+                    case .envelope, .datagram, .presenceChanged, .peerRerouted: break
                 }
         }
     }
@@ -185,24 +185,33 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
         reportStatus()
     }
 
-    func peerLinkUp(_ node: UUID) {
-        guard node != room.nodeID else { return }
-        emit(.peerConnected(node))
+    /// Looks at who is online now and reports a change. `moved` names members
+    /// whose route changed; one that was online all along may have missed
+    /// something.
+    func presenceMayHaveChanged(moved: Set<UUID> = []) {
+        let (changed, rerouted) = state.withLockedValue { state -> (KeepTalkingRoomPresence?, Set<UUID>) in
+            guard state.isAttached else { return (nil, []) }
+            let online = host.onlineNodes(of: topic.topic).subtracting([room.nodeID])
+            let rerouted = moved.intersection(online).intersection(state.presence.online)
+            guard online != state.presence.online else { return (nil, rerouted) }
+            state.presence = .init(online: online, revision: state.presence.revision + 1)
+            return (state.presence, rerouted)
+        }
+        if let changed { emit(.presenceChanged(changed)) }
+        for node in rerouted {
+            log("route to \(node.uuidString.prefix(8)) changed")
+            emit(.peerRerouted(node))
+        }
         reportStatus()
     }
 
-    func peerLinkDown(_ node: UUID) {
-        log("link to \(node.uuidString.prefix(8)) down")
-        reportStatus()
+    func presence() -> KeepTalkingRoomPresence {
+        state.withLockedValue { $0.presence }
     }
 
-    /// The member's traffic moved to its other live link (network died
-    /// under Bluetooth, or came back).
-    func peerRerouted(_ node: UUID) {
-        guard node != room.nodeID else { return }
-        log("route to \(node.uuidString.prefix(8)) changed")
-        emit(.peerRerouted(node))
-        reportStatus()
+    func setListening(_ on: Bool) {
+        guard isAttached else { return }
+        host.setListening(on, topic: topic.topic, sink: self)
     }
 
     func memberLeft(_ node: UUID) {

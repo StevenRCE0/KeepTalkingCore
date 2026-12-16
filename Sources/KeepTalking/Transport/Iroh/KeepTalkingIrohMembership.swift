@@ -25,7 +25,12 @@ struct KeepTalkingIrohMembership: Sendable {
         var bluetoothOf: [Data: Data] = [:]
         var vouched: Set<Data> = []
         var unlisted: [Data: Instant] = [:]
+        /// Members the SFU lists now.
+        var listed: Set<Data> = []
+        /// Members in the room's call, by their own hello.
+        var listening: Set<Data> = []
         var joined = false
+        var hasJoinedBefore = false
 
         /// The network ids `endpointID` stands for here: itself if it's a
         /// member's, otherwise every member whose Bluetooth id it is.
@@ -39,6 +44,8 @@ struct KeepTalkingIrohMembership: Sendable {
             members[main] = nil
             vouched.remove(main)
             unlisted[main] = nil
+            listed.remove(main)
+            listening.remove(main)
             guard let bluetooth = bluetoothOf.removeValue(forKey: main) else { return [main] }
             return bluetoothOf.values.contains(bluetooth) ? [main] : [main, bluetooth]
         }
@@ -89,8 +96,18 @@ struct KeepTalkingIrohMembership: Sendable {
         return Array(removed.members.keys) + Array(removed.bluetoothOf.values)
     }
 
-    mutating func markJoined(_ topic: Data, _ joined: Bool = true) {
-        contexts[topic]?.joined = joined
+    /// Returns whether the SFU had the room before, on an earlier session.
+    @discardableResult
+    mutating func markJoined(_ topic: Data) -> Bool {
+        let again = contexts[topic]?.hasJoinedBefore == true
+        contexts[topic]?.joined = true
+        contexts[topic]?.hasJoinedBefore = true
+        return again
+    }
+
+    /// The SFU has been gone too long to vouch for anyone.
+    mutating func clearListed() {
+        for topic in contexts.keys { contexts[topic]?.listed = [] }
     }
 
     mutating func markAllUnjoined() {
@@ -169,11 +186,18 @@ struct KeepTalkingIrohMembership: Sendable {
             case .sfu:
                 context.vouched.insert(main)
                 context.unlisted[main] = nil
+                context.listed.insert(main)
             case .networkLink:
                 context.vouched.insert(main)
                 if isNew { context.unlisted[main] = now }
             case .bluetoothLink:
                 if isNew { context.unlisted[main] = now }
+        }
+        if case .sfu = source {
+        } else if presence.isListening {
+            context.listening.insert(main)
+        } else {
+            context.listening.remove(main)
         }
         contexts[topic] = context
         return .member(nodeID: presence.nodeID, main: main, isNew: isNew)
@@ -192,6 +216,7 @@ struct KeepTalkingIrohMembership: Sendable {
         reachable: (Data) -> Bool
     ) -> Departure? {
         guard var context = contexts[topic], let nodeID = context.members[main] else { return nil }
+        context.listed.remove(main)
         let bluetooth = context.bluetoothOf[main]
         let keep = reachable(main) || bluetooth.map { bluetoothUsable || reachable($0) } ?? false
         if keep {

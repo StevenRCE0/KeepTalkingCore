@@ -25,9 +25,9 @@ public struct KeepTalkingTransport: Sendable {
 
     private final class UnavailableMultiplexer: KeepTalkingTransportMultiplexer {
         func attach(
-            _ room: KeepTalkingTransportRoom,
-            events: @escaping KeepTalkingTransportEventHandler
-        ) async throws -> any KeepTalkingTransportAttachment {
+            _ rooms: [KeepTalkingTransportRoom],
+            events: @escaping @Sendable (UUID, KeepTalkingTransportEvent) -> Void
+        ) async throws -> [any KeepTalkingTransportAttachment] {
             throw KeepTalkingTransportError.unavailable
         }
 
@@ -158,17 +158,18 @@ enum KeepTalkingTransportError: LocalizedError, Equatable {
 /// What a process-wide transport offers clients: rooms to attach to, one per
 /// context.
 protocol KeepTalkingTransportMultiplexer: AnyObject, Sendable {
-    /// Joins `room` and returns the attachment that carries it, starting the
-    /// transport if this is its first attachment. `events` gets the room's
-    /// events from the moment the attachment exists until it's detached.
+    /// Follows `rooms` together and returns their attachments in order,
+    /// starting the transport if these are its first. `events` gets each
+    /// room's events from the moment its attachment exists until it's
+    /// detached.
     ///
     /// One attachment per context per process: attaching a context that's
     /// already attached takes it over, and the earlier attachment goes quiet
     /// (its `detach()` then does nothing).
     func attach(
-        _ room: KeepTalkingTransportRoom,
-        events: @escaping KeepTalkingTransportEventHandler
-    ) async throws -> any KeepTalkingTransportAttachment
+        _ rooms: [KeepTalkingTransportRoom],
+        events: @escaping @Sendable (_ contextID: UUID, KeepTalkingTransportEvent) -> Void
+    ) async throws -> [any KeepTalkingTransportAttachment]
 
     func attachPair(
         _ room: KeepTalkingTransportPairRoom,
@@ -189,6 +190,12 @@ struct KeepTalkingTransportRoom: Sendable {
     let secret: Data
 }
 
+/// Who is online in a room: listed by the SFU now, or reached by a link.
+struct KeepTalkingRoomPresence: Sendable, Equatable {
+    var online: Set<UUID> = []
+    var revision: UInt64 = 0
+}
+
 typealias KeepTalkingTransportEventHandler = @Sendable (KeepTalkingTransportEvent) -> Void
 
 /// Everything a room's attachment reports to its client.
@@ -198,10 +205,10 @@ enum KeepTalkingTransportEvent: Sendable {
     case envelope(any KeepTalkingEnvelope, from: UUID?)
     /// A lossy realtime datagram (voice audio), as its sender sealed it.
     case datagram(Data)
-    /// A link to the member came up.
-    case peerConnected(UUID)
-    /// The member's traffic moved to another link. Whatever went into the old
-    /// one may be lost, so the client resyncs with it.
+    /// Who is online changed. Ignore one older than the last you saw.
+    case presenceChanged(KeepTalkingRoomPresence)
+    /// The member stayed online but its traffic took another route. Whatever
+    /// went into the old one may be lost, so sync with it.
     case peerRerouted(UUID)
     /// The room can take sends it couldn't before, or has a new route. Sent
     /// once per change, not per queued frame.
@@ -220,6 +227,9 @@ protocol KeepTalkingTransportAttachment: AnyObject, Sendable {
     /// Lossy realtime bytes to every member a datagram reaches now. Never
     /// queued.
     func sendDatagram(_ datagram: Data) throws
+    /// Whether this device is in the room's call and wants its voice.
+    func setListening(_ on: Bool)
+    func presence() -> KeepTalkingRoomPresence
     func status() -> KeepTalkingTransportStatus
     func stats() -> KeepTalkingRuntimeStats
 }

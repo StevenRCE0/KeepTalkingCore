@@ -56,8 +56,4 @@ extension KeepTalkingEnvelope {
     public var blobTransfer: KeepTalkingBlobTransferEnvelope? {
         self as? KeepTalkingBlobTransferEnvelope
     }
-
-    public var p2pPresence: KeepTalkingP2PPresencePayload? {
-        self as? KeepTalkingP2PPresencePayload
-    }
 }

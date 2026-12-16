@@ -37,7 +37,7 @@ extension KeepTalkingMessagingActuator {
     // MARK: - Drain
 
     @KeepTalkingOperation
-    private static func drainOutbox(_ kt: KeepTalkingClient) async {
+    private static func drainOutbox(_ kt: any KeepTalkingReceivingContext) async {
         let rows: [KeepTalkingOutboxEntry]
         do {
             rows = try await KeepTalkingOutboxEntry.query(on: kt.database)
@@ -90,7 +90,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func redeliverOutboxEntry(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         messageID: UUID
     ) async throws {
         guard

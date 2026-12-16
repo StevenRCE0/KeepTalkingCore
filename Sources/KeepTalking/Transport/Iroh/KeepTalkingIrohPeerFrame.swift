@@ -99,7 +99,9 @@ enum KeepTalkingIrohPeerFrame {
 
     /// The hello payload: `n × (u16 BE length ‖ sealed presence)`.
     enum Hello {
-        static let maxBlobs = 64
+        /// As many rooms as one SFU connection may follow; they fit
+        /// `maxUnprovenLength`.
+        static let maxBlobs = 512
         static let maxBlobLength = 256
 
         static func encode(_ blobs: [Data]) -> Data {

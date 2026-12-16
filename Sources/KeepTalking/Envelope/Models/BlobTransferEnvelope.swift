@@ -83,17 +83,3 @@ extension KeepTalkingBlobChunkEnvelope: KeepTalkingBinaryBodyEnvelope {
         Self(context: context, sender: sender, recipient: recipient, item: item, offset: offset, data: body)
     }
 }
-
-extension KeepTalkingEnvelopeAsyncHandlers {
-    /// Blob negotiation never surfaces as an applied envelope.
-    mutating func registerBlobTransferHandlers(for client: KeepTalkingClient) {
-        registerReportingApplied(KeepTalkingBlobTransferEnvelope.self) { kt, envelope -> Bool in
-            await KeepTalkingTransferActuator.handleBlobTransferEnvelope(envelope)(kt)
-            return false
-        }
-        registerReportingApplied(KeepTalkingBlobChunkEnvelope.self) { kt, envelope -> Bool in
-            await KeepTalkingTransferActuator.handleBlobChunk(envelope)(kt)
-            return false
-        }
-    }
-}

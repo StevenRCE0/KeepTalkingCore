@@ -17,12 +17,18 @@ public final class KeepTalkingIdentity: Sendable {
     let messageDeletionGate = KeepTalkingSerialGate()
     let blobPulls = KeepTalkingAttachmentPulls()
     let nodeStatusWatermarks = KeepTalkingNodeStatusWatermarks()
+    /// Who is in a call, in every conversation.
+    public let voiceCallPresence = KeepTalkingVoiceCallPresenceRegistry()
+    let voiceCalls = KeepTalkingVoiceCallRegistry()
+    public let catchUps = KeepTalkingCatchUpQueue()
     let orphanAttachments = NIOLockedValueBox(
         BoundedMap<UUID, [KeepTalkingContextAttachmentDTO]>(capacity: 256)
     )
 
     private let makeRuntime: @Sendable () -> KeepTalkingActionRuntime
     private let runtimeSlot = NIOLockedValueBox<KeepTalkingActionRuntime?>(nil)
+    private let upkeep = NIOLockedValueBox<Task<Void, Never>?>(nil)
+    private let hasRegisteredNodeID = NIOLockedValueBox(false)
 
     public init(
         node: UUID,
@@ -54,6 +60,31 @@ public final class KeepTalkingIdentity: Sendable {
     }
 
     public var database: any Database { localStore.database }
+
+    /// Clears out what earlier launches left behind, once.
+    @discardableResult
+    func startUpkeep() -> Task<Void, Never> {
+        upkeep.withLockedValue { upkeep in
+            if let upkeep { return upkeep }
+            let task = Task { [database, threadWorkspaces] in
+                await KeepTalkingWorkspaceActuator.reapOrphanThreadWorkspaces(of: threadWorkspaces)(database)
+            }
+            upkeep = task
+            return task
+        }
+    }
+
+    /// Whether the caller should register the node ID; once per launch.
+    func claimNodeIDRegistration() -> Bool {
+        hasRegisteredNodeID.withLockedValue { registered in
+            defer { registered = true }
+            return !registered
+        }
+    }
+
+    func releaseNodeIDRegistration() {
+        hasRegisteredNodeID.withLockedValue { $0 = false }
+    }
 
     public var runtime: KeepTalkingActionRuntime {
         runtimeSlot.withLockedValue { slot in

@@ -9,15 +9,15 @@ struct EnvelopeDeliveryTests {
     @Test("Every kind may be delivered twice")
     func idempotence() {
         for kind in [
-            KeepTalkingEnvelopeKind.message, .attachment, .contextSync, .p2pPresence, .blobTransfer, .peerInvite,
+            KeepTalkingEnvelopeKind.message, .attachment, .contextSync, .blobTransfer, .peerInvite,
         ] {
             #expect(kind.delivery.isIdempotent)
         }
     }
 
-    @Test("Presence, peer invites, call state and blob negotiation ride control; sync and node state ride bulk")
+    @Test("Peer invites, call state and blob negotiation ride control; sync and node state ride bulk")
     func lanes() {
-        for kind in [KeepTalkingEnvelopeKind.p2pPresence, .peerInvite, .voiceCallStarted, .blobTransfer, .requestAck] {
+        for kind in [KeepTalkingEnvelopeKind.peerInvite, .voiceCallStarted, .blobTransfer, .requestAck] {
             #expect(kind.delivery.lane == .control)
         }
         for kind in [KeepTalkingEnvelopeKind.message, .attachment, .actionCallRequest, .voiceCallTranscriptLine] {

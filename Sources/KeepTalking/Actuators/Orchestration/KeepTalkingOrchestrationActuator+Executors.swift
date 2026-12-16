@@ -6,8 +6,6 @@ import MCP
 extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation(.public)
     private static func registerLocalActionsInExecutors(_ kt: KeepTalkingClient) async throws {
-        await ensureMCPToolChangeObserverInstalled()(kt)
-
         let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
         let context = try await KeepTalkingContextActuator.requireContext(
             kt.config.contextID
@@ -220,17 +218,6 @@ extension KeepTalkingOrchestrationActuator {
                 }
             }
         )
-    }
-
-    @KeepTalkingOperation
-    private static func ensureMCPToolChangeObserverInstalled(_ kt: KeepTalkingClient) async {
-        await kt.mcpManager.setActionToolsChangedHandler { [weak client = kt] actionID in
-            client?.trackBackgroundTask {
-                await invalidateActionToolCatalog(
-                    reason: "mcp_tools_list_changed action=\(actionID.uuidString.lowercased())"
-                )(kt)
-            }
-        }
     }
 
     static func logInjectedAITools(

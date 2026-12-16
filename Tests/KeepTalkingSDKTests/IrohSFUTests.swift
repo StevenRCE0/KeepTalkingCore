@@ -22,42 +22,61 @@ struct IrohSFUFrameTests {
         #expect(UUID(rfc4122Bytes: context.rfc4122Bytes) == context)
     }
 
-    @Test("SUBSCRIBE is [len=33][0x21][topic], as in kt-sfu")
-    func subscribeLayout() {
-        let frame = KeepTalkingIrohSFUFrame.encode(.subscribe(topic: topic))
-        #expect(frame.prefix(5) == Data([0, 0, 0, 33, 0x21]))
-        #expect(frame.dropFirst(5) == topic)
+    @Test("FOLLOW is [len][0x21] then topic, length and blob per room, as in kt-sfu")
+    func followLayout() {
+        let other = Data(repeating: 0xCD, count: 32)
+        let frame = KeepTalkingIrohSFUFrame.encode(
+            .follow([.init(topic: topic, blob: Data("ab".utf8)), .init(topic: other, blob: Data())])
+        )
+        #expect(frame.prefix(5) == Data([0, 0, 0, 75, 0x21]))
+        #expect(frame[5..<37] == topic)
+        #expect(frame[37..<41] == Data([0, 0, 0, 2]))
+        #expect(frame[41..<43] == Data("ab".utf8))
+        #expect(frame[43..<75] == other)
+        #expect(frame.suffix(4) == Data([0, 0, 0, 0]))
     }
 
-    @Test("ANNOUNCE and PUBLISH carry their body after the topic")
-    func announceAndPublishLayout() {
-        let blob = Data("sealed".utf8)
-        let announce = KeepTalkingIrohSFUFrame.encode(.announce(topic: topic, blob: blob))
-        #expect(announce.prefix(5) == Data([0, 0, 0, UInt8(33 + blob.count), 0x23]))
-        #expect(announce.suffix(blob.count) == blob)
-        let publish = KeepTalkingIrohSFUFrame.encode(.publish(topic: topic, payload: blob))
+    @Test("UNFOLLOW lists topics; LISTEN ends in on or off; PUBLISH carries its body after the topic")
+    func smallLayouts() {
+        let unfollow = KeepTalkingIrohSFUFrame.encode(.unfollow([topic, topic]))
+        #expect(unfollow.prefix(5) == Data([0, 0, 0, 65, 0x22]))
+        #expect(unfollow.dropFirst(5) == topic + topic)
+        let on = KeepTalkingIrohSFUFrame.encode(.listen(topic: topic, on: true))
+        #expect(on.prefix(5) == Data([0, 0, 0, 34, 0x23]))
+        #expect(on.last == 1)
+        #expect(KeepTalkingIrohSFUFrame.encode(.listen(topic: topic, on: false)).last == 0)
+        let publish = KeepTalkingIrohSFUFrame.encode(.publish(topic: topic, payload: Data("sealed".utf8)))
         #expect(publish[4] == 0x24)
-        #expect(publish.suffix(blob.count) == blob)
+        #expect(publish.suffix(6) == Data("sealed".utf8))
     }
 
     @Test(
         "Server frames round-trip through the decoder",
         arguments: [
-            KeepTalkingIrohSFUFrame.Server.snapshot(
-                topic: Data(repeating: 9, count: 32),
-                members: [
-                    .init(endpointID: Data(repeating: 1, count: 32), blob: Data("a".utf8)),
-                    .init(endpointID: Data(repeating: 2, count: 32), blob: Data()),
+            KeepTalkingIrohSFUFrame.Server.roster(
+                [
+                    .init(
+                        topic: Data(repeating: 9, count: 32),
+                        members: [
+                            .init(endpointID: Data(repeating: 1, count: 32), blob: Data("a".utf8)),
+                            .init(endpointID: Data(repeating: 2, count: 32), blob: Data()),
+                        ]
+                    ),
+                    .init(topic: Data(repeating: 8, count: 32), members: []),
                 ],
                 more: true
             ),
-            .snapshot(topic: Data(repeating: 9, count: 32), members: [], more: false),
-            .joined(topic: Data(repeating: 9, count: 32), endpointID: Data(repeating: 3, count: 32)),
-            .left(topic: Data(repeating: 9, count: 32), endpointID: Data(repeating: 4, count: 32)),
-            .presence(
-                topic: Data(repeating: 9, count: 32),
-                endpointID: Data(repeating: 5, count: 32),
-                blob: Data("b".utf8)
+            .roster([], more: false),
+            .online(
+                endpointID: Data(repeating: 3, count: 32),
+                rooms: [
+                    .init(topic: Data(repeating: 9, count: 32), blob: Data("b".utf8)),
+                    .init(topic: Data(repeating: 8, count: 32), blob: Data()),
+                ]
+            ),
+            .offline(
+                endpointID: Data(repeating: 4, count: 32),
+                topics: [Data(repeating: 9, count: 32), Data(repeating: 8, count: 32)]
             ),
             .deliver(topic: Data(repeating: 9, count: 32), payload: Data("payload".utf8)),
             .error(topic: Data(repeating: 9, count: 32), reason: "room full"),
@@ -100,21 +119,41 @@ struct IrohSFUFrameTests {
         #expect(frame.suffix(2) == Data("hi".utf8))
     }
 
-    @Test("The ALPN is keeptalking/sfu/2, and SNAPSHOT puts its flags before the count")
-    func protocolV2Layout() throws {
-        #expect(KeepTalkingIrohSFUFrame.alpn == Data("keeptalking/sfu/2".utf8))
-        let chunk = KeepTalkingIrohSFUFrame.encode(
-            KeepTalkingIrohSFUFrame.Server.snapshot(topic: topic, members: [], more: true)
+    @Test("The ALPN is keeptalking/sfu/3, and ROSTER puts its flags first")
+    func protocolV3Layout() throws {
+        #expect(KeepTalkingIrohSFUFrame.alpn == Data("keeptalking/sfu/3".utf8))
+        let roster = KeepTalkingIrohSFUFrame.encode(
+            KeepTalkingIrohSFUFrame.Server.roster(
+                [.init(topic: topic, members: [.init(endpointID: memberID, blob: Data("x".utf8))])], more: true
+            )
         )
-        // [len][0x31][topic(32)][flags][u16 count]
-        #expect(chunk.prefix(5) == Data([0, 0, 0, 36, 0x31]))
-        #expect(chunk[37] == KeepTalkingIrohSFUFrame.snapshotMore)
-        #expect(chunk.suffix(2) == Data([0, 0]))
+        // [len][0x31][flags][topic(32)][u16 count][id(32)][u32 len][blob]
+        #expect(roster.prefix(6) == Data([0, 0, 0, 73, 0x31, KeepTalkingIrohSFUFrame.rosterMore]))
+        #expect(roster[6..<38] == topic)
+        #expect(roster[38..<40] == Data([0, 1]))
+        #expect(roster[40..<72] == memberID)
+        #expect(roster[72..<76] == Data([0, 0, 0, 1]))
         let error = KeepTalkingIrohSFUFrame.encode(
             KeepTalkingIrohSFUFrame.Server.error(topic: topic, reason: "x")
         )
         #expect(error[4] == 0x3F)
         #expect(error[5..<37] == topic)
+    }
+
+    @Test("A full hello of 512 rooms fits what an unproven link may send")
+    func fullHelloFits() throws {
+        let blob = try KeepTalkingIrohPresenceSeal.seal(
+            nodeID: UUID(), endpointID: memberID, bluetoothEndpointID: memberID, isListening: true,
+            contextID: context, secret: Data(repeating: 7, count: 32)
+        )
+        let frame = KeepTalkingIrohPeerFrame.Hello.frame(
+            Array(repeating: blob, count: KeepTalkingIrohPeerFrame.Hello.maxBlobs))
+        #expect(KeepTalkingIrohPeerFrame.bodyLength(fromPrefix: frame.prefix(4), proven: false) != nil)
+        let decoded = try #require(KeepTalkingIrohPeerFrame.decode(frame.dropFirst(4)))
+        #expect(KeepTalkingIrohPeerFrame.Hello.decode(decoded.payload)?.count == 512)
+        #expect(
+            KeepTalkingIrohPresenceSeal.open(blob, contextID: context, secret: Data(repeating: 7, count: 32))?
+                .isListening == true)
     }
 
     @Test("SFU datagrams are topic ‖ payload")

@@ -211,8 +211,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     public let logon: UUID
-    public let voiceCallPresence: KeepTalkingVoiceCallPresenceRegistry
-    let voiceCalls = KeepTalkingVoiceCallRegistry()
     struct VoiceSessionSlot: Sendable {
         var session: KeepTalkingVoiceSession?
         var subscription: KeepTalkingSignalSubscription?
@@ -228,7 +226,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     let wakeService: KeepTalkingWakeService?
     public let identity: KeepTalkingIdentity
     public var localStore: any KeepTalkingLocalStore { identity.localStore }
-    let livenessState: KeepTalkingContextLivenessState
     struct ClientHandlers: @unchecked Sendable {
         var localVoiceAgentName: String?
         var mcpHTTPAuthURLHandler: MCPHTTPAuthURLHandler?
@@ -284,7 +281,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     let workspaceStore = WorkspaceStateStore()
-    private var startupWork: Task<Void, Never>?
     private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     // MARK: Agent coordination
@@ -301,7 +297,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     lazy var connection = KeepTalkingClientConnection(client: self)
-    lazy var envelopeHandlers = KeepTalkingTransferActuator.buildEnvelopeHandlers(for: self)
 
     /// Creates a client for one context. AI runs take their models per run —
     /// see `KeepTalkingAgentConfiguration`.
@@ -319,34 +314,20 @@ public final class KeepTalkingClient: @unchecked Sendable {
         self.kvService = kvService
         self.wakeService = wakeService
         self.logon = logon
-        livenessState = KeepTalkingContextLivenessState(
-            localNode: config.node
-        )
         let signals = KeepTalkingClientSignals()
         self.signals = signals
         self.onLog = { [log = signals.log] in log.send($0) }
-        self.voiceCallPresence = KeepTalkingVoiceCallPresenceRegistry(
-            state: signals.voiceCallPresenceByContext
-        )
         // Clear any decrypted/ciphertext OTB temp dirs orphaned by a prior run.
         // Once per process: the sweep deletes shared roots, so a later client
         // doing it again would delete staged bytes the existing clients own.
         KeepTalkingTransferActuator.pruneStaleOneTimeBlobTempDirsOnce()
-        startupWork = Task { [weak client = self] in
-            guard !Task.isCancelled, let client else { return }
+        identity.startUpkeep()
 
-            await withKeepTalkingClient(client) { kt in
-                await KeepTalkingWorkspaceActuator.reapOrphanThreadWorkspaces()(kt)
-            }
-        }
-
-        // Resolved here so their first touch can't race two concurrent callers.
+        // Resolved here so its first touch can't race two concurrent callers.
         _ = connection
-        _ = envelopeHandlers
     }
 
     deinit {
-        startupWork?.cancel()
         connection.disconnect()
         // `connection`'s weak `client` reference is already nil once `deinit`
         // begins, so run owner-side teardown directly here too.
@@ -354,7 +335,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     public func isNodeOnline(_ node: UUID) -> Bool {
-        livenessState.isNodeOnline(node)
+        node == config.node || signals.presence.current.onlineNodeIDs.contains(node)
     }
 
     func isNodeReachable(_ node: UUID) -> Bool {
@@ -362,7 +343,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     public func onlineNodeIDs() -> Set<UUID> {
-        livenessState.onlineNodeIDs()
+        signals.presence.current.onlineNodeIDs.union([config.node])
     }
 
     public func setWorkspaceProviders(_ providers: [any KeepTalkingWorkspaceProviding]) {
@@ -625,8 +606,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     /// Call when the app returns to the foreground: folds the room's live
-    /// status into `lifecycle` and announces this node to the room. Does
-    /// nothing unless connected.
+    /// status into `lifecycle`. Does nothing unless connected.
     public func refreshTransport() {
         connection.refreshTransport()
     }
@@ -639,11 +619,11 @@ public final class KeepTalkingClient: @unchecked Sendable {
         connection.isConnectionLifecycleActive(generation)
     }
 
-    /// Waits for the background work `init` started against the store. Call
+    /// Waits for the upkeep the identity started against the store. Call
     /// it before shutting a store down under a live client (tests do); the
     /// app never does, it drops the client with the store.
     public func awaitStartupWork() async {
-        await startupWork?.value
+        await identity.startUpkeep().value
     }
 
     /// Wipes all local persisted state — drops Fluent tables and clears every

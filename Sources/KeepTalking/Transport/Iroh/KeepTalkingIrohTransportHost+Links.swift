@@ -338,6 +338,7 @@ extension KeepTalkingIrohTransportHost {
             guard state.table.isCurrent(endpointID, stableID: stableID) else { return nil }
             let io = state.io.removeValue(forKey: endpointID)
             state.outbound.remove(Self.linkQueue(endpointID))
+            state.helloSentAt[endpointID] = nil
             let result = state.table.closed(
                 endpointID, stableID: stableID, now: now, wanted: state.isWanted(endpointID))
             return (io, result?.redial)
@@ -428,21 +429,46 @@ extension KeepTalkingIrohTransportHost {
     // MARK: - Hello
 
     /// Says hello on the given links: freshly sealed presence for every
-    /// attached context, so it can't be tied to what the SFU stored.
+    /// attached context, so it can't be tied to what the SFU stored. A link
+    /// that had one a moment ago gets the next after `helloSpacing`.
     func sendHello(to endpointIDs: [Data]) {
-        guard !endpointIDs.isEmpty else { return }
+        let now = clock.now
         let snapshot = state.withLockedValue {
-            state -> (Data, Data?, [(UUID, KeepTalkingIrohPresenceSeal.Key)])? in
+            state -> (
+                Data, Data?, [(UUID, KeepTalkingIrohPresenceSeal.Key, Bool)], now: [Data], later: [(Data, Duration)]
+            )? in
             guard let myID = state.myEndpointID else { return nil }
-            return (myID, state.bluetooth.myID, state.membership.contexts.values.map { ($0.nodeID, $0.key) })
+            var due: [Data] = []
+            var later: [(Data, Duration)] = []
+            for id in endpointIDs where state.table.links[id]?.isConnected == true {
+                if let last = state.helloSentAt[id], now - last < Self.helloSpacing {
+                    if state.helloPending.insert(id).inserted { later.append((id, Self.helloSpacing - (now - last))) }
+                } else {
+                    state.helloSentAt[id] = now
+                    due.append(id)
+                }
+            }
+            let contexts = state.membership.contexts.map { topic, context in
+                (context.nodeID, context.key, state.attachments[topic]?.isListening == true)
+            }
+            return (myID, state.bluetooth.myID, contexts, due, later)
         }
-        guard let snapshot else { return }
-        let (myID, bluetoothID, contexts) = snapshot
-        let blobs = contexts.compactMap { nodeID, key in
+        guard let (myID, bluetoothID, contexts, endpointIDs, later) = snapshot else { return }
+        for (id, delay) in later {
+            Task { [weak self, clock] in
+                try? await Task.sleep(for: delay, clock: clock)
+                guard let self else { return }
+                state.withLockedValue { _ = $0.helloPending.remove(id) }
+                sendHello(to: [id])
+            }
+        }
+        guard !endpointIDs.isEmpty else { return }
+        let blobs = contexts.compactMap { nodeID, key, isListening in
             try? KeepTalkingIrohPresenceSeal.seal(
                 nodeID: nodeID,
                 endpointID: myID,
                 bluetoothEndpointID: bluetoothID,
+                isListening: isListening,
                 key: key
             )
         }

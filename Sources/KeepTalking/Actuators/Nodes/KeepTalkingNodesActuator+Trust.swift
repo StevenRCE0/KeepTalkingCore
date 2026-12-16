@@ -26,21 +26,6 @@ extension KeepTalkingNodesActuator {
 
         return relation
     }
-
-    @KeepTalkingOperation
-    private static func handleIncomingP2PPresence(
-        _ kt: any KeepTalkingReceivingContext,
-        _ presence: KeepTalkingP2PPresencePayload
-    ) async throws {
-        let nodeIDText = presence.node.uuidString.lowercased()
-        do {
-            try await markNodeDiscovered(presence.node)(kt)
-        } catch {
-            kt.debug(
-                "mark node discovered failed node=\(nodeIDText) error=\(error.localizedDescription)"
-            )
-        }
-    }
 }
 
 extension KeepTalkingNodesActuator {

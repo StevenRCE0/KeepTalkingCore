@@ -22,10 +22,6 @@ public final class KeepTalkingClientSignals: Sendable {
     public let presence = KeepTalkingStateSignal<KeepTalkingClientPresence>(
         .init(onlineNodeIDs: [], change: .reset)
     )
-    public let transportStats = KeepTalkingStateSignal<KeepTalkingRuntimeStats>(.zero)
-    public let voiceCallPresenceByContext = KeepTalkingStateSignal<
-        [UUID: Set<KeepTalkingVoiceCallPresenceRegistry.Participant>]
-    >([:])
     public let workspaceFollowMode = KeepTalkingStateSignal<KeepTalkingWorkspaceFollowMode>(.free)
     public let workspaceChanges = KeepTalkingSignal<KeepTalkingWorkspaceChange>()
     public let workspaceStages = KeepTalkingSignal<KeepTalkingWorkspacePendingStage>()

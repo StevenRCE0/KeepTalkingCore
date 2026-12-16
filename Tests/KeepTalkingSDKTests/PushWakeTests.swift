@@ -8,9 +8,8 @@ struct PushWakeTests {
     @Test("context push is sent while the recipient transport is still online")
     func contextPushDoesNotUseTransportLivenessAsVisibility() async throws {
         let fixture = try await ContextWakeFixture.make()
-        _ = fixture.client.livenessState.observePresence(
-            from: fixture.remoteNodeID,
-            echoCooldown: 1
+        fixture.client.signals.presence.send(
+            .init(onlineNodeIDs: [fixture.remoteNodeID], change: .online(fixture.remoteNodeID))
         )
 
         await withKeepTalkingClient(fixture.client) { kt in

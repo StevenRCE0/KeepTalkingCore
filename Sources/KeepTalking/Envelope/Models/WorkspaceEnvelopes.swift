@@ -56,29 +56,3 @@ extension KeepTalkingWorkspaceResourcesPayload: KeepTalkingEnvelope {
     public static var kind: KeepTalkingEnvelopeKind { .workspaceResources }
     public var transportContextID: UUID? { contextID }
 }
-
-extension KeepTalkingEnvelopeAsyncHandlers {
-    mutating func registerWorkspaceHandlers(for client: KeepTalkingClient) {
-        registerReportingApplied(KeepTalkingWorkspaceDeltaPayload.self) { kt, payload in
-            return KeepTalkingWorkspaceActuator.handleIncomingWorkspaceDelta(payload)(kt)
-        }
-        registerReportingApplied(KeepTalkingWorkspaceStagePayload.self) { kt, payload in
-            return try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceStage(
-                payload
-            )(kt)
-        }
-        register(KeepTalkingWorkspaceViewportPayload.self) { kt, payload in
-            KeepTalkingWorkspaceActuator.handleIncomingWorkspaceViewport(payload)(kt)
-        }
-        registerReportingApplied(KeepTalkingWorkspaceCatalogPayload.self) { kt, payload in
-            return try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceCatalog(
-                payload
-            )(kt)
-        }
-        registerReportingApplied(KeepTalkingWorkspaceResourcesPayload.self) { kt, payload in
-            return try await KeepTalkingWorkspaceActuator.handleIncomingWorkspaceResources(
-                payload
-            )(kt)
-        }
-    }
-}

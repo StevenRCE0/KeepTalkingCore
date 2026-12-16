@@ -7,8 +7,7 @@ import Foundation
 /// message, and neither holds up an ack or a voice heartbeat.
 public struct KeepTalkingEnvelopeDelivery: Sendable, Hashable {
     public enum Lane: UInt8, Sendable, CaseIterable {
-        /// Small and urgent: presence, trust, voice call state, acks, blob
-        /// negotiation.
+        /// Small and urgent: trust, voice call state, acks, blob negotiation.
         case control = 0x01
         /// What a person or an agent waits on: messages, attachment records,
         /// transcript lines, action calls and their results.
@@ -25,8 +24,7 @@ public struct KeepTalkingEnvelopeDelivery: Sendable, Hashable {
 extension KeepTalkingEnvelopeKind {
     public var delivery: KeepTalkingEnvelopeDelivery {
         switch self {
-            case .p2pPresence,
-                .voiceCallStarted,
+            case .voiceCallStarted,
                 .voiceCallEnded,
                 .requestAck,
                 .blobTransfer,

@@ -306,19 +306,6 @@ public enum KeepTalkingNodesActuator {
         }
     }
 
-    @KeepTalkingOperation
-    private static func handlePeerConnect(
-        _ kt: KeepTalkingClient,
-        nodeID: UUID,
-        generation: UInt64
-    ) async {
-        // Centralized: the node-online task set lives in Maintenance.
-        await dispatchMaintenance(
-            .nodeOnline(node: nodeID),
-            generation: generation
-        )(kt)
-    }
-
     /// `sealed`: it came encrypted to us, so its sender is who it says —
     /// only then is the global alias it carries kept.
     @KeepTalkingOperation

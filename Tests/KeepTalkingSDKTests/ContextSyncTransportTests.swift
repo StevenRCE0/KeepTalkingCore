@@ -41,7 +41,7 @@ struct ContextSyncTransportTests {
                 syncID: syncID,
                 contextID: contextID,
                 peerID: peerID,
-                phase: .completed
+                phase: .completed(changed: true)
             ),
         ]
         // A `values` stream keeps the SDK's emission order; subscribe before

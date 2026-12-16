@@ -7,7 +7,8 @@ public struct KeepTalkingContextSyncEvent: Sendable, Equatable {
         // No side-note phase: side notes report through
         // `KeepTalkingClient.onSideNotesChanged`, which fires for local writes
         // and pushes too — not only for changes observed during a reconcile.
-        case completed
+        /// `changed`: it brought in messages or deletions.
+        case completed(changed: Bool)
         case failed(String)
     }
 

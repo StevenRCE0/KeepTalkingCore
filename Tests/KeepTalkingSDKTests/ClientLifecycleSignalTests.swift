@@ -91,7 +91,7 @@ struct ClientLifecycleSignalTests {
         #expect(client.lifecycle.current.phase == .idle)
         try await withKeepTalkingClient(client) { kt async throws in
             #expect(throws: KeepTalkingTransportError.notAttached) {
-                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingNode(id: UUID()))(kt)
             }
         }
     }
@@ -112,7 +112,7 @@ struct ClientLifecycleSignalTests {
         #expect(fixture.lifecycle.snapshot.last?.transport == .offline)
         try await withKeepTalkingClient(fixture.client) { kt async throws in
             #expect(throws: KeepTalkingTransportError.notAttached) {
-                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingNode(id: UUID()))(kt)
             }
         }
     }
@@ -176,7 +176,7 @@ struct ClientLifecycleSignalTests {
         #expect(attachment.detachCount == 1)
         try await withKeepTalkingClient(fixture.client) { kt async throws in
             #expect(throws: KeepTalkingTransportError.notAttached) {
-                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
+                try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingNode(id: UUID()))(kt)
             }
         }
     }
@@ -236,24 +236,7 @@ struct ClientLifecycleSignalTests {
         #expect(fixture.client.lifecycle.current.phase == .idle)
     }
 
-    @Test("a status change no event announced reaches the lifecycle by the next stats sample")
-    func unannouncedStatusIsSampled() async throws {
-        let fixture = try await makeFixture()
-        try await fixture.client.connect()
-        await fixture.lifecycle.waitForCount(3)
-        let attachment = try #require(fixture.attachment)
-
-        let offline = KeepTalkingTransportStatus(state: .offline, path: nil)
-        attachment.drift(to: offline)
-        await fixture.lifecycle.waitForCount(4)
-        let last = try #require(fixture.lifecycle.snapshot.last)
-        #expect(last.phase == .connected)
-        #expect(last.transport == offline)
-        #expect(last.cause == .transportChanged)
-        fixture.client.disconnect()
-    }
-
-    @Test("refreshing the transport folds the live status at once and announces us")
+    @Test("refreshing the transport folds in the live status")
     func refreshTransport() async throws {
         let fixture = try await makeFixture()
         fixture.client.refreshTransport()
@@ -263,74 +246,43 @@ struct ClientLifecycleSignalTests {
         try await fixture.client.connect()
         await fixture.lifecycle.waitForCount(3)
         let attachment = try #require(fixture.attachment)
-        let heartbeats = attachment.envelopes.count
 
         let degraded = KeepTalkingTransportStatus(state: .degraded, path: .relay)
         attachment.drift(to: degraded)
         fixture.client.refreshTransport()
         #expect(fixture.client.lifecycle.current.transport == degraded)
-        #expect(attachment.envelopes.count > heartbeats)
-        #expect(attachment.envelopes.last is KeepTalkingP2PPresencePayload)
         fixture.client.disconnect()
     }
 
-    @Test("presence follows reachability edges, the liveness sweep, and disconnect")
+    @Test("presence follows the room's online list and disconnect")
     func presence() async throws {
         let fixture = try await makeFixture()
         let presence = SignalRecorder<KeepTalkingClientPresence>()
         fixture.client.presence.observe { presence.record($0) }
         await presence.waitForCount(1)
         try await fixture.client.connect()
-        await fixture.lifecycle.waitForCount(3)
         let attachment = try #require(fixture.attachment)
 
         let peer = UUID()
-        let start = Date()
-        attachment.emit(.peerConnected(peer))
+        attachment.online([peer])
         await presence.waitForCount(2)
         #expect(presence.snapshot.last == .init(onlineNodeIDs: [peer], change: .online(peer)))
         #expect(fixture.client.isNodeOnline(peer))
-        // The edge starts the node-online pass, which sweeps presence on the
-        // real clock; let it land before sweeping at simulated times.
-        await presence.settle()
 
-        // Aged out of the liveness window: the sweep reports offline.
-        fixture.client.connection.sweepPresence(now: start.addingTimeInterval(41))
+        attachment.online([])
         await presence.waitForCount(3)
         #expect(presence.snapshot.last == .init(onlineNodeIDs: [], change: .offline(peer)))
 
-        // Seen again without an edge: the sweep reports online.
-        let later = start.addingTimeInterval(60)
-        _ = fixture.client.livenessState.observePresence(from: peer, echoCooldown: 0, now: later)
-        fixture.client.connection.sweepPresence(now: later)
+        attachment.online([peer])
+        // A report that was overtaken changes nothing.
+        attachment.emit(.presenceChanged(.init(online: [], revision: 1)))
         await presence.waitForCount(4)
-        #expect(presence.snapshot.last == .init(onlineNodeIDs: [peer], change: .online(peer)))
+        #expect(fixture.client.isNodeOnline(peer))
 
         fixture.client.disconnect()
         await presence.waitForCount(5)
         #expect(presence.snapshot.last == .init(onlineNodeIDs: [], change: .reset))
         #expect(!fixture.client.isNodeOnline(peer))
-    }
-
-    @Test("a heartbeat from a member counts as reachability; our own heartbeat goes out on ready")
-    func presenceHeartbeats() async throws {
-        let fixture = try await makeFixture()
-        try await fixture.client.connect()
-        await fixture.lifecycle.waitForCount(3)
-        let attachment = try #require(fixture.attachment)
-
-        let peer = UUID()
-        attachment.emit(.envelope(KeepTalkingP2PPresencePayload(node: peer), from: nil))
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !fixture.client.isNodeOnline(peer), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(fixture.client.isNodeOnline(peer))
-
-        attachment.emit(.readyToSend)
-        let ours = attachment.envelopes.compactMap { $0 as? KeepTalkingP2PPresencePayload }
-        #expect(ours.contains { $0.node == fixture.nodeID })
-        fixture.client.disconnect()
     }
 
     @Test("events from a detached attachment are dropped")
@@ -342,31 +294,9 @@ struct ClientLifecycleSignalTests {
         fixture.client.disconnect()
 
         let peer = UUID()
-        attachment.emit(.peerConnected(peer))
+        attachment.online([peer])
         try await Task.sleep(for: .milliseconds(100))
         #expect(!fixture.client.isNodeOnline(peer))
-    }
-
-    @Test("transport stats are sampled while connected and published only on change")
-    func transportStatsSampling() async throws {
-        let fixture = try await makeFixture()
-        let stats = SignalRecorder<KeepTalkingRuntimeStats>()
-        fixture.client.transportStats.observe { stats.record($0) }
-        await stats.waitForCount(1)
-        try await fixture.client.connect()
-        await fixture.lifecycle.waitForCount(3)
-        let baseline = stats.snapshot.count
-
-        try await withKeepTalkingClient(fixture.client) { kt in
-            try KeepTalkingTransferActuator.sendEnvelope(KeepTalkingP2PPresencePayload(node: UUID()))(kt)
-            await stats.waitForCount(baseline + 1)
-            #expect(stats.snapshot.last?.envelopesSent == fixture.attachment?.envelopes.count)
-
-            let settled = stats.snapshot.count
-            try await Task.sleep(for: .seconds(1.5))
-            #expect(stats.snapshot.count == settled)
-            fixture.client.disconnect()
-        }
     }
 
     @Test("a lifecycle values stream ends when the client is released")
@@ -388,7 +318,7 @@ struct ClientLifecycleSignalTests {
         #expect(await withTimeout { await consumer.value } == 1)
     }
 
-    @Test("KeepTalkingClient releases cleanly on deinit and bounds orphanAttachments on disconnect")
+    @Test("KeepTalkingClient releases cleanly on deinit, and orphanAttachments stay bounded")
     func clientDeinitAndBoundedOrphans() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         weak var weakClient: KeepTalkingClient?
@@ -410,7 +340,6 @@ struct ClientLifecycleSignalTests {
             #expect(client.orphanAttachments.withLockedValue { $0.count } == 256)
 
             client.disconnect()
-            #expect(client.orphanAttachments.withLockedValue { $0.isEmpty })
         }
 
         #expect(weakClient == nil)

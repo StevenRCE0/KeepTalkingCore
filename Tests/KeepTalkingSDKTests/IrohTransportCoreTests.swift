@@ -153,6 +153,26 @@ struct IrohMembershipTests {
         #expect(membership.contexts[topic.topic]?.unlisted.isEmpty == true)
     }
 
+    @Test("The SFU's list counts until it drops a member or is gone too long; a hello says who is in the call")
+    func listedAndListening() {
+        var membership = membership()
+        let presence = Presence(nodeID: alice, endpointID: id(0x10))
+        _ = membership.learn(presence, in: topic.topic, from: .sfu(reportedID: id(0x10)), myID: me, now: start)
+        #expect(membership.contexts[topic.topic]?.listed == [id(0x10)])
+        #expect(membership.contexts[topic.topic]?.listening == [])
+        membership.clearListed()
+        #expect(membership.contexts[topic.topic]?.listed == [])
+        let joinedBefore = membership.markJoined(topic.topic)
+        membership.markAllUnjoined()
+        let joinedAgain = membership.markJoined(topic.topic)
+        #expect(!joinedBefore)
+        #expect(joinedAgain)
+        var inCall = Presence(nodeID: bob, endpointID: id(0x20))
+        inCall.isListening = true
+        _ = membership.learn(inCall, in: topic.topic, from: .networkLink(id(0x20)), myID: me, now: start)
+        #expect(membership.contexts[topic.topic]?.listening == [id(0x20)])
+    }
+
     @Test("A hello that no longer lists a context means the peer left it")
     func helloLeaves() {
         var membership = membership()

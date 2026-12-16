@@ -1,12 +1,12 @@
 import Foundation
 
 /// Wire format of the SFU protocol spoken with the Rust `kt-sfu`
-/// (ALPN `keeptalking/sfu/2`; `KeepTalkingSFU` branch `iroh-sfu`,
-/// `src/proto.rs`). Frames are `[u32 BE length = 1 + body][u8 tag][body]`.
+/// (ALPN `keeptalking/sfu/3`; `KeepTalkingSFU`, `src/proto.rs`). Frames are
+/// `[u32 BE length = 1 + body][u8 tag][body]`.
 ///
 /// - **Session stream** — the one bidirectional stream the client opens
-///   first: SUBSCRIBE / UNSUBSCRIBE / ANNOUNCE up; SNAPSHOT / JOINED / LEFT /
-///   PRESENCE / ERROR down.
+///   first: FOLLOW / UNFOLLOW / LISTEN up; ROSTER / ONLINE / OFFLINE / ERROR
+///   down. Each carries many rooms.
 /// - **Lane streams** — unidirectional, each starting with its lane byte
 ///   (`KeepTalkingEnvelopeDelivery.Lane`): PUBLISH / PUBLISH_TO up, DELIVER
 ///   down, on the same lane. Control and interactive are long-lived; a bulk
@@ -14,13 +14,13 @@ import Foundation
 ///
 /// Rooms are keyed by a 32-byte topic derived from the context secret
 /// (`KeepTalkingIrohTopic`), so the SFU never sees a context id. Member ids
-/// are 32-byte ed25519 endpoint ids. Announced blobs and published payloads
+/// are 32-byte ed25519 endpoint ids. Presence blobs and published payloads
 /// are opaque to the SFU.
 ///
 /// A frame whose length prefix is in range but whose tag or body doesn't
 /// parse is skipped; only a bad length prefix ends the session.
 enum KeepTalkingIrohSFUFrame {
-    static let alpn = Data("keeptalking/sfu/2".utf8)
+    static let alpn = Data("keeptalking/sfu/3".utf8)
     static let maxPublishLength = 1 << 20
     static let maxFrameLength = maxPublishLength + 64 * 1024
     static let maxAnnounceLength = 1024
@@ -29,44 +29,56 @@ enum KeepTalkingIrohSFUFrame {
     static let noTopic = Data(count: topicLength)
 
     enum Tag {
-        static let subscribe: UInt8 = 0x21
-        static let unsubscribe: UInt8 = 0x22
-        static let announce: UInt8 = 0x23
+        static let follow: UInt8 = 0x21
+        static let unfollow: UInt8 = 0x22
+        static let listen: UInt8 = 0x23
         static let publish: UInt8 = 0x24
         static let publishTo: UInt8 = 0x25
-        static let snapshot: UInt8 = 0x31
-        static let joined: UInt8 = 0x32
-        static let left: UInt8 = 0x33
-        static let presence: UInt8 = 0x34
+        static let roster: UInt8 = 0x31
+        static let online: UInt8 = 0x32
+        static let offline: UInt8 = 0x33
         static let deliver: UInt8 = 0x35
         static let error: UInt8 = 0x3F
     }
 
-    static let snapshotMore: UInt8 = 0x01
+    static let rosterMore: UInt8 = 0x01
+
+    /// A room with someone's sealed presence in it.
+    struct Presence: Equatable, Sendable {
+        let topic: Data
+        let blob: Data
+    }
 
     struct Member: Equatable, Sendable {
         let endpointID: Data
         let blob: Data
     }
 
+    struct Roster: Equatable, Sendable {
+        let topic: Data
+        let members: [Member]
+    }
+
     enum Client: Equatable, Sendable {
-        case subscribe(topic: Data)
-        case unsubscribe(topic: Data)
-        case announce(topic: Data, blob: Data)
-        /// Reliable fan-out: the SFU sends it to every other subscriber.
+        /// Adds rooms, or replaces our presence in ones already followed.
+        case follow([Presence])
+        case unfollow([Data])
+        /// Whether to send us the room's voice. Off for a newly followed room.
+        case listen(topic: Data, on: Bool)
+        /// Reliable fan-out: the SFU sends it to every other follower.
         case publish(topic: Data, payload: Data)
-        /// To one subscriber of the topic only.
+        /// To one follower of the topic only.
         case publishTo(topic: Data, recipient: Data, payload: Data)
     }
 
     enum Server: Equatable, Sendable {
-        /// One chunk of a room's snapshot. The union of the chunks up to the
-        /// first without `more` is the whole room.
-        case snapshot(topic: Data, members: [Member], more: Bool)
-        case joined(topic: Data, endpointID: Data)
-        case left(topic: Data, endpointID: Data)
-        case presence(topic: Data, endpointID: Data, blob: Data)
-        /// A payload another subscriber published; the SFU doesn't name the
+        /// Everyone in rooms we just followed. With `more`, the last room goes
+        /// on as the first room of the next roster.
+        case roster([Roster], more: Bool)
+        /// A device appeared in these rooms, or changed its presence there.
+        case online(endpointID: Data, rooms: [Presence])
+        case offline(endpointID: Data, topics: [Data])
+        /// A payload another follower published; the SFU doesn't name the
         /// sender (the sealed payload does).
         case deliver(topic: Data, payload: Data)
         /// `topic` is `noTopic` when the error isn't about one room.
@@ -85,16 +97,16 @@ enum KeepTalkingIrohSFUFrame {
         var body = Data()
         let tag: UInt8
         switch frame {
-            case .subscribe(let topic):
+            case .follow(let rooms):
+                rooms.forEach { append($0, to: &body) }
+                tag = Tag.follow
+            case .unfollow(let topics):
+                topics.forEach { body.append($0) }
+                tag = Tag.unfollow
+            case .listen(let topic, let on):
                 body.append(topic)
-                tag = Tag.subscribe
-            case .unsubscribe(let topic):
-                body.append(topic)
-                tag = Tag.unsubscribe
-            case .announce(let topic, let blob):
-                body.append(topic)
-                body.append(blob)
-                tag = Tag.announce
+                body.append(on ? 1 : 0)
+                tag = Tag.listen
             case .publish(let topic, let payload):
                 body.append(topic)
                 body.append(payload)
@@ -108,34 +120,37 @@ enum KeepTalkingIrohSFUFrame {
         return framed(tag: tag, body: body)
     }
 
+    private static func append(_ presence: Presence, to body: inout Data) {
+        body.append(presence.topic)
+        body.appendBigEndian(UInt32(presence.blob.count))
+        body.append(presence.blob)
+    }
+
     /// Server-side encoding, used by tests to feed the client decoder.
     static func encode(_ frame: Server) -> Data {
         var body = Data()
         let tag: UInt8
         switch frame {
-            case .snapshot(let topic, let members, let more):
-                body.append(topic)
-                body.append(more ? snapshotMore : 0)
-                body.appendBigEndian(UInt16(members.count))
-                for member in members {
-                    body.append(member.endpointID)
-                    body.appendBigEndian(UInt32(member.blob.count))
-                    body.append(member.blob)
+            case .roster(let rooms, let more):
+                body.append(more ? rosterMore : 0)
+                for room in rooms {
+                    body.append(room.topic)
+                    body.appendBigEndian(UInt16(room.members.count))
+                    for member in room.members {
+                        body.append(member.endpointID)
+                        body.appendBigEndian(UInt32(member.blob.count))
+                        body.append(member.blob)
+                    }
                 }
-                tag = Tag.snapshot
-            case .joined(let topic, let endpointID):
-                body.append(topic)
+                tag = Tag.roster
+            case .online(let endpointID, let rooms):
                 body.append(endpointID)
-                tag = Tag.joined
-            case .left(let topic, let endpointID):
-                body.append(topic)
+                rooms.forEach { append($0, to: &body) }
+                tag = Tag.online
+            case .offline(let endpointID, let topics):
                 body.append(endpointID)
-                tag = Tag.left
-            case .presence(let topic, let endpointID, let blob):
-                body.append(topic)
-                body.append(endpointID)
-                body.append(blob)
-                tag = Tag.presence
+                topics.forEach { body.append($0) }
+                tag = Tag.offline
             case .deliver(let topic, let payload):
                 body.append(topic)
                 body.append(payload)
@@ -186,34 +201,36 @@ enum KeepTalkingIrohSFUFrame {
         var reader = ByteReader(frame)
         let tag = try reader.byte()
         switch tag {
-            case Tag.snapshot:
-                let topic = try reader.bytes(topicLength)
+            case Tag.roster:
                 let flags = try reader.byte()
-                let count = Int(try reader.uint16())
-                var members: [Member] = []
-                members.reserveCapacity(min(count, 1024))
-                for _ in 0..<count {
-                    let id = try reader.bytes(endpointIDLength)
-                    let length = Int(try reader.uint32())
-                    members.append(Member(endpointID: id, blob: try reader.bytes(length)))
+                var rooms: [Roster] = []
+                while reader.remaining > 0 {
+                    let topic = try reader.bytes(topicLength)
+                    let count = Int(try reader.uint16())
+                    var members: [Member] = []
+                    members.reserveCapacity(min(count, 1024))
+                    for _ in 0..<count {
+                        let id = try reader.bytes(endpointIDLength)
+                        let length = Int(try reader.uint32())
+                        members.append(Member(endpointID: id, blob: try reader.bytes(length)))
+                    }
+                    rooms.append(Roster(topic: topic, members: members))
                 }
-                return .snapshot(topic: topic, members: members, more: flags & snapshotMore != 0)
-            case Tag.joined:
-                return .joined(
-                    topic: try reader.bytes(topicLength),
-                    endpointID: try reader.bytes(endpointIDLength)
-                )
-            case Tag.left:
-                return .left(
-                    topic: try reader.bytes(topicLength),
-                    endpointID: try reader.bytes(endpointIDLength)
-                )
-            case Tag.presence:
-                return .presence(
-                    topic: try reader.bytes(topicLength),
-                    endpointID: try reader.bytes(endpointIDLength),
-                    blob: reader.rest()
-                )
+                return .roster(rooms, more: flags & rosterMore != 0)
+            case Tag.online:
+                let endpointID = try reader.bytes(endpointIDLength)
+                var rooms: [Presence] = []
+                while reader.remaining > 0 {
+                    let topic = try reader.bytes(topicLength)
+                    let length = Int(try reader.uint32())
+                    rooms.append(Presence(topic: topic, blob: try reader.bytes(length)))
+                }
+                return .online(endpointID: endpointID, rooms: rooms)
+            case Tag.offline:
+                let endpointID = try reader.bytes(endpointIDLength)
+                var topics: [Data] = []
+                while reader.remaining > 0 { topics.append(try reader.bytes(topicLength)) }
+                return .offline(endpointID: endpointID, topics: topics)
             case Tag.deliver:
                 return .deliver(topic: try reader.bytes(topicLength), payload: reader.rest())
             case Tag.error:

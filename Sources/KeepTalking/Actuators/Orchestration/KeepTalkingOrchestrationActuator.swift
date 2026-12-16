@@ -144,8 +144,6 @@ public enum KeepTalkingOrchestrationActuator {
         let model = agent.main.model
         let actConnector = agent.act.connector
 
-        await ensureMCPToolChangeObserverInstalled()(kt)
-
         let modelProfile = agent.main.profile
         let modelTakesTools = modelProfile?.supportsToolCalling ?? true
         let modelTakesAttachments = modelProfile?.supportsAttachments ?? true

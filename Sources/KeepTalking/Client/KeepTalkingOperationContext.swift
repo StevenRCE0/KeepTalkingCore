@@ -91,12 +91,17 @@ public protocol KeepTalkingReceivingContext: AnyObject, KeepTalkingConversationC
         priority: TaskPriority?, _ operation: @escaping @Sendable () async -> Void
     ) -> Task<Void, Never>
     func blobArrived(_ blobID: String, in contextID: UUID)
+    /// Members online now, this node included.
+    func onlineNodeIDs() -> Set<UUID>
     /// Threads what a sync brought in. A conversation without a client leaves
     /// that for when it opens.
     func threadSyncedMessages() async throws
 }
 
 extension KeepTalkingReceivingContext {
+    public var voiceCallPresence: KeepTalkingVoiceCallPresenceRegistry { identity.voiceCallPresence }
+    var voiceCalls: KeepTalkingVoiceCallRegistry { identity.voiceCalls }
+    var catchUps: KeepTalkingCatchUpQueue { identity.catchUps }
     var syncSummaries: KeepTalkingSyncSummaryCache { identity.syncSummaries }
     var threadingGate: KeepTalkingSerialGate { identity.threadingGate }
     var messageDeletionGate: KeepTalkingSerialGate { identity.messageDeletionGate }

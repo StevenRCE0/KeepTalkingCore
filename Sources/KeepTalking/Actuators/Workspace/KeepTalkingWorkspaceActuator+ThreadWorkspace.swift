@@ -50,9 +50,12 @@ extension KeepTalkingWorkspaceActuator {
     }
 
     @KeepTalkingOperation
-    private static func reapOrphanThreadWorkspaces(_ kt: KeepTalkingClient) async {
+    private static func reapOrphanThreadWorkspaces(
+        _ database: any Database,
+        of workspaces: KeepTalkingThreadWorkspaceManager
+    ) async {
         let rows =
-            (try? await KeepTalkingThreadWorkspace.query(on: kt.database)
+            (try? await KeepTalkingThreadWorkspace.query(on: database)
                 .with(\.$thread)
                 .all()) ?? []
         var liveThreadIDs = Set<UUID>()
@@ -60,11 +63,11 @@ extension KeepTalkingWorkspaceActuator {
             if let thread = row.$thread.value, thread.state != .archived {
                 liveThreadIDs.insert(row.$thread.id)
             } else {
-                await kt.threadWorkspaces.seal(threadID: row.$thread.id)
-                try? await row.delete(on: kt.database)
+                await workspaces.seal(threadID: row.$thread.id)
+                try? await row.delete(on: database)
             }
         }
-        await kt.threadWorkspaces.reapOrphans(
+        await workspaces.reapOrphans(
             liveThreadIDs: liveThreadIDs,
             maxAge: 7 * 24 * 60 * 60
         )

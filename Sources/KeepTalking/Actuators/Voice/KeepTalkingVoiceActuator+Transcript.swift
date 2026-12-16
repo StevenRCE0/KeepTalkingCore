@@ -9,7 +9,7 @@ extension KeepTalkingVoiceActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func ensureVoiceCall(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         sessionID: UUID,
         contextID: UUID,
         participant: UUID? = nil,
@@ -149,7 +149,7 @@ extension KeepTalkingVoiceActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func handleIncomingVoiceTranscriptLine(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ payload: KeepTalkingVoiceCallTranscriptLinePayload
     ) async throws -> Bool {
         let db = kt.database
@@ -352,7 +352,7 @@ extension KeepTalkingVoiceActuator {
             return
         }
         try? await Task.sleep(for: .seconds(sealProbeWaitSeconds))
-        kt.voiceCallPresence.retainOnline(kt.onlineNodeIDs())
+        kt.voiceCallPresence.retainOnline(kt.onlineNodeIDs(), in: contextID)
         let others = kt.voiceCallPresence.participants(in: contextID)
             .map(\.nodeID)
             .filter { $0 != kt.config.node }
@@ -397,9 +397,8 @@ extension KeepTalkingVoiceActuator {
         _ kt: KeepTalkingClient,
         staleness: TimeInterval = 120
     ) async {
-        kt.voiceCallPresence.retainOnline(kt.onlineNodeIDs())
         let now = Date()
-        for call in kt.voiceCalls.activeCalls() {
+        for call in kt.voiceCalls.activeCalls() where call.contextID == kt.config.contextID {
             let sessionID = call.id
             let peerPresent =
                 kt.voiceCallPresence

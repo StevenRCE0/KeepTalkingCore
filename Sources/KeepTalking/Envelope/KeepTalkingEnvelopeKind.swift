@@ -13,7 +13,6 @@ public enum KeepTalkingEnvelopeKind: String, Codable, Sendable {
     case actionCatalogRequest
     case actionCatalogResult
     case encryptedAgentTurnContinuationResponse
-    case p2pPresence
     /// Broadcast: "I have started or joined the voice call in this
     /// context." Peers use it to populate their participant set.
     case voiceCallStarted

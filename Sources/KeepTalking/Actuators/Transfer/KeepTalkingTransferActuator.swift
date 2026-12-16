@@ -38,28 +38,20 @@ public enum KeepTalkingTransferActuator {
         }
     }
 
-    static func buildEnvelopeHandlers(
-        for client: KeepTalkingClient
-    ) -> KeepTalkingEnvelopeAsyncHandlers {
-        var handlers = KeepTalkingEnvelopeAsyncHandlers()
-        handlers.registerMessagingHandlers(for: client)
-        handlers.registerNodeHandlers(for: client)
-        handlers.registerContextSyncHandlers(for: client)
-        handlers.registerActionCallHandlers(for: client)
-        handlers.registerVoiceCallHandlers(for: client)
-        handlers.registerBlobTransferHandlers(for: client)
-        handlers.registerWorkspaceHandlers(for: client)
-        handlers.registerPeerInviteHandlers(for: client)
-
-        return handlers
-    }
-
     @KeepTalkingOperation
     private static func handleIncomingEnvelope(
         _ kt: KeepTalkingClient,
         _ envelope: any KeepTalkingEnvelope
     ) async throws {
-        let applied = try await kt.envelopeHandlers.handle(envelope, kt)
+        let applied: Bool
+        if let handled = try await clientHandlers.handle(envelope, kt) {
+            applied = handled
+        } else {
+            applied = try await receivingHandlers.handle(envelope, kt) ?? true
+        }
+        if let ended = envelope as? KeepTalkingVoiceCallEndedPayload {
+            KeepTalkingVoiceActuator.handleVoiceCallEndedProbe(ended)(kt)
+        }
         kt.activeVoiceSession?.receiveVoiceEnvelope(envelope)
         guard applied else { return }
         kt.signals.envelopes.send(envelope)

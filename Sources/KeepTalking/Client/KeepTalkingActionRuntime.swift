@@ -63,6 +63,12 @@ public final class KeepTalkingActionRuntime: Sendable {
             credentialStore: acpCredentialStore
         )
         #endif
+        Task { [mcpManager] in
+            await mcpManager.setActionToolsChangedHandler { actionID in
+                await KeepTalkingActionCatalogCache.shared.invalidate(nodeID: node, contextID: nil)
+                onLog?("[ai] catalog invalidated: tools changed action=\(actionID.uuidString.lowercased())")
+            }
+        }
         if let onLog {
             Task { [skillManager, mcpManager] in
                 await skillManager.setLogHandler(onLog)

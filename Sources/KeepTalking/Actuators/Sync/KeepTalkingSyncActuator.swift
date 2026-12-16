@@ -35,6 +35,19 @@ public enum KeepTalkingSyncActuator {
         }
     }
 
+    /// Syncs with `node` when its turn comes, unless it went offline meanwhile.
+    @KeepTalkingOperation
+    private static func catchUp(
+        _ kt: any KeepTalkingReceivingContext,
+        with node: UUID,
+        generation: UInt64
+    ) async {
+        await kt.catchUps.run(with: node, for: kt.contextID) {
+            guard !Task.isCancelled, kt.onlineNodeIDs().contains(node) else { return }
+            await syncCurrentContext(with: node, generation: generation)(kt)
+        }
+    }
+
     private static func performContextSync(
         _ kt: any KeepTalkingReceivingContext,
         with node: UUID,
@@ -127,7 +140,9 @@ public enum KeepTalkingSyncActuator {
                 throw KeepTalkingClientError.clientDisconnected
             }
 
-            try await kt.threadSyncedMessages()
+            let synced = try await KeepTalkingContextActuator.requireContext(contextID)(kt.database)
+            let changed = synced.syncRevision != context.syncRevision
+            if changed { try await kt.threadSyncedMessages() }
 
             kt.debug(
                 "context sync complete peer=\(node.uuidString.lowercased()) context=\(persistedContextID.uuidString.lowercased())"
@@ -137,7 +152,7 @@ public enum KeepTalkingSyncActuator {
                     syncID: syncID,
                     contextID: persistedContextID,
                     peerID: node,
-                    phase: .completed
+                    phase: .completed(changed: changed)
                 )
             )
         } catch {

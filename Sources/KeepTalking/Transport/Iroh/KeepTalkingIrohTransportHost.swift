@@ -16,7 +16,7 @@ import Logging
 /// `connect()` attaches its context as a room (`KeepTalkingIrohAttachment`);
 /// everything below is shared by every attached room.
 ///
-/// - **SFU** — one connection to the Rust `kt-sfu` (`keeptalking/sfu/2`): a
+/// - **SFU** — one connection to the Rust `kt-sfu` (`keeptalking/sfu/3`): a
 ///   session stream for room management, and a stream per lane.
 ///   Each attached context subscribes to its *topic* (`KeepTalkingIrohTopic`,
 ///   derived from the context secret) and announces a sealed presence blob
@@ -156,6 +156,10 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     static let memberRetention: Duration = .seconds(30 * 60)
     static let acceptGrace: Duration = .seconds(30)
     static let helloInterval: Duration = .seconds(1)
+    /// Apart by a little more than a peer takes them in, so none is dropped.
+    static let helloSpacing: Duration = .milliseconds(1200)
+    /// How long the SFU's last roster counts after its session went down.
+    static let rosterGrace: Duration = .seconds(30)
     static let sfuStallTimeout: Duration = .seconds(20)
     static let pingInterval: Duration = .seconds(2)
     static let silenceAfter: Duration = .seconds(6)
@@ -267,61 +271,90 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
 
     // MARK: - Attachments
 
-    /// Registers a context: subscribes to its topic at the SFU, announces our
-    /// sealed presence and says hello on every link. The endpoint must be
-    /// bound (`start()`). A later attach of the same topic takes it over.
-    func attach(
-        _ sink: KeepTalkingIrohAttachment,
-        topic: KeepTalkingIrohTopic,
-        nodeID: UUID,
-        secret: Data,
-        policy: DeliveryPolicy? = nil
-    ) throws {
+    struct NewRoom {
+        let sink: KeepTalkingIrohAttachment
+        let nodeID: UUID
+        let secret: Data
+        var policy: DeliveryPolicy? = nil
+    }
+
+    /// Registers rooms: one FOLLOW for all of them at the SFU, and one hello
+    /// on every link. The endpoint must be bound (`start()`). Attaching a
+    /// topic again takes it over.
+    func attach(_ rooms: [NewRoom]) throws {
+        guard !rooms.isEmpty else { return }
         let (myID, bluetoothID) = try state.withLockedValue { state -> (Data, Data?) in
             guard !state.isShutDown, let myID = state.myEndpointID else { throw HostError.stopped }
             return (myID, state.bluetooth.myID)
         }
-        let blob = try KeepTalkingIrohPresenceSeal.seal(
-            nodeID: nodeID,
-            endpointID: myID,
-            bluetoothEndpointID: bluetoothID,
-            contextID: topic.contextID,
-            secret: secret
-        )
-        assert(blob.count <= KeepTalkingIrohSFUFrame.maxAnnounceLength)
-        let (doorbell, links, joined, supersededSink) = try state.withLockedValue {
-            state -> (AsyncStream<Void>.Continuation?, [Data], Bool, KeepTalkingIrohAttachment?) in
+        let blobs = try rooms.map { room in
+            try KeepTalkingIrohPresenceSeal.seal(
+                nodeID: room.nodeID,
+                endpointID: myID,
+                bluetoothEndpointID: bluetoothID,
+                contextID: room.sink.topic.contextID,
+                secret: room.secret
+            )
+        }
+        let (doorbell, links, joined, superseded) = try state.withLockedValue {
+            state -> (
+                AsyncStream<Void>.Continuation?, [Data], [KeepTalkingIrohAttachment], [KeepTalkingIrohAttachment]
+            ) in
             guard !state.isShutDown else { throw HostError.stopped }
-            state.membership.attach(topic, nodeID: nodeID, secret: secret)
-            let joined = state.membership.contexts[topic.topic]?.joined ?? false
-            let previous = state.attachments[topic.topic]
-            var attachment = Attachment(sink: sink, topic: topic, nodeID: nodeID, blob: blob)
-            attachment.policy = policy
-            if let previous { attachment.inheritCounters(from: previous) }
-            state.attachments[topic.topic] = attachment
+            var joined: [KeepTalkingIrohAttachment] = []
+            var superseded: [KeepTalkingIrohAttachment] = []
+            var follows: [KeepTalkingIrohSFUFrame.Presence] = []
+            for (room, blob) in zip(rooms, blobs) {
+                let topic = room.sink.topic
+                state.membership.attach(topic, nodeID: room.nodeID, secret: room.secret)
+                if state.membership.contexts[topic.topic]?.joined == true { joined.append(room.sink) }
+                let previous = state.attachments[topic.topic]
+                var attachment = Attachment(sink: room.sink, topic: topic, nodeID: room.nodeID, blob: blob)
+                attachment.policy = room.policy
+                if let previous {
+                    attachment.inheritCounters(from: previous)
+                    attachment.isListening = previous.isListening
+                    if let sink = previous.sink, sink !== room.sink { superseded.append(sink) }
+                }
+                state.attachments[topic.topic] = attachment
+                follows.append(.init(topic: topic.topic, blob: blob))
+            }
             state.bluetooth.strangers = []
             state.bluetooth.discovery.lookSoon()
-            let superseded = (previous?.sink !== sink) ? previous?.sink : nil
             guard let doorbell = state.sfu.doorbells[Self.sfuSessionQueue] else {
-                return (nil, state.connectedLinks, false, superseded)
+                return (nil, state.connectedLinks, [], superseded)
             }
-            state.outbound.enqueue(
-                KeepTalkingIrohSFUFrame.encode(.subscribe(topic: topic.topic)),
-                for: Self.sfuSessionQueue
-            )
-            state.outbound.enqueue(
-                KeepTalkingIrohSFUFrame.encode(.announce(topic: topic.topic, blob: blob)),
-                for: Self.sfuSessionQueue
-            )
+            state.outbound.enqueue(KeepTalkingIrohSFUFrame.encode(.follow(follows)), for: Self.sfuSessionQueue)
             return (doorbell, state.connectedLinks, joined, superseded)
         }
-        supersededSink?.markSuperseded()
+        superseded.forEach { $0.markSuperseded() }
         doorbell?.yield()
         sendHello(to: links)
-        // Not inline: the transport attaches under its own lock, which
-        // sfuJoined takes again to send a heartbeat.
-        if joined { Task { sink.sfuJoined() } }
-        log("ctx \(topic.contextID.uuidString.prefix(8)) attached on topic \(Self.hex(topic.topic).prefix(10))")
+        // Not inline: the transport attaches under its own lock, which these
+        // take again.
+        Task {
+            joined.forEach { $0.sfuJoined() }
+            rooms.forEach { $0.sink.presenceMayHaveChanged() }
+        }
+        log("following \(rooms.count) room(s)")
+    }
+
+    /// Says whether this device is in the room's call: only then do the SFU
+    /// and the members on a link send it the voice.
+    func setListening(_ on: Bool, topic: Data, sink: KeepTalkingIrohAttachment) {
+        let (doorbell, links) = state.withLockedValue { state -> (AsyncStream<Void>.Continuation?, [Data]) in
+            guard let attachment = state.attachments[topic], attachment.sink === sink, attachment.isListening != on
+            else { return (nil, []) }
+            state.attachments[topic]?.isListening = on
+            let doorbell = state.sfu.doorbells[Self.sfuSessionQueue]
+            if doorbell != nil {
+                state.outbound.enqueue(
+                    KeepTalkingIrohSFUFrame.encode(.listen(topic: topic, on: on)), for: Self.sfuSessionQueue)
+            }
+            return (doorbell, state.connectedLinks)
+        }
+        doorbell?.yield()
+        sendHello(to: links)
     }
 
     /// Unregisters `sink`'s context. A stale detach — another attachment took
@@ -334,7 +367,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             let doorbell = state.sfu.doorbells[Self.sfuSessionQueue]
             if doorbell != nil {
                 state.outbound.enqueue(
-                    KeepTalkingIrohSFUFrame.encode(.unsubscribe(topic: topic)),
+                    KeepTalkingIrohSFUFrame.encode(.unfollow([topic])),
                     for: Self.sfuSessionQueue
                 )
             }
@@ -411,7 +444,8 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         let datagram = KeepTalkingIrohSFUFrame.datagram(topic: topic, payload: payload)
         let connections = try state.withLockedValue { state -> [Connection] in
             guard !state.isShutDown else { throw HostError.stopped }
-            let members = state.membership.members(of: topic)
+            let listening = state.membership.contexts[topic]?.listening ?? []
+            let members = state.membership.members(of: topic).filter { listening.contains($0.main) }
             switch state.route(for: topic) {
                 case .sfu?:
                     state.attachments[topic]?.sfuDatagramsSent += 1
@@ -426,7 +460,6 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
                     throw HostError.noRoute
             }
         }
-        guard !connections.isEmpty else { throw HostError.noRoute }
         for connection in connections {
             try? connection.sendDatagram(data: datagram)
         }
@@ -446,6 +479,15 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             return (state.route(for: topic), carriers, state.sfuSettling(for: topic))
         }
         return KeepTalkingIrohDelivery.status(route: route, members: carriers.map(Self.reach), settling: settling)
+    }
+
+    /// Who is online in `topic`: listed by the SFU now, or reached by a link.
+    func onlineNodes(of topic: Data) -> Set<UUID> {
+        state.withLockedValue { state in
+            guard let context = state.membership.contexts[topic] else { return [] }
+            return Set(
+                context.members.filter { context.listed.contains($0.key) || state.carrier(of: $0.key) != nil }.values)
+        }
     }
 
     /// `topic`'s members and queues; the attachment adds its own counters.
@@ -477,56 +519,39 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
 
     // MARK: - Change notifications
 
-    /// Applies a state change and tells each context how the carrying link of
-    /// the members it touched changed: one appeared (`peerLinkUp`), none is
-    /// left (`peerLinkDown`), or traffic moved to another live connection
-    /// (`peerRerouted` — the context resyncs over it, since whatever went
-    /// into the old one may be gone). Doorbells of new carriers are rung so
-    /// queued frames move. `touching` names the endpoints whose members to
-    /// compare; nil compares every member.
+    /// Applies a state change, then tells each context it touched to look at
+    /// who is online, naming the members whose traffic moved to another link
+    /// or lost the one it had: whatever went into the old one may be gone.
+    /// Doorbells of new carriers are rung so queued frames move. `touching`
+    /// names the endpoints whose members to compare; nil compares every
+    /// member.
     @discardableResult
     func mutateLinks<T>(touching endpointIDs: Set<Data>?, _ change: (inout State) -> T) -> T {
-        let (result, changes, doorbells) = state.withLockedValue {
-            state -> (T, [CarrierChange], [AsyncStream<Void>.Continuation]) in
+        let (result, touched, doorbells) = state.withLockedValue {
+            state -> (T, [(KeepTalkingIrohAttachment, Set<UUID>)], [AsyncStream<Void>.Continuation]) in
             let before = state.carriers(touching: endpointIDs)
             let result = change(&state)
             let after = state.carriers(touching: endpointIDs)
-            var changes: [CarrierChange] = []
+            var moved: [Data: Set<UUID>] = [:]
             var doorbells: [AsyncStream<Void>.Continuation] = []
             for key in Set(before.keys).union(after.keys) {
                 let old = before[key]
                 let new = after[key]
+                moved[key.topic, default: []].formUnion([])
                 guard old?.carrier != new?.carrier || old?.stableID != new?.stableID,
                     let nodeID = (new ?? old)?.nodeID
                 else { continue }
-                let sink = state.attachments[key.topic]?.sink
-                switch (old?.carrier, new?.carrier) {
-                    case (nil, nil): continue
-                    case (nil, _?): changes.append(.up(sink, nodeID))
-                    case (_?, nil): changes.append(.down(sink, nodeID))
-                    default: changes.append(.rerouted(sink, nodeID))
-                }
+                moved[key.topic, default: []].insert(nodeID)
                 if let carrier = new?.carrier, let io = state.io[carrier] {
                     doorbells.append(contentsOf: io.doorbells.values)
                 }
             }
-            return (result, changes, doorbells)
+            let touched = moved.compactMap { topic, nodes in state.attachments[topic]?.sink.map { ($0, nodes) } }
+            return (result, touched, doorbells)
         }
         doorbells.forEach { $0.yield() }
-        for change in changes {
-            switch change {
-                case .up(let sink, let nodeID): sink?.peerLinkUp(nodeID)
-                case .down(let sink, let nodeID): sink?.peerLinkDown(nodeID)
-                case .rerouted(let sink, let nodeID): sink?.peerRerouted(nodeID)
-            }
-        }
+        for (sink, moved) in touched { sink.presenceMayHaveChanged(moved: moved) }
         return result
-    }
-
-    enum CarrierChange {
-        case up(KeepTalkingIrohAttachment?, UUID)
-        case down(KeepTalkingIrohAttachment?, UUID)
-        case rerouted(KeepTalkingIrohAttachment?, UUID)
     }
 
     func notifyAllContexts(_ body: (KeepTalkingIrohAttachment) -> Void) {
@@ -633,7 +658,9 @@ extension KeepTalkingIrohTransportHost {
         var skippedFrames = 0
         var framePacer = KeepTalkingIrohPacer(rate: 150, burst: 300)
         var bytePacer = KeepTalkingIrohPacer(rate: 3 * 1024 * 1024, burst: 3 * 1024 * 1024)
-        var pendingSnapshots: [Data: [KeepTalkingIrohSFUFrame.Member]] = [:]
+        var pendingRosters: [Data: [KeepTalkingIrohSFUFrame.Member]] = [:]
+        /// When the session went down, while the old roster still counts.
+        var lostAt: Instant?
         var retryBell: AsyncStream<Void>.Continuation?
         var retryNow = false
 
@@ -672,6 +699,7 @@ extension KeepTalkingIrohTransportHost {
         let nodeID: UUID
         let blob: Data
         var policy: DeliveryPolicy?
+        var isListening = false
         var meshPublished = 0
         var sfuPublished = 0
         var meshReceived = 0
@@ -731,6 +759,8 @@ extension KeepTalkingIrohTransportHost {
         var pathSatisfied = true
         var networkChanges = 0
         var networkObservers: [UUID: @Sendable () async -> Void] = [:]
+        var helloSentAt: [Data: Instant] = [:]
+        var helloPending: Set<Data> = []
         var droppedFrames = 0
         var events: [KeepTalkingIrohInstruments.Event] = []
         var nextEventID = 0
@@ -893,17 +923,23 @@ final class LinkPathWatcher: PathEventCallback, @unchecked Sendable {
 // MARK: - Multiplexer
 
 extension KeepTalkingIrohTransportHost: KeepTalkingTransportMultiplexer {
-    /// Starts the host if this is its first attachment, then joins the
-    /// room's topic.
+    /// Starts the host if these are its first rooms, then follows them all at
+    /// once.
     func attach(
-        _ room: KeepTalkingTransportRoom,
-        events: @escaping KeepTalkingTransportEventHandler
-    ) async throws -> any KeepTalkingTransportAttachment {
+        _ rooms: [KeepTalkingTransportRoom],
+        events: @escaping @Sendable (_ contextID: UUID, KeepTalkingTransportEvent) -> Void
+    ) async throws -> [any KeepTalkingTransportAttachment] {
         do {
             try await start()
-            let attachment = KeepTalkingIrohAttachment(host: self, room: room, events: events)
-            try attach(attachment, topic: attachment.topic, nodeID: room.nodeID, secret: room.secret)
-            return attachment
+            let new = rooms.map { room in
+                NewRoom(
+                    sink: KeepTalkingIrohAttachment(host: self, room: room) { events(room.contextID, $0) },
+                    nodeID: room.nodeID,
+                    secret: room.secret
+                )
+            }
+            try attach(new)
+            return new.map(\.sink)
         } catch HostError.stopped {
             throw KeepTalkingTransportError.unavailable
         }
@@ -916,13 +952,10 @@ extension KeepTalkingIrohTransportHost: KeepTalkingTransportMultiplexer {
         do {
             try await start()
             let attachment = KeepTalkingIrohAttachment(host: self, pairRoom: room, events: events)
-            try attach(
-                attachment,
-                topic: attachment.topic,
-                nodeID: room.localNodeID,
-                secret: attachment.room.secret,
-                policy: .preferSFU
-            )
+            try attach([
+                NewRoom(
+                    sink: attachment, nodeID: room.localNodeID, secret: attachment.room.secret, policy: .preferSFU)
+            ])
             return attachment
         } catch HostError.stopped {
             throw KeepTalkingTransportError.unavailable

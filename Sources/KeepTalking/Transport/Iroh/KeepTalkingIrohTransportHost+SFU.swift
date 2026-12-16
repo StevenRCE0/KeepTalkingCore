@@ -5,12 +5,12 @@ import FoundationNetworking
 #endif
 import IrohLib
 
-/// The SFU session: one connection to `kt-sfu` (`keeptalking/sfu/2`), kept
+/// The SFU session: one connection to `kt-sfu` (`keeptalking/sfu/3`), kept
 /// up best effort. Room management rides the session stream; publishes ride
 /// a stream per lane — control and interactive long-lived, a stream per bulk
 /// frame — each drained from its own byte-bounded queue, so no lane waits
-/// behind another. On (re)connect every attached topic is re-subscribed, and
-/// the lanes hold their frames until those subscriptions are in.
+/// behind another. On (re)connect one FOLLOW carries every attached topic, and
+/// the lanes hold their frames until the rosters are in.
 extension KeepTalkingIrohTransportHost {
     static let sfuLaneGate: Duration = .seconds(3)
 
@@ -52,10 +52,17 @@ extension KeepTalkingIrohTransportHost {
                     state.sfu.connectedSince = Date()
                     state.sfu.status = .ready
                     state.sfu.retryNow = false
+                    state.sfu.lostAt = nil
                     var frames: [Data] = []
-                    for (topic, attachment) in state.attachments {
-                        frames.append(KeepTalkingIrohSFUFrame.encode(.subscribe(topic: topic)))
-                        frames.append(KeepTalkingIrohSFUFrame.encode(.announce(topic: topic, blob: attachment.blob)))
+                    if !state.attachments.isEmpty {
+                        let rooms = state.attachments.map { topic, attachment in
+                            KeepTalkingIrohSFUFrame.Presence(topic: topic, blob: attachment.blob)
+                        }
+                        frames.append(KeepTalkingIrohSFUFrame.encode(.follow(rooms)))
+                    }
+                    // LISTEN is off for a newly followed room, so it goes after.
+                    for (topic, attachment) in state.attachments where attachment.isListening {
+                        frames.append(KeepTalkingIrohSFUFrame.encode(.listen(topic: topic, on: true)))
                     }
                     state.outbound.remove(Self.sfuSessionQueue)
                     for frame in frames {
@@ -106,15 +113,17 @@ extension KeepTalkingIrohTransportHost {
                 log("SFU: \(error.localizedDescription)")
             }
             tasks.forEach { $0.cancel() }
+            let lostAt = clock.now
             let connection = state.withLockedValue { state -> Connection? in
                 let connection = state.sfu.connection
+                if connection != nil { state.sfu.lostAt = lostAt }
                 state.sfu.doorbells.values.forEach { $0.finish() }
                 state.sfu.doorbells = [:]
                 state.sfu.lanesOpen = false
                 state.sfu.connection = nil
                 state.sfu.connectedSince = nil
                 state.sfu.writingSince = [:]
-                state.sfu.pendingSnapshots = [:]
+                state.sfu.pendingRosters = [:]
                 state.sfu.status = .connecting(attempt: attempt + 1)
                 state.outbound.remove(Self.sfuSessionQueue)
                 state.membership.markAllUnjoined()
@@ -123,7 +132,19 @@ extension KeepTalkingIrohTransportHost {
             try? (connection ?? session)?.close(errorCode: 0, reason: Data("reconnect".utf8))
             attempt += 1
             notifyAllContexts { $0.sfuStateChanged() }
+            if connection != nil { forgetRoster(lostAt: lostAt) }
             await sfuRetryWait(.seconds(min(1 << min(attempt - 1, 3), 8)))
+        }
+    }
+
+    /// Stops counting the lost session's roster after `rosterGrace`, unless a
+    /// new session came up.
+    private func forgetRoster(lostAt: Instant) {
+        Task { [weak self, clock] in
+            try? await Task.sleep(for: Self.rosterGrace, clock: clock)
+            guard let self, state.withLockedValue({ $0.sfu.lostAt == lostAt }) else { return }
+            mutateLinks(touching: nil) { $0.membership.clearListed() }
+            log("SFU gone for \(Self.rosterGrace); only linked members count as online")
         }
     }
 
@@ -346,25 +367,26 @@ extension KeepTalkingIrohTransportHost {
 
     private func handleSFUFrame(_ frame: KeepTalkingIrohSFUFrame.Server, connection: Connection) {
         switch frame {
-            case .snapshot(let topic, let chunk, let more):
-                let members = state.withLockedValue { state -> [KeepTalkingIrohSFUFrame.Member]? in
-                    state.sfu.pendingSnapshots[topic, default: []].append(contentsOf: chunk)
-                    guard !more else { return nil }
-                    return state.sfu.pendingSnapshots.removeValue(forKey: topic)
-                }
-                if let members {
-                    applySnapshot(topic: topic, members: members)
-                    let allJoined = state.withLockedValue { state in
-                        state.attachments.keys.allSatisfy { state.membership.contexts[$0]?.joined == true }
+            case .roster(let rooms, let more):
+                let complete = state.withLockedValue { state -> [(Data, [KeepTalkingIrohSFUFrame.Member])] in
+                    for room in rooms { state.sfu.pendingRosters[room.topic, default: []] += room.members }
+                    let unfinished = more ? rooms.last?.topic : nil
+                    return rooms.compactMap { room in
+                        guard room.topic != unfinished,
+                            let members = state.sfu.pendingRosters.removeValue(forKey: room.topic)
+                        else { return nil }
+                        return (room.topic, members)
                     }
-                    if allJoined { openSFULanes(connection: connection) }
                 }
-            case .joined(let topic, let endpointID):
-                log("topic \(Self.hex(topic).prefix(10)) joined by \(Self.hex(endpointID).prefix(10))")
-            case .presence(let topic, let endpointID, let blob):
-                learnFromSFU(topic: topic, reportedID: endpointID, blob: blob)
-            case .left(let topic, let endpointID):
-                sfuDropped(topic: topic, members: [endpointID])
+                for (topic, members) in complete { applyRoster(topic: topic, members: members) }
+                let allJoined = state.withLockedValue { state in
+                    state.attachments.keys.allSatisfy { state.membership.contexts[$0]?.joined == true }
+                }
+                if allJoined { openSFULanes(connection: connection) }
+            case .online(let endpointID, let rooms):
+                for room in rooms { learnFromSFU(topic: room.topic, reportedID: endpointID, blob: room.blob) }
+            case .offline(let endpointID, let topics):
+                for topic in topics { sfuDropped(topic: topic, members: [endpointID]) }
             case .deliver(let topic, let body):
                 guard let first = body.first, let kind = FrameKind(rawValue: first), kind != .hello else { return }
                 let sink = state.withLockedValue { state -> KeepTalkingIrohAttachment? in
@@ -378,22 +400,24 @@ extension KeepTalkingIrohTransportHost {
         }
     }
 
-    /// A snapshot is the whole room: members it lacks left the SFU while
-    /// our session was down (`sfuDropped` decides whether they leave us
-    /// too); then learn the current ones.
-    private func applySnapshot(topic: Data, members: [KeepTalkingIrohSFUFrame.Member]) {
+    /// A roster is the whole room: members it lacks left the SFU while our
+    /// session was down (`sfuDropped` decides whether they leave us too);
+    /// then learn the current ones. After a lost session, whoever is there
+    /// may have said things we missed.
+    private func applyRoster(topic: Data, members: [KeepTalkingIrohSFUFrame.Member]) {
         let present = Set(members.map(\.endpointID))
-        let (sink, absent) = state.withLockedValue { state -> (KeepTalkingIrohAttachment?, [Data]) in
-            state.membership.markJoined(topic)
+        let (sink, absent, again) = state.withLockedValue { state -> (KeepTalkingIrohAttachment?, [Data], Bool) in
+            let again = state.membership.markJoined(topic)
             let absent = state.membership.members(of: topic).map(\.main).filter { !present.contains($0) }
-            return (state.attachments[topic]?.sink, absent)
+            return (state.attachments[topic]?.sink, absent, again)
         }
         sfuDropped(topic: topic, members: absent)
-        log("topic \(Self.hex(topic).prefix(10)) snapshot: \(members.count) other member(s)")
+        log("topic \(Self.hex(topic).prefix(10)) roster: \(members.count) other member(s)")
         for member in members where !member.blob.isEmpty {
             learnFromSFU(topic: topic, reportedID: member.endpointID, blob: member.blob)
         }
         sink?.sfuJoined()
+        if again, let sink { sink.presenceMayHaveChanged(moved: onlineNodes(of: topic)) }
     }
 
     /// The SFU no longer lists `members` in `topic`. Its roster is only

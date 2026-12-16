@@ -22,7 +22,7 @@ extension KeepTalkingEnvelopeKind {
                 .ownedDeviceManage, .ownedDeviceApproval:
                 return .ownerOnly
             case .message, .attachment, .node, .nodeStatus, .encryptedNodeStatus, .contextSync,
-                .encryptedAgentTurnContinuationResponse, .p2pPresence,
+                .encryptedAgentTurnContinuationResponse,
                 .voiceCallStarted,
                 .voiceCallEnded, .voiceCallTranscriptLine, .blobTransfer, .blobChunk, .workspaceDelta,
                 .workspaceStage, .workspaceViewport, .workspaceCatalog, .workspaceResources, .peerInvite:

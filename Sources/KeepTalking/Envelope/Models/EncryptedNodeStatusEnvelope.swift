@@ -9,24 +9,3 @@ public struct KeepTalkingEncryptedNodeStatusEnvelope: KeepTalkingAsymmetricEncry
         self.payload = payload
     }
 }
-
-extension KeepTalkingEnvelopeHandlers {
-    public mutating func onEncryptedNodeStatus(
-        _ handler: @escaping @Sendable (KeepTalkingAsymmetricCipherEnvelope) -> Void
-    ) {
-        register(KeepTalkingEncryptedNodeStatusEnvelope.self) { envelope in
-            handler(envelope.payload)
-        }
-    }
-}
-
-extension KeepTalkingEnvelopeAsyncHandlers {
-    public mutating func onEncryptedNodeStatus(
-        _ handler:
-            @escaping @Sendable (KeepTalkingClient, KeepTalkingAsymmetricCipherEnvelope) async throws -> Void
-    ) {
-        register(KeepTalkingEncryptedNodeStatusEnvelope.self) { kt, envelope in
-            try await handler(kt, envelope.payload)
-        }
-    }
-}

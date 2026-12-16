@@ -8,6 +8,7 @@ import NIOConcurrencyHelpers
 final class FakeMultiplexer: KeepTalkingTransportMultiplexer, @unchecked Sendable {
     private let lock = NSLock()
     private var attachments: [FakeAttachment] = []
+    private var attachedTogether: [Int] = []
     var attachError: (any Error)?
     var attachGate: TestGate?
     /// What a fresh attachment reports.
@@ -19,16 +20,28 @@ final class FakeMultiplexer: KeepTalkingTransportMultiplexer, @unchecked Sendabl
     var current: FakeAttachment? { lock.withLock { attachments.last } }
     var all: [FakeAttachment] { lock.withLock { attachments } }
 
+    /// How many rooms each attach brought.
+    var batches: [Int] { lock.withLock { attachedTogether } }
+
+    func attachment(for contextID: UUID) -> FakeAttachment? {
+        lock.withLock { attachments.last { $0.room.contextID == contextID } }
+    }
+
     func attach(
-        _ room: KeepTalkingTransportRoom,
-        events: @escaping KeepTalkingTransportEventHandler
-    ) async throws -> any KeepTalkingTransportAttachment {
+        _ rooms: [KeepTalkingTransportRoom],
+        events: @escaping @Sendable (UUID, KeepTalkingTransportEvent) -> Void
+    ) async throws -> [any KeepTalkingTransportAttachment] {
         if let attachError { throw attachError }
-        let attachment = FakeAttachment(room: room, events: events, status: initialStatus)
-        lock.withLock { attachments.append(attachment) }
+        let new = rooms.map { room in
+            FakeAttachment(room: room, events: { events(room.contextID, $0) }, status: initialStatus)
+        }
+        lock.withLock {
+            attachments += new
+            attachedTogether.append(rooms.count)
+        }
         if let attachGate { await attachGate.wait() }
         try Task.checkCancellation()
-        return attachment
+        return new
     }
 
     func attachPair(
@@ -47,6 +60,8 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
     private var sentEnvelopes: [any KeepTalkingEnvelope] = []
     private var sentDatagrams: [Data] = []
     private var detaches = 0
+    private var currentPresence = KeepTalkingRoomPresence()
+    private var listening = false
     var sendError: (any Error)?
 
     init(
@@ -65,6 +80,25 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
     /// Delivers `event` to the client as the transport would.
     func emit(_ event: KeepTalkingTransportEvent) {
         events(event)
+    }
+
+    var isListening: Bool { lock.withLock { listening } }
+
+    /// Changes who is online and reports it.
+    func online(_ nodes: Set<UUID>) {
+        let presence = lock.withLock {
+            currentPresence = .init(online: nodes, revision: currentPresence.revision + 1)
+            return currentPresence
+        }
+        events(.presenceChanged(presence))
+    }
+
+    func presence() -> KeepTalkingRoomPresence {
+        lock.withLock { currentPresence }
+    }
+
+    func setListening(_ on: Bool) {
+        lock.withLock { listening = on }
     }
 
     /// Moves the room's status and reports it.
@@ -122,9 +156,9 @@ final class FakePairSFU: KeepTalkingTransportMultiplexer, @unchecked Sendable {
     var roomIDs: [UUID] { rooms.withLockedValue { Array($0.keys) } }
 
     func attach(
-        _ room: KeepTalkingTransportRoom,
-        events: @escaping KeepTalkingTransportEventHandler
-    ) async throws -> any KeepTalkingTransportAttachment {
+        _ rooms: [KeepTalkingTransportRoom],
+        events: @escaping @Sendable (UUID, KeepTalkingTransportEvent) -> Void
+    ) async throws -> [any KeepTalkingTransportAttachment] {
         throw KeepTalkingTransportError.unavailable
     }
 

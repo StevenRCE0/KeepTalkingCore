@@ -5,14 +5,16 @@ import Foundation
 enum ContextMaintenanceTrigger: Sendable {
     /// The client just finished connecting its transport.
     case connected
-    /// A peer became reachable.
-    case nodeOnline(node: UUID)
-    /// Periodic heartbeat tick.
-    case heartbeat
+    /// Members came online, or changed route and may have missed something.
+    case nodesOnline(Set<UUID>)
+    /// Every 30 seconds; `syncs` less often while off screen.
+    case heartbeat(syncs: Bool)
 }
 
 extension KeepTalkingNodesActuator {
     private static let maintenanceHeartbeatSeconds: TimeInterval = 30
+    /// Heartbeats between syncs of a conversation that isn't on screen.
+    private static let offScreenSyncInterval = 10
 
     private static func maintenanceIsActive(
         _ kt: KeepTalkingClient,
@@ -29,6 +31,7 @@ extension KeepTalkingNodesActuator {
         generation: UInt64
     ) -> Task<Void, Never> {
         Task { [weak client = kt] in
+            var beats = 0
             while !Task.isCancelled {
                 try? await Task.sleep(
                     for: .seconds(maintenanceHeartbeatSeconds)
@@ -39,7 +42,11 @@ extension KeepTalkingNodesActuator {
                     client.isConnectionActive(generation)
                 else { break }
 
-                await dispatchMaintenance(.heartbeat, generation: generation)(client)
+                beats += 1
+                let isOnScreen = client.identity.catchUps.onScreen == client.contextID
+                await dispatchMaintenance(
+                    .heartbeat(syncs: isOnScreen || beats % offScreenSyncInterval == 0), generation: generation
+                )(client)
             }
         }
     }
@@ -56,69 +63,55 @@ extension KeepTalkingNodesActuator {
         guard maintenanceIsActive(kt, generation) else { return }
         switch trigger {
             case .connected:
-                await broadcastLocalNodeState(reason: "connect")(kt)
+                try? await kt.threadSyncedMessages()
                 guard maintenanceIsActive(kt, generation) else { return }
                 await KeepTalkingOrchestrationActuator.reconcileStaleContinuations()(kt)
 
-            case .nodeOnline(let node):
-                guard node != kt.config.node else { return }
-                kt.connection.sweepPresence()
-                kt.debug("peer connected node=\(node.uuidString.lowercased())")
-                await broadcastLocalNodeState(
-                    reason: "peer-connect node=\(node.uuidString.lowercased())"
-                )(kt)
+            case .nodesOnline(let nodes):
+                await greet(nodes)(kt)
                 guard maintenanceIsActive(kt, generation) else { return }
                 reassertActiveVoiceCall()(kt)
-                await KeepTalkingSyncActuator.syncCurrentContext(
-                    with: node,
-                    generation: generation
-                )(kt)
-                guard maintenanceIsActive(kt, generation) else { return }
-                await syncOngoingTranscripts(
-                    kt,
-                    with: node,
-                    generation: generation
-                )
+                await sync(kt, with: nodes, generation: generation)
                 guard maintenanceIsActive(kt, generation) else { return }
                 await KeepTalkingMessagingActuator.drainOutbox()(kt)
                 guard maintenanceIsActive(kt, generation) else { return }
-                recoverAttachmentsInBackground(kt, with: node, generation: generation)
-                guard maintenanceIsActive(kt, generation) else { return }
                 await KeepTalkingWorkspaceActuator.broadcastWorkspaceStages()(kt)
 
-            case .heartbeat:
-                await runHeartbeatMaintenance(kt, generation: generation)
+            case .heartbeat(let syncs):
+                let nodes = kt.onlineNodeIDs().subtracting([kt.config.node])
+                if syncs, !nodes.isEmpty {
+                    await sync(kt, with: nodes, generation: generation)
+                    guard maintenanceIsActive(kt, generation) else { return }
+                    await KeepTalkingWorkspaceActuator.reconcileWorkspaceStages()(kt)
+                    guard maintenanceIsActive(kt, generation) else { return }
+                }
+                await KeepTalkingVoiceActuator.sweepStaleVoiceCalls()(kt)
         }
     }
 
-    // MARK: - Heartbeat task set
+    /// What members who just appeared need from us first: our node's state.
+    @KeepTalkingOperation
+    private static func greet(_ kt: any KeepTalkingReceivingContext, _ nodes: Set<UUID>) async {
+        for node in nodes {
+            do {
+                try await markNodeDiscovered(node)(kt)
+            } catch {
+                kt.debug("mark node discovered failed: \(error.localizedDescription)")
+            }
+        }
+        await broadcastLocalNodeState(
+            reason: "online " + nodes.map { String($0.uuidString.prefix(8)) }.sorted().joined(separator: ",")
+        )(kt)
+    }
 
-    private static func runHeartbeatMaintenance(
-        _ kt: KeepTalkingClient,
-        generation: UInt64
-    ) async {
-        let peers = kt.onlineNodeIDs().filter { $0 != kt.config.node }
-        for peer in peers {
+    private static func sync(_ kt: KeepTalkingClient, with nodes: Set<UUID>, generation: UInt64) async {
+        for node in nodes {
+            await KeepTalkingSyncActuator.catchUp(with: node, generation: generation)(kt)
             guard maintenanceIsActive(kt, generation) else { return }
-            await KeepTalkingSyncActuator.syncCurrentContext(
-                with: peer,
-                generation: generation
-            )(kt)
+            await syncOngoingTranscripts(kt, with: node, generation: generation)
             guard maintenanceIsActive(kt, generation) else { return }
-            await syncOngoingTranscripts(
-                kt,
-                with: peer,
-                generation: generation
-            )
-            guard maintenanceIsActive(kt, generation) else { return }
-            recoverAttachmentsInBackground(kt, with: peer, generation: generation)
+            recoverAttachmentsInBackground(kt, with: node, generation: generation)
         }
-        guard maintenanceIsActive(kt, generation) else { return }
-        if !peers.isEmpty {
-            await KeepTalkingWorkspaceActuator.reconcileWorkspaceStages()(kt)
-            guard maintenanceIsActive(kt, generation) else { return }
-        }
-        await KeepTalkingVoiceActuator.sweepStaleVoiceCalls()(kt)
     }
 
     // MARK: - Task bodies
@@ -191,24 +184,32 @@ extension KeepTalkingNodesActuator {
             kt.isConnectionLifecycleActive(generation),
             kt.config.recentAttachmentSyncLookback > 0
         else { return }
-        let since = Date(timeIntervalSinceNow: -kt.config.recentAttachmentSyncLookback)
+        await requestMissingAttachmentRecords(from: node)(kt)
+        guard !Task.isCancelled, kt.isConnectionLifecycleActive(generation) else { return }
+        do {
+            try await KeepTalkingTransferActuator.requestRecentMissingAttachmentBlobs(
+                in: kt.config.contextID,
+                since: Date(timeIntervalSinceNow: -kt.config.recentAttachmentSyncLookback)
+            )(kt)
+        } catch {
+            kt.debug("attachment recovery failed peer=\(node.uuidString.lowercased()) \(error.localizedDescription)")
+        }
+    }
+
+    @KeepTalkingOperation
+    private static func requestMissingAttachmentRecords(
+        _ kt: any KeepTalkingReceivingContext,
+        from node: UUID
+    ) async {
+        guard kt.config.recentAttachmentSyncLookback > 0 else { return }
         do {
             try await KeepTalkingTransferActuator.requestRecentMissingAttachmentRecords(
                 in: kt.config.contextID,
-                since: since,
+                since: Date(timeIntervalSinceNow: -kt.config.recentAttachmentSyncLookback),
                 from: node
             )(kt)
-            guard !Task.isCancelled, kt.isConnectionLifecycleActive(generation) else { return }
-            try await KeepTalkingTransferActuator.requestRecentMissingAttachmentBlobs(
-                in: kt.config.contextID,
-                since: since
-            )(kt)
-        } catch is CancellationError {
-            return
         } catch {
-            kt.debug(
-                "attachment recovery failed peer=\(node.uuidString.lowercased()) error=\(error.localizedDescription)"
-            )
+            kt.debug("attachment records failed peer=\(node.uuidString.lowercased()) \(error.localizedDescription)")
         }
     }
 }
