@@ -47,6 +47,7 @@ extension KeepTalkingIrohTransportHost {
                 let ready = state.withLockedValue { state -> Bool in
                     guard !state.isShutDown else { return false }
                     state.sfu.connection = connection
+                    state.sfu.resolvedID = sfuID
                     state.sfu.doorbells = bells
                     state.sfu.connectLatency = latency
                     state.sfu.connectedSince = Date()
@@ -95,6 +96,7 @@ extension KeepTalkingIrohTransportHost {
                     })
                 bells.values.forEach { $0.yield() }
                 attempt = 0
+                setOutdated(false)
                 log("SFU connected in \(Self.ms(latency))")
                 notifyAllContexts { $0.sfuStateChanged() }
 
@@ -111,6 +113,7 @@ extension KeepTalkingIrohTransportHost {
                 }
             } catch {
                 log("SFU: \(error.localizedDescription)")
+                if session == nil { state.withLockedValue { $0.sfu.resolvedID = nil } }
             }
             tasks.forEach { $0.cancel() }
             let lostAt = clock.now
@@ -133,7 +136,8 @@ extension KeepTalkingIrohTransportHost {
             attempt += 1
             notifyAllContexts { $0.sfuStateChanged() }
             if connection != nil { forgetRoster(lostAt: lostAt) }
-            await sfuRetryWait(.seconds(min(1 << min(attempt - 1, 3), 8)))
+            let isOutdated = state.withLockedValue { $0.sfu.isOutdated }
+            await sfuRetryWait(isOutdated ? Self.sfuOutdatedRetry : .seconds(min(1 << min(attempt - 1, 3), 8)))
         }
     }
 
@@ -338,27 +342,39 @@ extension KeepTalkingIrohTransportHost {
         }
     }
 
-    /// The SFU id from configuration or `<relay>/kt/sfu`, cached. A looked-up
-    /// QAD port is applied to the relay the first time.
+    private func setOutdated(_ isOutdated: Bool) {
+        let changed = state.withLockedValue { state -> Bool in
+            guard !state.isShutDown, state.sfu.isOutdated != isOutdated else { return false }
+            state.sfu.isOutdated = isOutdated
+            return true
+        }
+        if changed { outdatedContinuation.yield(isOutdated) }
+    }
+
+    /// The SFU id from configuration or `<relay>/kt/sfu`, kept while dials
+    /// succeed. A looked-up QAD port is applied to the relay.
     private func resolveSFU(_ endpoint: Endpoint) async throws -> String {
-        if let configured = configuration.sfuEndpointID, !configured.isEmpty { return configured }
         if let cached = state.withLockedValue({ $0.sfu.resolvedID }) { return cached }
+        let configured = configuration.configuredSFU
         let info: KeepTalkingSFUInfo
         do {
             info = try await KeepTalkingSFUInfo.fetch(relayURL: configuration.relayURL)
         } catch {
+            if let configured { return configured }
             throw HostError.sfuInfo(error.localizedDescription)
         }
-        guard info.alpn.map({ Data($0.utf8) }) == KeepTalkingIrohSFUFrame.alpn else {
-            let ours = String(decoding: KeepTalkingIrohSFUFrame.alpn, as: UTF8.self)
-            throw HostError.sfuInfo("the SFU speaks \(info.alpn ?? "an unnamed protocol"), this build \(ours)")
+        if let configured, configured != info.sfu { return configured }
+        let compatibility = info.compatibility
+        setOutdated(compatibility == .clientOutdated)
+        guard compatibility == .matches else {
+            let theirs = info.version.map { "version \($0)" } ?? "an unnumbered version"
+            throw HostError.sfuInfo("the SFU speaks \(theirs), this build \(KeepTalkingIrohSFUFrame.version)")
         }
         if configuration.relayQUICPort == nil, let port = info.qadPort {
             try? await endpoint.insertRelay(
                 config: RelayConfig(url: configuration.relayURL, quicPort: port, authToken: nil)
             )
         }
-        state.withLockedValue { $0.sfu.resolvedID = info.sfu }
         log("SFU id \(info.sfu.prefix(10)) from \(URL(string: configuration.relayURL)?.host() ?? "relay")")
         return info.sfu
     }

@@ -20,7 +20,10 @@ import Foundation
 /// A frame whose length prefix is in range but whose tag or body doesn't
 /// parse is skipped; only a bad length prefix ends the session.
 enum KeepTalkingIrohSFUFrame {
-    static let alpn = Data("keeptalking/sfu/3".utf8)
+    /// Raised with `SFU_VERSION` in `kt-sfu`; a relay on a higher one means
+    /// this build is out of date.
+    static let version = 3
+    static let alpn = Data("keeptalking/sfu/\(version)".utf8)
     static let maxPublishLength = 1 << 20
     static let maxFrameLength = maxPublishLength + 64 * 1024
     static let maxAnnounceLength = 1024

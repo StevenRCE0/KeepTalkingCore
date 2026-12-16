@@ -87,6 +87,10 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             self.relayQUICPort = relayQUICPort
             self.bluetooth = bluetooth
         }
+
+        var configuredSFU: String? {
+            sfuEndpointID.flatMap { $0.isEmpty ? nil : $0 }
+        }
     }
 
     public typealias DeliveryPolicy = KeepTalkingIrohDeliveryPolicy
@@ -161,6 +165,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     /// How long the SFU's last roster counts after its session went down.
     static let rosterGrace: Duration = .seconds(30)
     static let sfuStallTimeout: Duration = .seconds(20)
+    static let sfuOutdatedRetry: Duration = .seconds(60)
     static let pingInterval: Duration = .seconds(2)
     static let silenceAfter: Duration = .seconds(6)
     static let bluetoothDialTimeout: Duration = .seconds(15)
@@ -168,13 +173,20 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     static let identityRetryAfter: Duration = .seconds(30)
 
     public let configuration: Configuration
+    /// Whether the SFU speaks a newer protocol than this build, which leaves
+    /// only links to members it can still reach. Yields on change; for one
+    /// reader.
+    public let outdated: AsyncStream<Bool>
+    let outdatedContinuation: AsyncStream<Bool>.Continuation
     let state = NIOLockedValueBox(State())
     let clock = SuspendingClock()
 
     public init(configuration: Configuration, policy: DeliveryPolicy = .standard) {
         self.configuration = configuration
+        (outdated, outdatedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         state.withLockedValue { state in
             state.policy = policy
+            state.sfu.resolvedID = configuration.configuredSFU
             if configuration.bluetooth != .off {
                 state.bluetooth.myID = KeepTalkingIrohBluetoothRadio.shared.endpointID
             }
@@ -221,6 +233,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             return (state.endpoint, tasks, ios, sfu)
         }
         tasks.forEach { $0.cancel() }
+        outdatedContinuation.finish()
         ios.forEach { Self.tearDown($0, reason: "shutdown") }
         sfu.1.forEach { $0.finish() }
         try? sfu.0?.close(errorCode: 0, reason: Data("shutdown".utf8))
@@ -651,7 +664,10 @@ extension KeepTalkingIrohTransportHost {
         var connection: Connection?
         var doorbells: [Data: AsyncStream<Void>.Continuation] = [:]
         var lanesOpen = false
+        /// Cleared when a dial fails, so the next one looks the SFU and its
+        /// version up again.
         var resolvedID: String?
+        var isOutdated = false
         var attempts = 0
         var connectLatency: Duration?
         var connectedSince: Date?

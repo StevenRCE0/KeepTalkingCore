@@ -122,6 +122,13 @@ session dead, and the host reconnects with backoff from one to eight seconds. On
 reconnect one `FOLLOW` carries every room again, and publishes wait until the rosters are
 in, so the SFU never sees a publish for a room we aren't in.
 
+`<relay>/kt/sfu` also names the SFU's protocol version. The host compares it with its own
+at launch, and again whenever the SFU refuses it, so an app that stays open through a relay
+update notices. If the SFU's is higher, this build is out of date:
+``KeepTalkingIrohTransportHost/outdated`` yields `true`, only members a link still reaches
+stay reachable, and the host looks again once a minute. An SFU on a lower version is
+refused too, but `outdated` stays `false`, since updating the app wouldn't help.
+
 **The peer mesh.** iroh connections between nodes (ALPN `keeptalking/peer/2`), one per
 remote endpoint however many contexts the two share. A link starts on the relay and moves
 to a direct path when hole punching works; the lower endpoint ID dials. Every link opens
