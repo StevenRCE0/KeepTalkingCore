@@ -1,0 +1,238 @@
+import FluentKit
+import Foundation
+import NIOConcurrencyHelpers
+import Testing
+
+@testable import KeepTalkingSDK
+
+@Suite("AI queue")
+struct AIQueueTests {
+    private struct SampleError: LocalizedError { var errorDescription: String? { "boom" } }
+
+    /// Answers each prompt once its gate opens, in whatever order they open.
+    private actor GatedModel: AIConnector {
+        nonisolated let capabilities = AIConnectorCapabilities(supportsNativeToolCalling: true)
+        private(set) var started: [String] = []
+        private var failures: Set<String> = []
+        private var open: Set<String> = []
+
+        func fail(_ prompt: String) { failures.insert(prompt) }
+        func succeed(_ prompt: String) { failures.remove(prompt) }
+        func release(_ prompt: String) { open.insert(prompt) }
+
+        func completeTurn(
+            messages: [AIMessage], tools: [KeepTalkingActionToolDefinition], model: String, toolChoice: AIToolChoice?,
+            stage: AIStage, configuration: AITurnConfiguration?,
+            toolExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])?
+        ) async throws -> AITurnResult {
+            let text = messages.compactMap { $0.content?.text }.joined(separator: "\n")
+            let prompt = ["first", "second", "third"].last { text.contains("ask \($0)") } ?? "?"
+            started.append(prompt)
+            while !open.contains(prompt) { try await Task.sleep(for: .milliseconds(5)) }
+            if failures.contains(prompt) { throw SampleError() }
+            return AITurnResult(assistantText: "done \(prompt)", toolCalls: [])
+        }
+    }
+
+    private final class Fixture: Sendable {
+        let identity: KeepTalkingIdentity
+        let contexts: [UUID]
+        let clients: [UUID: KeepTalkingClient]
+        let model = GatedModel()
+
+        init(contexts count: Int = 1) async throws {
+            let base = try await QueueTests.fixture(contexts: count)
+            let contexts = try base.contexts.map { try $0.requireID() }
+            let identity = base.identity
+            let node = try #require(try await KeepTalkingNode.find(identity.node, on: identity.database))
+            try await KeepTalkingNodeRelation(from: node, to: node, relationship: .owner).save(on: identity.database)
+            self.contexts = contexts
+            self.identity = identity
+            clients = Dictionary(
+                uniqueKeysWithValues: contexts.map {
+                    (
+                        $0,
+                        KeepTalkingClient(
+                            config: KeepTalkingConfig(contextID: $0, node: identity.node), identity: identity,
+                            transport: .unavailable)
+                    )
+                })
+        }
+
+        var runs: [KeepTalkingAgentRunSnapshot] { identity.queues.ai.current }
+
+        func start() async {
+            await KeepTalkingAIQueueActuator.startQueues(
+                KeepTalkingAIQueueHost(
+                    waitUntilActive: {},
+                    client: { [clients] in try #require(clients[$0]) },
+                    configuration: { [model] _, _, _ in
+                        KeepTalkingAgentConfiguration(main: .init(connector: model, model: "test"))
+                    },
+                    messagesChanged: { _ in }
+                ))(identity)
+        }
+
+        @discardableResult
+        func ask(_ prompt: String, in index: Int = 0, kind: KeepTalkingAIQueueEntry.Kind = .prompt) async throws -> UUID
+        {
+            let entry = KeepTalkingAIQueueEntry(contextID: contexts[index], kind: kind, text: "ask \(prompt)")
+            try await KeepTalkingAIQueueActuator.enqueue(entry)(identity)
+            return try entry.requireID()
+        }
+
+        func count(_ text: String) async throws -> Int {
+            try await KeepTalkingContextMessage.query(on: identity.database).all().filter { $0.content == text }.count
+        }
+
+        func shutdown() async {
+            while !(await identity.queues.aiRunner.isIdle) { try? await Task.sleep(for: .milliseconds(5)) }
+            for client in clients.values { await client.awaitStartupWork() }
+            await identity.localStore.shutdown()
+        }
+    }
+
+    private func eventually(_ condition: () async throws -> Bool) async throws -> Bool {
+        for _ in 0..<400 {
+            if try await condition() { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    @Test("one prompt at a time in a conversation, and conversations don't wait for each other")
+    func oneAtATimePerConversation() async throws {
+        let fixture = try await Fixture(contexts: 2)
+        await fixture.start()
+        try await fixture.ask("first")
+        try await fixture.ask("second")
+        try await fixture.ask("third", in: 1)
+        #expect(try await eventually { Set(await fixture.model.started) == ["first", "third"] })
+        #expect(fixture.runs.map(\.state) == [.running, .queued, .running])
+
+        await fixture.model.release("first")
+        #expect(try await eventually { await fixture.model.started.contains("second") })
+        await fixture.model.release("second")
+        await fixture.model.release("third")
+        #expect(try await eventually { fixture.runs.isEmpty })
+        #expect(try await fixture.count("done second") == 1)
+        await fixture.shutdown()
+    }
+
+    @Test("a failed run stays with its reason until it's retried")
+    func failAndRetry() async throws {
+        let fixture = try await Fixture()
+        await fixture.start()
+        await fixture.model.fail("first")
+        await fixture.model.release("first")
+        let id = try await fixture.ask("first")
+        #expect(try await eventually { fixture.runs.map(\.state) == [.failed(message: "boom")] })
+        await fixture.model.succeed("first")
+        await KeepTalkingAIQueueActuator.retry(id)(fixture.identity)
+        #expect(try await eventually { fixture.runs.isEmpty })
+        #expect(try await fixture.count("ask first") == 1)
+        await fixture.shutdown()
+    }
+
+    @Test("cancelling removes a waiting or a running row, and the next one starts")
+    func cancel() async throws {
+        let fixture = try await Fixture()
+        await fixture.start()
+        let running = try await fixture.ask("first")
+        let waiting = try await fixture.ask("second")
+        try await fixture.ask("third")
+        #expect(try await eventually { await fixture.model.started == ["first"] })
+        await KeepTalkingAIQueueActuator.cancel(waiting)(fixture.identity)
+        #expect(fixture.runs.count == 2)
+        await KeepTalkingAIQueueActuator.cancel(running)(fixture.identity)
+        #expect(try await eventually { await fixture.model.started == ["first", "third"] })
+        #expect(fixture.runs.count == 1)
+        await fixture.model.release("third")
+        #expect(try await eventually { fixture.runs.isEmpty })
+        await fixture.shutdown()
+    }
+
+    @Test("a paused run continues later without sending its prompt again")
+    func pauseAndContinue() async throws {
+        let fixture = try await Fixture()
+        await fixture.start()
+        try await fixture.ask("first")
+        #expect(try await eventually { await fixture.model.started == ["first"] })
+        await KeepTalkingAIQueueActuator.pauseQueues()(fixture.identity)
+        #expect(try await eventually { fixture.runs.map(\.state) == [.queued] })
+        #expect(try await KeepTalkingAIQueueEntry.query(on: fixture.identity.database).first()?.state == .interrupted)
+
+        await fixture.model.release("first")
+        await fixture.start()
+        #expect(try await eventually { fixture.runs.isEmpty })
+        #expect(try await fixture.count("ask first") == 1)
+        #expect(try await fixture.count("done first") == 1)
+        await fixture.shutdown()
+    }
+
+    @Test("a parked run lets the next prompt start, and goes on when it's answered")
+    func parkedRunGivesUpItsTurn() async throws {
+        let fixture = try await Fixture()
+        await fixture.start()
+        let id = try await fixture.ask("first")
+        try await fixture.ask("second")
+        #expect(try await eventually { await fixture.model.started == ["first"] })
+        let turn = try #require(
+            try await KeepTalkingAIQueueEntry.find(id, on: fixture.identity.database)?.agentTurnID)
+        let events = await fixture.identity.queues.aiRunner.events(of: id)
+        await fixture.identity.queues.aiRunner.park(
+            .init(
+                agentTurnID: turn, agentStepID: UUID(), contextID: fixture.contexts[0], kind: "open",
+                targetNodeID: UUID()),
+            in: fixture.identity)
+        #expect(try await eventually { await fixture.model.started == ["first", "second"] })
+        #expect(fixture.runs.map(\.state) == [.suspended, .running])
+
+        await fixture.identity.queues.aiRunner.resume(agentTurnID: turn, in: fixture.identity)
+        #expect(fixture.runs.map(\.state) == [.running, .running])
+        await fixture.model.release("first")
+        await fixture.model.release("second")
+        var seen: [String] = []
+        for await event in events {
+            switch event {
+                case .parked: seen.append("parked")
+                case .finished(let result): seen.append(try result.get())
+            }
+        }
+        #expect(seen == ["parked", "done first"])
+        #expect(try await eventually { fixture.runs.isEmpty })
+        await fixture.shutdown()
+    }
+
+    @Test("a plain message waits behind a running prompt and isn't shown as a run")
+    func messagesWaitTheirTurn() async throws {
+        let fixture = try await Fixture()
+        await fixture.start()
+        try await fixture.ask("first")
+        try await fixture.ask("hello", kind: .message)
+        #expect(try await eventually { await fixture.model.started == ["first"] })
+        #expect(fixture.runs.count == 1)
+        #expect(try await fixture.count("ask hello") == 0)
+        await fixture.model.release("first")
+        #expect(try await eventually { try await fixture.count("ask hello") == 1 })
+        await fixture.shutdown()
+    }
+
+    @Test("a skill call cancelled before its turn never runs")
+    func cancelledBeforeItsTurn() async throws {
+        let gate = KeepTalkingSerialGate()
+        let key = UUID()
+        let ran = NIOLockedValueBox(false)
+        let first = Task {
+            try await gate.run(for: key, cancellable: true) { try await Task.sleep(for: .seconds(30)) }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        let second = Task { try await gate.run(for: key, cancellable: true) { ran.withLockedValue { $0 = true } } }
+        try await Task.sleep(for: .milliseconds(50))
+        second.cancel()
+        first.cancel()
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await second.value }
+        #expect(ran.withLockedValue { !$0 })
+    }
+}

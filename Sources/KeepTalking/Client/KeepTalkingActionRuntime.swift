@@ -20,6 +20,9 @@ public final class KeepTalkingActionRuntime: Sendable {
     let oneTimeBlobPulls = KeepTalkingOneTimeBlobPulls()
     let stagedFileStore = KeepTalkingStagingIOStore()
     let actionCallCoordinator = ActionCallStateCoordinator()
+    let agentCoordinator = AgentCoordinator()
+    /// Skill calls from other devices run one at a time per conversation.
+    let skillCallGate = KeepTalkingSerialGate()
     private let directSlot = NIOLockedValueBox(DirectSlot())
 
     private struct DirectSlot {

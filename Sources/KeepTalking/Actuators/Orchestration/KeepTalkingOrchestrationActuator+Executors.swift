@@ -223,56 +223,6 @@ extension KeepTalkingOrchestrationActuator {
     }
 
     @KeepTalkingOperation
-    private static func publishAgentRunFailure(
-        _ kt: KeepTalkingClient,
-        contextID: UUID,
-        agentTurnID: UUID?,
-        roleName: String,
-        model: String,
-        message: String
-    ) async {
-        do {
-            try await KeepTalkingMessagingActuator.send(
-                "AI error",
-                in: contextID,
-                sender: .autonomous(name: roleName, node: kt.config.node, model: model),
-                type: .haywire(reason: .failed),
-                agentTurnID: agentTurnID,
-                emitLocalEnvelope: true
-            )(kt)
-        } catch {
-            kt.onLog?(
-                "[ai] failed to publish run failure context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
-            )
-        }
-        kt.onLog?(
-            "[ai] run failed context=\(contextID.uuidString.lowercased()) message=\(message)"
-        )
-    }
-
-    @KeepTalkingOperation
-    private static func publishAgentRunCancellation(
-        _ kt: KeepTalkingClient,
-        contextID: UUID,
-        agentTurnID: UUID?
-    ) async {
-        do {
-            try await KeepTalkingMessagingActuator.send(
-                "Cancelled",
-                in: contextID,
-                sender: .autonomous(name: "ai", node: kt.config.node, model: ""),
-                type: .haywire(reason: .cancelled),
-                agentTurnID: agentTurnID,
-                emitLocalEnvelope: true
-            )(kt)
-        } catch {
-            kt.onLog?(
-                "[ai] failed to publish run cancellation context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
-            )
-        }
-    }
-
-    @KeepTalkingOperation
     private static func ensureMCPToolChangeObserverInstalled(_ kt: KeepTalkingClient) async {
         await kt.mcpManager.setActionToolsChangedHandler { [weak client = kt] actionID in
             client?.trackBackgroundTask {

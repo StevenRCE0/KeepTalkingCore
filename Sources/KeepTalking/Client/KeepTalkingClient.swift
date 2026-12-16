@@ -306,9 +306,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     // MARK: Agent coordination
-    let agentCoordinator: AgentCoordinator
-    lazy var delegationCoordinator = KeepTalkingDelegationCoordinator(
-        queue: agentCoordinator, log: { [log = signals.log] in log.send($0) })
+    var agentCoordinator: AgentCoordinator { runtime.agentCoordinator }
 
     // MARK: Action Call & Catalog coordinator
     var actionCallCoordinator: ActionCallStateCoordinator { runtime.actionCallCoordinator }
@@ -365,7 +363,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         let signals = KeepTalkingClientSignals()
         self.signals = signals
         self.onLog = { [log = signals.log] in log.send($0) }
-        self.agentCoordinator = AgentCoordinator(runs: signals.agentRuns)
         self.voiceCallPresence = KeepTalkingVoiceCallPresenceRegistry(
             state: signals.voiceCallPresenceByContext
         )
@@ -373,31 +370,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         // Once per process: the sweep deletes shared roots, so a later client
         // doing it again would delete staged bytes the existing clients own.
         KeepTalkingTransferActuator.pruneStaleOneTimeBlobTempDirsOnce()
-        // Resolve the lazy delegation coordinator on the init thread so its first
-        // touch can't race two concurrent callers, then wire the orchestrator-
-        // summon seam, actor log handlers, and orphan workspace reap inside
-        // `startupWork` so `awaitStartupWork()` and `deinit` cover all of it.
-        _ = delegationCoordinator
-        // From here on every signal handler runs with this client bound.
-        let coordinator = delegationCoordinator
-        let logSignal = signals.log
-        startupWork = Task { [weak client = self, coordinator, logSignal] in
-            await coordinator.setOrchestratorSummon {
-                [weak client, logSignal] contextID, prompt, _ in
-                guard !Task.isCancelled, let client else { return }
-                do {
-                    try await withKeepTalkingClient(client) { kt in
-                        let context = try await KeepTalkingContextActuator.requireContext(contextID)(kt.database)
-                        _ = try await KeepTalkingOrchestrationActuator.runAI(prompt: prompt, in: context)(kt)
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    logSignal.send(
-                        "[delegation] orchestrator summon failed context=\(contextID.uuidString.lowercased()) error=\(error.localizedDescription)"
-                    )
-                }
-            }
+        startupWork = Task { [weak client = self] in
             guard !Task.isCancelled, let client else { return }
 
             await withKeepTalkingClient(client) { kt in
@@ -405,8 +378,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
             }
         }
 
-        // Resolve the lazy connection and cached envelope handlers on the init
-        // thread for the same reason as the delegation coordinator.
+        // Resolved here so their first touch can't race two concurrent callers.
         _ = connection
         _ = envelopeHandlers
     }

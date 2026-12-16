@@ -12,9 +12,6 @@ public final class KeepTalkingClientSignals: Sendable {
     public let semanticIndexReconciliations = KeepTalkingSignal<UUID>()
     public let mappingChanges = KeepTalkingSignal<Void>()
     public let actionCallActivities = KeepTalkingSignal<KeepTalkingActionCallActivity>()
-    public let agentRunCompletions = KeepTalkingSignal<KeepTalkingAgentRunCompletion>()
-    public let agentTurnSuspensions = KeepTalkingSignal<KeepTalkingAgentTurnSuspension>()
-    public let agentTurnResumptions = KeepTalkingSignal<KeepTalkingAgentTurnResumption>()
     public let voiceTranscriptLines = KeepTalkingSignal<KeepTalkingVoiceCallTranscriptLinePayload>()
     public let log = KeepTalkingSignal<String>()
     public let executorRegistration = KeepTalkingStateSignal<KeepTalkingExecutorRegistration>(.idle)
@@ -26,7 +23,6 @@ public final class KeepTalkingClientSignals: Sendable {
         .init(onlineNodeIDs: [], change: .reset)
     )
     public let transportStats = KeepTalkingStateSignal<KeepTalkingRuntimeStats>(.zero)
-    public let agentRuns = KeepTalkingStateSignal<[KeepTalkingAgentRunSnapshot]>([])
     public let voiceCallPresenceByContext = KeepTalkingStateSignal<
         [UUID: Set<KeepTalkingVoiceCallPresenceRegistry.Participant>]
     >([:])

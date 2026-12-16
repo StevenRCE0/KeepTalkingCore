@@ -15,13 +15,3 @@ public struct KeepTalkingBlobAvailabilityChange: Sendable, Equatable {
         self.blobID = blobID
     }
 }
-
-public struct KeepTalkingAgentRunCompletion: Sendable, Equatable {
-    public let contextID: UUID
-    public let errorDescription: String?
-
-    public init(contextID: UUID, errorDescription: String?) {
-        self.contextID = contextID
-        self.errorDescription = errorDescription
-    }
-}

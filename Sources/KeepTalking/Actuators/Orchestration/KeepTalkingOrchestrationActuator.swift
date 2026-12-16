@@ -3,12 +3,6 @@ import FluentKit
 import Foundation
 import MCP
 
-private struct KeepTalkingQueuedPromptPreparationError: LocalizedError, Sendable {
-    let message: String
-
-    var errorDescription: String? { message }
-}
-
 /// AI prompt queueing, orchestration loop execution, local executor registration, tool catalog discovery, and continuations domain.
 public enum KeepTalkingOrchestrationActuator {
     static let ktSkillMetainfoToolFunctionName = "kt_skill_metainfo"
@@ -48,146 +42,6 @@ public enum KeepTalkingOrchestrationActuator {
         mimeType.hasPrefix("image/") ? maxAINativeImageSourceBytes : maxAINativeAttachmentBytes
     }
 
-    // MARK: - Queued entry point
-
-    /// Enqueues an AI prompt for `contextID` and returns the stable run ID.
-    @discardableResult
-    @KeepTalkingOperation(.public)
-    private static func enqueueAIPrompt(
-        _ kt: KeepTalkingClient,
-        _ prompt: String,
-        attachments: [KeepTalkingLocalAttachmentInput] = [],
-        in contextID: UUID,
-        agent: KeepTalkingAgentConfiguration,
-        roleName: String = "ai"
-    ) async throws -> UUID {
-        let context = KeepTalkingContext(id: contextID)
-        let preview = String(prompt.prefix(120))
-        let preparedAttachmentsResult: Result<[KeepTalkingPreparedAttachment], KeepTalkingQueuedPromptPreparationError>
-        do {
-            preparedAttachmentsResult = .success(
-                try await KeepTalkingMessagingActuator.prepareLocalAttachments(attachments)(kt)
-            )
-        } catch {
-            preparedAttachmentsResult = .failure(
-                KeepTalkingQueuedPromptPreparationError(message: error.localizedDescription)
-            )
-        }
-
-        let agentTurnID = UUID()
-
-        let runAIClosure: @Sendable () async throws -> Void = {
-            [weak client = kt, preparedAttachmentsResult] in
-            try Task.checkCancellation()
-            let preparedAttachments = try preparedAttachmentsResult.get()
-            try Task.checkCancellation()
-            guard let client else { throw KeepTalkingClientError.clientDisconnected }
-
-            try await withKeepTalkingClient(client) { kt in
-                _ = try await runAgentTurn(
-                    kt,
-                    prompt: prompt,
-                    in: context,
-                    agent: agent,
-                    roleName: roleName,
-                    preparedPromptAttachments: preparedAttachments,
-                    agentTurnID: agentTurnID
-                )
-            }
-        }
-
-        let work: @Sendable () async throws -> Void = {
-            [weak client = kt, preparedAttachmentsResult] in
-            try Task.checkCancellation()
-            let preparedAttachments = try preparedAttachmentsResult.get()
-            try Task.checkCancellation()
-            guard let client else { throw KeepTalkingClientError.clientDisconnected }
-
-            try await withKeepTalkingClient(client) { kt in
-                try await KeepTalkingMessagingActuator.persistAndBroadcastMessage(
-                    prompt,
-                    preparedAttachments: preparedAttachments,
-                    in: context,
-                    agentTurnID: agentTurnID
-                )(kt)
-                try await runAIClosure()
-            }
-        }
-
-        return await kt.agentCoordinator.enqueue(
-            contextID: contextID,
-            agentTurnID: agentTurnID,
-            promptPreview: preview,
-            work: work,
-            retryWork: runAIClosure,
-            onCompleted: { [weak client = kt, agentRunCompletions = kt.signals.agentRunCompletions] error in
-                if let client {
-                    if let error {
-                        let errorMessage = error.localizedDescription
-                        client.trackBackgroundTask {
-                            guard !Task.isCancelled else { return }
-
-                            await publishAgentRunFailure(
-                                contextID: contextID,
-                                agentTurnID: agentTurnID,
-                                roleName: roleName,
-                                model: agent.main.model,
-                                message: errorMessage
-                            )(kt)
-                        }
-                    }
-                    client.trackBackgroundTask {
-                        guard !Task.isCancelled else { return }
-
-                        await cancelStaleContinuations(
-                            agentTurnID: agentTurnID,
-                            in: contextID
-                        )(kt)
-                    }
-                }
-                agentRunCompletions.send(
-                    .init(contextID: contextID, errorDescription: error?.localizedDescription)
-                )
-            }
-        )
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func cancelAgentRun(
-        _ kt: KeepTalkingClient,
-        _ runID: UUID
-    ) {
-        let coordinator = kt.agentCoordinator
-        kt.trackBackgroundTask { [coordinator] in
-            let snapshot = await coordinator.currentSnapshots.first { $0.id == runID }
-            await coordinator.cancel(runID: runID)
-            guard !Task.isCancelled, let snapshot else { return }
-
-            await publishAgentRunCancellation(
-                contextID: snapshot.contextID,
-                agentTurnID: snapshot.agentTurnID
-            )(kt)
-        }
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func retryAgentRun(
-        _ kt: KeepTalkingClient,
-        _ runID: UUID
-    ) {
-        let coordinator = kt.agentCoordinator
-        Task { await coordinator.retry(runID: runID) }
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func dismissAgentRun(
-        _ kt: KeepTalkingClient,
-        _ runID: UUID
-    ) {
-        let coordinator = kt.agentCoordinator
-        Task { await coordinator.dismiss(runID: runID) }
-    }
-
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func runDequeuedAIPrompt(
@@ -220,20 +74,26 @@ public enum KeepTalkingOrchestrationActuator {
             await onPromptMessageSent?()
         }
         try Task.checkCancellation()
-        let result = try await runAgentTurn(
-            kt,
-            prompt: prompt,
-            in: context,
-            agent: agent,
-            roleName: roleName,
-            preparedPromptAttachments: preparedAttachments,
-            agentTurnID: agentTurnID,
-            checkpoint: checkpoint,
-            onCheckpoint: onCheckpoint
-        )
+        let result: Result<String, any Error>
+        do {
+            result = .success(
+                try await runAgentTurn(
+                    kt,
+                    prompt: prompt,
+                    in: context,
+                    agent: agent,
+                    roleName: roleName,
+                    preparedPromptAttachments: preparedAttachments,
+                    agentTurnID: agentTurnID,
+                    checkpoint: checkpoint,
+                    onCheckpoint: onCheckpoint
+                ))
+        } catch {
+            result = .failure(error)
+        }
         await cancelStaleContinuations(agentTurnID: agentTurnID, in: contextID)(kt)
 
-        return result
+        return try result.get()
     }
 
     // MARK: - Direct execution (CLI / internal)

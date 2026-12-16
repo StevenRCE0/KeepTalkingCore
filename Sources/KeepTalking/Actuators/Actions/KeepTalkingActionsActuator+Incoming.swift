@@ -81,11 +81,8 @@ extension KeepTalkingActionsActuator {
                             await isSkillAction(kt, request.call.action)
                         {
                             do {
-                                return try await kt.delegationCoordinator.runDelegatedSync(
-                                    contextID: request.contextID,
-                                    label: "delegated action \(actionID)",
-                                    work: execute
-                                )
+                                return try await kt.runtime.skillCallGate.run(
+                                    for: request.contextID, cancellable: true, execute)
                             } catch is CancellationError {
                                 return actionCallCancelledResult(request)
                             }

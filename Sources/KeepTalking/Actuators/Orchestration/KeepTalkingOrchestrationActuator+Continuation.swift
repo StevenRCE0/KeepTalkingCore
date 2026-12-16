@@ -1,3 +1,4 @@
+import FluentKit
 import Foundation
 import MCP
 
@@ -31,19 +32,6 @@ public struct KeepTalkingAgentTurnSuspension: Sendable {
     }
 }
 
-/// Emitted when a previously suspended agent turn resumes.
-public struct KeepTalkingAgentTurnResumption: Sendable {
-    public let agentTurnID: UUID
-    public let agentStepID: UUID
-    public let contextID: UUID
-
-    public init(agentTurnID: UUID, agentStepID: UUID, contextID: UUID) {
-        self.agentTurnID = agentTurnID
-        self.agentStepID = agentStepID
-        self.contextID = contextID
-    }
-}
-
 extension KeepTalkingOrchestrationActuator {
     // MARK: - Incoming (A receives response from B)
 
@@ -67,7 +55,8 @@ extension KeepTalkingOrchestrationActuator {
     private static func updateContinuationMessageState(
         _ kt: KeepTalkingClient,
         continuationMessageID: UUID,
-        state: KeepTalkingContextMessage.AgentTurnContinuationState
+        state: KeepTalkingContextMessage.AgentTurnContinuationState,
+        tellRoom: Bool = false
     ) async {
         guard
             let message = try? await KeepTalkingContextMessage.query(on: kt.database)
@@ -87,9 +76,19 @@ extension KeepTalkingOrchestrationActuator {
         )
         try? await message.save(on: kt.database)
         kt.signals.envelopes.send(message)
+        if tellRoom { try? KeepTalkingTransferActuator.sendEnvelope(message)(kt) }
     }
 
     // MARK: - Stale continuation invalidation
+
+    private static func isAgentTurnLive(_ kt: KeepTalkingClient, _ agentTurnID: UUID, card: UUID?) async -> Bool {
+        if let card, await kt.agentCoordinator.isWaiting(on: card) { return true }
+        let rows = try? await KeepTalkingAIQueueEntry.query(on: kt.database)
+            .filter(\.$agentTurnID == agentTurnID)
+            .filter(\.$state ~~ [.running, .parked])
+            .count()
+        return rows != 0
+    }
 
     @KeepTalkingOperation
     private static func cancelStaleContinuations(
@@ -130,10 +129,10 @@ extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation(.public)
     private static func reconcileStaleContinuations(_ kt: KeepTalkingClient) async {
         guard
-            let messages = try? await KeepTalkingContextMessage.query(
-                on: kt.database
-            )
-            .all()
+            let messages = try? await KeepTalkingContextMessage.query(on: kt.database)
+                .filter(\.$context.$id == kt.contextID)
+                .filter(\.$timestamp >= Date(timeIntervalSinceNow: -KeepTalkingContextMessage.approvalWindow))
+                .all()
         else { return }
 
         for message in messages {
@@ -154,7 +153,7 @@ extension KeepTalkingOrchestrationActuator {
                         kt.actionCallCoordinator.isAwaitingApproval(requestID: $0)
                     } ?? false
             } else if let turnID = message.agentTurnID {
-                isLive = await kt.agentCoordinator.hasActiveTurn(agentTurnID: turnID)
+                isLive = await isAgentTurnLive(kt, turnID, card: message.id)
             } else {
                 continue
             }
@@ -250,10 +249,12 @@ extension KeepTalkingOrchestrationActuator {
             throw KeepTalkingClientError.notAuthorized
         }
 
+        // Told before the run, so the caller's time limit covers only the decision.
         await updateContinuationMessageState(
             kt,
             continuationMessageID: continuationMessageID,
-            state: .fulfilled
+            state: .fulfilled,
+            tellRoom: true
         )
 
         let cipher = KeepTalkingAsymmetricCipherEnvelope(
@@ -302,23 +303,32 @@ extension KeepTalkingOrchestrationActuator {
         )(kt)
     }
 
-    private static func expireContinuation(
+    /// How long an approved call's host may be unreachable before its turn ends.
+    static let approvedHostGrace: Duration = .seconds(60)
+
+    /// Ends the wait once the card's time is up: nobody answered, or something
+    /// else closed it. An approved call keeps its turn while its host is there.
+    static func expireContinuation(
         _ kt: KeepTalkingClient,
         continuationID: UUID,
         agentTurnID: UUID,
         contextID: UUID,
-        targetNodeID: UUID
+        targetNodeID: UUID,
+        hostGrace: Duration = approvedHostGrace
     ) async {
-        guard
-            let message = try? await KeepTalkingContextMessage.find(continuationID, on: kt.database),
-            case .agentTurnContinuation(_, _, _, _, _, .pending) = message.type
-        else { return }
+        let message = try? await KeepTalkingContextMessage.find(continuationID, on: kt.database)
+        var state = KeepTalkingContextMessage.AgentTurnContinuationState.cancelled
+        if case .agentTurnContinuation(_, _, _, _, _, let current) = message?.type { state = current }
 
-        await updateContinuationMessageState(kt, continuationMessageID: continuationID, state: .cancelled)
-        if let expired = try? await KeepTalkingContextMessage.find(continuationID, on: kt.database) {
-            try? KeepTalkingTransferActuator.sendEnvelope(expired)(kt)
+        if state == .pending {
+            await updateContinuationMessageState(
+                kt, continuationMessageID: continuationID, state: .cancelled, tellRoom: true)
         }
-        kt.onLog?("[continuation] expired agentTurnID=\(agentTurnID.uuidString.lowercased())")
+        if state == .fulfilled {
+            await waitWhileReachable(kt, targetNodeID, grace: hostGrace)
+            guard !Task.isCancelled else { return }
+        }
+        kt.onLog?("[continuation] expired agentTurnID=\(agentTurnID.uuidString.lowercased()) card=\(state.rawValue)")
         await kt.agentCoordinator.deliverContinuationResponse(
             KeepTalkingAgentTurnContinuationResponse(
                 continuationMessageID: continuationID,
@@ -326,10 +336,20 @@ extension KeepTalkingOrchestrationActuator {
                 contextID: contextID,
                 responderNodeID: targetNodeID,
                 originNodeID: kt.config.node,
-                state: .cancelled,
+                state: state == .rejected ? .rejected : .cancelled,
                 encryptedPayload: Data()
             )
         )
+    }
+
+    /// Returns once `node` has been unreachable for `grace`, or on cancellation.
+    private static func waitWhileReachable(_ kt: KeepTalkingClient, _ node: UUID, grace: Duration) async {
+        let clock = ContinuousClock()
+        var lastSeen = clock.now
+        while clock.now - lastSeen < grace {
+            if kt.isNodeReachable(node) { lastSeen = clock.now }
+            do { try await Task.sleep(for: min(.seconds(2), grace / 4)) } catch { return }
+        }
     }
 
     // MARK: - Suspension helper (called from dispatchActionCall)
@@ -373,14 +393,15 @@ extension KeepTalkingOrchestrationActuator {
             "[continuation] suspended agentTurnID=\(agentTurnID.uuidString.lowercased()) action=\(actionID.uuidString.lowercased()) target=\(targetNodeID.uuidString.lowercased()) context=\(contextID.uuidString.lowercased())"
         )
 
-        kt.signals.agentTurnSuspensions.send(
+        await kt.queues.aiRunner.park(
             KeepTalkingAgentTurnSuspension(
                 agentTurnID: agentTurnID,
                 agentStepID: continuationID,
                 contextID: contextID,
                 kind: kind,
                 targetNodeID: targetNodeID
-            )
+            ),
+            in: kt
         )
 
         let expiry = continuationMessage.approvalExpiry ?? Date()
@@ -399,17 +420,10 @@ extension KeepTalkingOrchestrationActuator {
 
         let response = try await kt.agentCoordinator.awaitContinuation(
             continuationID: continuationID,
-            agentTurnID: agentTurnID,
-            contextID: contextID
+            agentTurnID: agentTurnID
         )
 
-        kt.signals.agentTurnResumptions.send(
-            KeepTalkingAgentTurnResumption(
-                agentTurnID: agentTurnID,
-                agentStepID: continuationID,
-                contextID: contextID
-            )
-        )
+        await kt.queues.aiRunner.resume(agentTurnID: agentTurnID, in: kt)
 
         guard response.state == .fulfilled else {
             return KeepTalkingContinuationResult(

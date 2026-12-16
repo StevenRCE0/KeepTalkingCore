@@ -3,9 +3,12 @@ import Foundation
 
 /// The identity's queues, read back from the database after every change.
 public final class KeepTalkingQueues: Sendable {
+    public let ai: KeepTalkingStoredStateSignal<[KeepTalkingAgentRunSnapshot]>
     public let outbox: KeepTalkingStoredStateSignal<[KeepTalkingOutboxEntry.Snapshot]>
+    let aiRunner = KeepTalkingAIQueueRunner()
 
     init(localStore: any KeepTalkingLocalStore) {
+        ai = Self.signal(of: KeepTalkingAIQueueEntry.self, in: localStore)
         outbox = Self.signal(of: KeepTalkingOutboxEntry.self, in: localStore)
     }
 

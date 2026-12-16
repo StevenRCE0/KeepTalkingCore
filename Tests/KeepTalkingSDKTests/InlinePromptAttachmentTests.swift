@@ -82,48 +82,6 @@ struct InlinePromptAttachmentTests {
         }
     }
 
-    @Test("agent run failures are published back into context")
-    func agentRunFailuresPublishContextMessage() async throws {
-        let localStore = try await KeepTalkingInMemoryStore.make()
-        let client = makeClient(localStore: localStore)
-        let contextID = UUID(uuidString: "F0000000-0000-0000-0000-000000000031")!
-        let agentTurnID = UUID()
-
-        try await withKeepTalkingClient(client) { kt in
-            try await KeepTalkingContextActuator.createContext(contextID: contextID)(kt.database)
-            await KeepTalkingOrchestrationActuator.publishAgentRunFailure(
-                contextID: contextID,
-                agentTurnID: agentTurnID,
-                roleName: "ai",
-                model: "gpt-5-codex",
-                message: "Attachment preparation failed."
-            )(kt)
-
-            let messages = try await KeepTalkingContextMessage.query(
-                on: localStore.database
-            )
-            .filter(\.$context.$id == contextID)
-            .sort(\.$timestamp, .ascending)
-            .all()
-
-            let message = try #require(messages.first)
-            #expect(messages.count == 1)
-            // The published message is deliberately neutral: internal failure detail
-            // stays in `onLog?` and reaches the user through the failed queue entry's
-            // localized message, not through the conversation transcript.
-            #expect(message.content == "AI error")
-            #expect(message.type == .haywire(reason: .failed))
-            // Part of the turn it ends, so deleting that turn takes it along.
-            #expect(message.agentTurnID == agentTurnID)
-            if case .autonomous(let name, _, let model) = message.sender {
-                #expect(name == "ai")
-                #expect(model == "gpt-5-codex")
-            } else {
-                Issue.record("Expected an autonomous sender for the run failure message")
-            }
-        }
-    }
-
     // Required, not defaulted: a default argument cannot await, and building a
     // store is async now.
     private func makeClient(

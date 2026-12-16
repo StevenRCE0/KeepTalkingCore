@@ -1219,6 +1219,80 @@ struct PeerClientTests {
         await carol.store.shutdown()
     }
 
+    @Test("the caller hears that its card was approved before the action has run")
+    func approvalReachesTheCallerFirst() async throws {
+        let sfu = FakePairSFU()
+        let gate = TestGate()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(
+            on: sfu,
+            primitiveRegistry: KeepTalkingPrimitiveRegistry(
+                toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
+                callAction: { _, _, _, _ in
+                    await gate.wait()
+                    return KeepTalkingPrimitiveActionResponse(text: "opened")
+                }
+            )
+        )
+        try await alice.trust(bob)
+        try await bob.trust(alice)
+        let contextID = UUID()
+        try await KeepTalkingContext(id: contextID).save(on: alice.store.database)
+        let context = KeepTalkingContext(id: contextID)
+        try await context.save(on: bob.store.database)
+        let action = try await Self.primitive(.openWithURL, on: bob)
+        try await Self.grant(action, from: bob, to: alice.id, in: .all)
+
+        let request = KeepTalkingActionCallRequest(
+            contextID: contextID,
+            callerNodeID: alice.id,
+            targetNodeID: bob.id,
+            call: KeepTalkingActionCall(
+                action: try action.requireID(), arguments: ["url": .string("https://example.com")])
+        )
+        let sealed = try await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(request)(alice.executor)
+        let card = KeepTalkingContextMessage(
+            context: context,
+            sender: .node(node: alice.id),
+            content: "open",
+            type: .agentTurnContinuation(
+                toolCallID: request.id.uuidString.lowercased(),
+                actionID: request.call.action,
+                targetNodeID: bob.id,
+                kind: "open",
+                encryptedPayload: sealed.ciphertext,
+                state: .pending
+            ),
+            agentTurnID: UUID()
+        )
+        try await card.create(on: bob.store.database)
+        let cardID = try card.requireID()
+
+        let room = FakeMultiplexer()
+        let host = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: contextID, node: bob.id),
+            identity: bob.executor.identity,
+            transport: room.transport
+        )
+        try await host.connect()
+        let answering = Task { try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(host) }
+        let approved = try await Self.eventually {
+            room.current?.envelopes.contains { envelope in
+                guard let message = envelope as? KeepTalkingContextMessage, message.id == cardID,
+                    case .agentTurnContinuation(_, _, _, _, _, .fulfilled) = message.type
+                else { return false }
+                return true
+            } == true
+        }
+        #expect(approved)
+        await gate.open()
+        try await answering.value
+        host.disconnect()
+        await host.awaitStartupWork()
+        await alice.stop()
+        await bob.stop()
+    }
+
     @Test(
         "a wake carries its card to an offline host, which keeps it only for a caller it granted",
         arguments: [true, false])
