@@ -4,7 +4,7 @@ import Foundation
 
 extension KeepTalkingNodesActuator {
     static func ensureLocalIdentityRelation(
-        _ kt: KeepTalkingClient
+        _ kt: any KeepTalkingReceivingContext
     ) async throws -> KeepTalkingNodeRelation {
         let database = kt.database
         _ = try await getCurrentNodeInstance()(kt)
@@ -29,7 +29,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingP2PPresence(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ presence: KeepTalkingP2PPresencePayload
     ) async throws {
         let nodeIDText = presence.node.uuidString.lowercased()

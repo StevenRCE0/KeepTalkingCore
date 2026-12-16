@@ -7,21 +7,21 @@ public enum KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func syncCurrentContext(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         with node: UUID,
         generation: UInt64
     ) async {
         guard
             node != kt.config.node,
-            kt.isConnectionLifecycleActive(generation)
+            kt.sync.isOpen(generation)
         else { return }
-        await kt.contextSyncSingleFlight.run(
+        await kt.sync.singleFlight.run(
             for: node,
             generation: generation
         ) { [weak client = kt] in
             guard
                 let client,
-                client.isConnectionLifecycleActive(generation)
+                client.sync.isOpen(generation)
             else { return }
             // Nothing on screen waits on a sync: its reads and page writes
             // yield to the user's own.
@@ -36,13 +36,13 @@ public enum KeepTalkingSyncActuator {
     }
 
     private static func performContextSync(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         with node: UUID,
         generation: UInt64
     ) async {
         let syncID = UUID()
         let contextID = kt.config.contextID
-        await kt.notifyContextSync(
+        kt.notifyContextSync(
             KeepTalkingContextSyncEvent(
                 syncID: syncID,
                 contextID: contextID,
@@ -58,7 +58,7 @@ public enum KeepTalkingSyncActuator {
             try await runSyncReconcile(
                 KeepTalkingSyncReconcile(
                     localSummary: {
-                        try await contextSyncSnapshot(for: persistedContextID)(kt).summary
+                        try await contextSyncSummary(for: persistedContextID)(kt)
                     },
                     remoteSummary: {
                         let result = try await dispatchContextSyncSummaryRequest(
@@ -108,7 +108,7 @@ public enum KeepTalkingSyncActuator {
                         try await persistContextSyncMessagesResult(kt, result)
                         let messageIDs = result.messages.compactMap(\.id)
                         guard !messageIDs.isEmpty else { return }
-                        await kt.notifyContextSync(
+                        kt.notifyContextSync(
                             KeepTalkingContextSyncEvent(
                                 syncID: syncID,
                                 contextID: persistedContextID,
@@ -123,16 +123,16 @@ public enum KeepTalkingSyncActuator {
             // Attachment recovery is no longer nested here — it's a first-class
             // ContextMaintenance task (`recoverAttachments`).
 
-            guard kt.isConnectionLifecycleActive(generation) else {
+            guard kt.sync.isOpen(generation) else {
                 throw KeepTalkingClientError.clientDisconnected
             }
 
-            try await threadAfterSync(in: persistedContextID)(kt)
+            try await kt.threadSyncedMessages()
 
             kt.debug(
                 "context sync complete peer=\(node.uuidString.lowercased()) context=\(persistedContextID.uuidString.lowercased())"
             )
-            await kt.notifyContextSync(
+            kt.notifyContextSync(
                 KeepTalkingContextSyncEvent(
                     syncID: syncID,
                     contextID: persistedContextID,
@@ -144,7 +144,7 @@ public enum KeepTalkingSyncActuator {
             kt.debug(
                 "context sync failed peer=\(node.uuidString.lowercased()) error=\(error.localizedDescription)"
             )
-            await kt.notifyContextSync(
+            kt.notifyContextSync(
                 KeepTalkingContextSyncEvent(
                     syncID: syncID,
                     contextID: contextID,
@@ -175,7 +175,7 @@ public enum KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func handleIncomingContextSyncEnvelope(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ envelope: KeepTalkingContextSyncEnvelope
     ) async throws {
         switch envelope {
@@ -275,22 +275,22 @@ public enum KeepTalkingSyncActuator {
             // Results: hand off to the matching registry's waiter.
             case .summaryResult(let result):
                 guard result.requester == kt.config.node else { return }
-                kt.syncSummaries.resolve(result.request, with: result)
+                kt.sync.summaries.resolve(result.request, with: result)
             case .messagesResult(let result):
                 guard result.requester == kt.config.node else { return }
-                kt.syncMessages.resolve(result.request, with: result)
+                kt.sync.messages.resolve(result.request, with: result)
             case .transcriptSummaryResult(let result):
                 guard result.requester == kt.config.node else { return }
-                kt.syncTranscriptSummaries.resolve(result.request, with: result)
+                kt.sync.transcriptSummaries.resolve(result.request, with: result)
             case .transcriptLinesResult(let result):
                 guard result.requester == kt.config.node else { return }
-                kt.syncTranscriptLines.resolve(result.request, with: result)
+                kt.sync.transcriptLines.resolve(result.request, with: result)
             case .sideNotesPageResult(let result):
                 guard result.requester == kt.config.node else { return }
-                kt.syncSideNotePages.resolve(result.request, with: result)
+                kt.sync.sideNotePages.resolve(result.request, with: result)
             case .messageDeletionsPageResult(let result):
                 guard result.requester == kt.config.node else { return }
-                kt.syncMessageDeletionPages.resolve(result.request, with: result)
+                kt.sync.messageDeletionPages.resolve(result.request, with: result)
             case .failureResult(let result):
                 guard result.requester == kt.config.node else { return }
                 let error = KeepTalkingClientError.contextSyncRemoteFailure(
@@ -298,15 +298,7 @@ public enum KeepTalkingSyncActuator {
                     responder: result.responder,
                     message: result.message
                 )
-                let handled = [
-                    kt.syncSummaries.fail(result.request, error: error),
-                    kt.syncMessages.fail(result.request, error: error),
-                    kt.syncTranscriptSummaries.fail(result.request, error: error),
-                    kt.syncTranscriptLines.fail(result.request, error: error),
-                    kt.syncSideNotePages.fail(result.request, error: error),
-                    kt.syncMessageDeletionPages.fail(result.request, error: error),
-                ].contains(true)
-                guard !handled else { return }
+                guard !kt.sync.fail(result.request, error: error) else { return }
                 kt.debug(
                     "unmatched context sync failure request=\(result.request.uuidString.lowercased()) peer=\(result.responder.uuidString.lowercased()) error=\(result.message)"
                 )
@@ -322,7 +314,7 @@ public enum KeepTalkingSyncActuator {
     /// Responder boilerplate shared by every request arm: ignore requests not
     /// addressed to us, otherwise execute and send back the wrapped result.
     private static func respond<Request: KeepTalkingContextSyncDirectedRequest, Result>(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         to request: Request,
         execute: (Request) async throws -> Result,
         wrap: (Result) -> KeepTalkingContextSyncEnvelope
@@ -347,7 +339,7 @@ public enum KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncSummaryRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         to node: UUID,
         in context: KeepTalkingContext,
         generation: UInt64? = nil
@@ -376,7 +368,7 @@ public enum KeepTalkingSyncActuator {
             throw KeepTalkingClientError.clientDisconnected
         }
 
-        return try await kt.syncSummaries.response(
+        return try await kt.sync.summaries.response(
             for: request.request,
             timeout: contextSyncResultTimeoutSeconds,
             generation: generation,
@@ -390,7 +382,7 @@ public enum KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTailRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncTailRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncMessagesResult {
@@ -401,7 +393,7 @@ public enum KeepTalkingSyncActuator {
             throw KeepTalkingClientError.clientDisconnected
         }
 
-        return try await kt.syncMessages.response(
+        return try await kt.sync.messages.response(
             for: request.request,
             timeout: contextSyncResultTimeoutSeconds,
             generation: generation,
@@ -415,7 +407,7 @@ public enum KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncChunkRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncChunkRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncMessagesResult {
@@ -426,7 +418,7 @@ public enum KeepTalkingSyncActuator {
             throw KeepTalkingClientError.clientDisconnected
         }
 
-        return try await kt.syncMessages.response(
+        return try await kt.sync.messages.response(
             for: request.request,
             timeout: contextSyncResultTimeoutSeconds,
             generation: generation,
@@ -436,34 +428,5 @@ public enum KeepTalkingSyncActuator {
                 )(kt)
             }
         )
-    }
-
-    @KeepTalkingOperation
-    private static func openContextSyncRequests(
-        _ kt: KeepTalkingClient,
-        generation: UInt64
-    ) {
-        kt.syncSummaries.open(generation: generation)
-        kt.syncMessages.open(generation: generation)
-        kt.syncTranscriptSummaries.open(generation: generation)
-        kt.syncTranscriptLines.open(generation: generation)
-        kt.syncSideNotePages.open(generation: generation)
-        kt.syncMessageDeletionPages.open(generation: generation)
-        kt.contextSyncSingleFlight.open(generation: generation)
-    }
-
-    /// Close registration and fail every in-flight request — on disconnect.
-    @KeepTalkingOperation
-    private static func failAllPendingContextSync(
-        _ kt: KeepTalkingClient,
-        error: Error
-    ) {
-        kt.contextSyncSingleFlight.cancelAll()
-        kt.syncSummaries.close(error: error)
-        kt.syncMessages.close(error: error)
-        kt.syncTranscriptSummaries.close(error: error)
-        kt.syncTranscriptLines.close(error: error)
-        kt.syncSideNotePages.close(error: error)
-        kt.syncMessageDeletionPages.close(error: error)
     }
 }

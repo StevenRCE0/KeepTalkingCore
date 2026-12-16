@@ -153,7 +153,7 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func invalidateActionToolCatalog(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         contextID: UUID? = nil,
         reason: String
     ) async {

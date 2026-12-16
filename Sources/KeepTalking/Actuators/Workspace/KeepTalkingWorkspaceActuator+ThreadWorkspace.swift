@@ -37,7 +37,7 @@ extension KeepTalkingWorkspaceActuator {
 
     @KeepTalkingOperation
     private static func sealThreadWorkspace(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ threadID: UUID
     ) async {
         await kt.threadWorkspaces.seal(threadID: threadID)

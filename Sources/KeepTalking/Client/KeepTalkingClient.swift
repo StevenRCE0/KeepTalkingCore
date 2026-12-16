@@ -200,7 +200,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     let contextOrchestrationMemory = KeepTalkingContextOrchestrationMemoryStore()
 
-    let onLog: LogHandler?
+    public let onLog: LogHandler?
     public var localVoiceAgentName: String? {
         get { handlers.withLockedValue { $0.localVoiceAgentName } }
         set { handlers.withLockedValue { $0.localVoiceAgentName = newValue } }
@@ -222,31 +222,13 @@ public final class KeepTalkingClient: @unchecked Sendable {
     var activeVoiceSession: KeepTalkingVoiceSession? {
         voiceSessionSlot.withLockedValue { $0.session }
     }
-    let config: KeepTalkingConfig
+    public let config: KeepTalkingConfig
     let transport: KeepTalkingTransport
     let kvService: (any KeepTalkingKVService)?
     let wakeService: KeepTalkingWakeService?
     public let identity: KeepTalkingIdentity
     public var localStore: any KeepTalkingLocalStore { identity.localStore }
     let livenessState: KeepTalkingContextLivenessState
-    let runtime: KeepTalkingActionRuntime
-    var mcpManager: MCPManager { runtime.mcpManager }
-    var mcpCredentialStore: KeepTalkingMCPCredentialStore { runtime.mcpCredentialStore }
-    var acpCredentialStore: KeepTalkingACPCredentialStore { runtime.acpCredentialStore }
-    var skillManager: SkillManager { runtime.skillManager }
-    var primitiveActionManager: PrimitiveActionManager { runtime.primitiveActionManager }
-    var semanticRetrievalActionManager: SemanticRetrievalActionManager { runtime.semanticRetrievalActionManager }
-    var filesystemActionManager: FilesystemActionManager { runtime.filesystemActionManager }
-    var primitiveRegistry: KeepTalkingPrimitiveRegistry? { runtime.primitiveRegistry }
-    var oneTimeBlobOutbox: KeepTalkingOneTimeBlobOutbox { runtime.oneTimeBlobOutbox }
-    var oneTimeBlobAssembler: KeepTalkingOneTimeBlobAssembler { runtime.oneTimeBlobAssembler }
-    var stagedFileStore: KeepTalkingStagingIOStore { runtime.stagedFileStore }
-    #if os(macOS)
-    var scopeManager: ScopeManager { runtime.scopeManager }
-    var acpManager: ACPManager { runtime.acpManager }
-    public var companionLink: KeepTalkingCompanionLink { runtime.companionLink }
-    #endif
-    var threadWorkspaces: KeepTalkingThreadWorkspaceManager { identity.threadWorkspaces }
     struct ClientHandlers: @unchecked Sendable {
         var localVoiceAgentName: String?
         var mcpHTTPAuthURLHandler: MCPHTTPAuthURLHandler?
@@ -306,26 +288,13 @@ public final class KeepTalkingClient: @unchecked Sendable {
     private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     // MARK: Agent coordination
-    var agentCoordinator: AgentCoordinator { runtime.agentCoordinator }
 
     // MARK: Action Call & Catalog coordinator
-    var actionCallCoordinator: ActionCallStateCoordinator { runtime.actionCallCoordinator }
 
     // MARK: Context Sync properties
-    let syncSummaries = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncSummaryResult>()
-    let syncMessages = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncMessagesResult>()
-    let syncTranscriptSummaries = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncTranscriptSummaryResult>()
-    let syncTranscriptLines = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncTranscriptLinesResult>()
-    let syncSideNotePages = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncSideNotesPageResult>()
-    let syncMessageDeletionPages = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncMessageDeletionsPageResult>()
-    let contextSyncSingleFlight = KeepTalkingContextSyncSingleFlight()
-
-    let threadingGate = KeepTalkingSerialGate()
-
-    let messageDeletionGate = KeepTalkingSerialGate()
+    public let sync = KeepTalkingSyncExchange()
 
     // MARK: Blob request/response properties
-    let blobPulls = KeepTalkingAttachmentPulls()
 
     public func blobPullStats() async -> KeepTalkingBlobPullStats {
         await blobPulls.stats
@@ -333,12 +302,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     lazy var connection = KeepTalkingClientConnection(client: self)
     lazy var envelopeHandlers = KeepTalkingTransferActuator.buildEnvelopeHandlers(for: self)
-
-    let nodeStatusWatermarks = KeepTalkingNodeStatusWatermarks()
-
-    let orphanAttachments = NIOLockedValueBox(
-        BoundedMap<UUID, [KeepTalkingContextAttachmentDTO]>(capacity: 256)
-    )
 
     /// Creates a client for one context. AI runs take their models per run —
     /// see `KeepTalkingAgentConfiguration`.
@@ -356,7 +319,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         self.kvService = kvService
         self.wakeService = wakeService
         self.logon = logon
-        runtime = identity.runtime
         livenessState = KeepTalkingContextLivenessState(
             localNode: config.node
         )
@@ -474,11 +436,11 @@ public final class KeepTalkingClient: @unchecked Sendable {
         handlers.withLockedValue { $0.jsRuntime = runtime }
     }
 
-    func notifyContextSync(_ event: KeepTalkingContextSyncEvent) async {
-        signals.contextSyncEvents.send(event)
+    public func threadSyncedMessages() async throws {
+        try await KeepTalkingSyncActuator.threadAfterSync(in: contextID)(self)
     }
 
-    func notifyBlobAvailabilityChange(contextID: UUID, blobID: String) {
+    public func blobArrived(_ blobID: String, in contextID: UUID) {
         signals.blobAvailabilityChanges.send(.init(contextID: contextID, blobID: blobID))
         if contextID == config.contextID {
             trackBackgroundTask { [weak self] in
@@ -599,8 +561,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
     #endif
 
     @discardableResult
-    func trackBackgroundTask(
-        priority: TaskPriority? = nil,
+    public func trackBackgroundTask(
+        priority: TaskPriority?,
         _ operation: @escaping @Sendable () async -> Void
     ) -> Task<Void, Never> {
         let taskID = UUID()
@@ -634,15 +596,12 @@ public final class KeepTalkingClient: @unchecked Sendable {
     }
 
     func failPendingRequestsAfterDisconnect() {
-        KeepTalkingSyncActuator.failAllPendingContextSync(
-            error: KeepTalkingClientError.clientDisconnected
-        )(self)
+        sync.close(error: KeepTalkingClientError.clientDisconnected)
     }
 
     func cleanupAfterDisconnect() {
         failPendingRequestsAfterDisconnect()
         cancelBackgroundTasks()
-        orphanAttachments.withLockedValue { $0.removeAll() }
         let voiceSubscription = voiceSessionSlot.withLockedValue {
             slot -> KeepTalkingSignalSubscription? in
             let sub = slot.subscription
@@ -678,10 +637,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     func isConnectionLifecycleActive(_ generation: UInt64) -> Bool {
         connection.isConnectionLifecycleActive(generation)
-    }
-
-    func debug(_ message: String) {
-        onLog?("[client \(config.contextID.uuidString.prefix(8))] \(message)")
     }
 
     /// Waits for the background work `init` started against the store. Call

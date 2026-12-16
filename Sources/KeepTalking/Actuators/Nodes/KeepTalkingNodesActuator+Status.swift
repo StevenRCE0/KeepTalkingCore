@@ -5,7 +5,7 @@ import Foundation
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation
     private static func encryptNodeStatusEnvelope(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ status: KeepTalkingNodeStatus,
         recipientNodeID: UUID
     ) async throws -> KeepTalkingAsymmetricCipherEnvelope {
@@ -20,7 +20,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func decryptNodeStatusEnvelope(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope
     ) async throws -> KeepTalkingNodeStatus {
         let payload = try await KeepTalkingCryptoActuator.decryptAsymmetricPayload(
@@ -40,7 +40,7 @@ extension KeepTalkingNodesActuator {
     }
 
     static func qualifiedNodeStatuses(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in context: KeepTalkingContext,
         from nodes: [KeepTalkingNode]?
     ) async throws -> [UUID: KeepTalkingNodeStatus] {
@@ -77,7 +77,7 @@ extension KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation
-    private static func getCurrentNodeInstance(_ kt: KeepTalkingClient) async throws -> KeepTalkingNode {
+    private static func getCurrentNodeInstance(_ kt: any KeepTalkingReceivingContext) async throws -> KeepTalkingNode {
         try await KeepTalkingNode.findOrCreate(
             kt.config.node,
             on: kt.database
@@ -86,7 +86,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func requireNode(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ nodeID: UUID
     ) async throws -> KeepTalkingNode {
         guard let node = try await KeepTalkingNode.find(nodeID, on: kt.database) else {
@@ -98,7 +98,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func persistMyNode(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ explicitNode: KeepTalkingNode? = nil
     ) async throws {
         let node: KeepTalkingNode
@@ -118,7 +118,7 @@ extension KeepTalkingNodesActuator {
     /// who it says: a plain node record could carry anyone's id.
     @KeepTalkingOperation
     private static func mergeDiscoveredNode(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ incoming: KeepTalkingNode,
         sealed: Bool = false
     ) async throws {
@@ -139,7 +139,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func markNodeDiscovered(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ nodeID: UUID
     ) async throws {
         guard nodeID != kt.config.node else {
@@ -153,7 +153,7 @@ extension KeepTalkingNodesActuator {
 
     /// The user's global alias look for each action, by action.
     static func ownActionAppearances(
-        _ kt: KeepTalkingClient
+        _ kt: any KeepTalkingReceivingContext
     ) async throws -> [UUID: KeepTalkingMappingAppearance] {
         let rows = try await KeepTalkingMapping.query(on: kt.database)
             .filter(\.$kind, .equal, .alias)
@@ -171,7 +171,7 @@ extension KeepTalkingNodesActuator {
     }
 
     static func advertisedAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         from action: KeepTalkingAction,
         appearance: KeepTalkingMappingAppearance? = nil,
         recipient: KeepTalkingNode? = nil,
@@ -203,7 +203,7 @@ extension KeepTalkingNodesActuator {
     }
 
     static func advertisedAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         from action: KeepTalkingAction,
         appearance: KeepTalkingMappingAppearance?,
         grantScope: KeepTalkingActionScope?,
@@ -320,7 +320,7 @@ extension KeepTalkingNodesActuator {
     }
 
     private static func pluginSessionAvailability(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ bundle: KeepTalkingPluginBundle
     ) async -> KeepTalkingAdvertisedActionAvailability {
         #if os(macOS)
@@ -333,7 +333,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func broadcastLocalNodeState(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         reason: String
     ) async {
         kt.runtime.direct?.localStateChanged()

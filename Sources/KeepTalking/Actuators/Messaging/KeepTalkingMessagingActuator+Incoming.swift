@@ -5,7 +5,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func handleIncomingMessage(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ message: KeepTalkingContextMessage
     ) async throws -> Bool {
         let applied = try await saveIncomingMessages(
@@ -25,7 +25,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func handleIncomingAttachment(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ attachment: KeepTalkingContextAttachmentDTO
     ) async throws -> Bool {
         let savedAttachments = try await saveIncomingAttachments([attachment])(kt)
@@ -43,7 +43,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func saveIncomingMessages(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ messages: [KeepTalkingContextMessage],
         in contextID: UUID
     ) async throws -> Bool {
@@ -114,7 +114,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func saveIncomingAttachments(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ attachments: [KeepTalkingContextAttachmentDTO]
     ) async throws -> [KeepTalkingContextAttachment] {
         guard !attachments.isEmpty else {
@@ -254,7 +254,7 @@ extension KeepTalkingMessagingActuator {
     private static let maxOrphanAttachmentsPerParent = 64
 
     private static func bufferOrphanAttachment(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ attachment: KeepTalkingContextAttachmentDTO
     ) {
         guard let parentMessageID = attachment.parentMessageID else { return }
@@ -271,7 +271,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func discardOrphanAttachments(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         forParentMessageIDs parentMessageIDs: [UUID]
     ) {
         kt.orphanAttachments.withLockedValue { map in
@@ -282,7 +282,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func flushOrphanAttachments(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         forParentMessageID parentMessageID: UUID
     ) async throws {
         let parked = kt.orphanAttachments.withLockedValue {
@@ -338,7 +338,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func filterNewAttachmentDTOs(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ attachments: [KeepTalkingContextAttachmentDTO]
     ) async throws -> [KeepTalkingContextAttachmentDTO] {
         var seen = Set<UUID>()

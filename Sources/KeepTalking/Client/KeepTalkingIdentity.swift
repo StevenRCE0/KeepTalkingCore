@@ -12,6 +12,15 @@ public final class KeepTalkingIdentity: Sendable {
     public let queues: KeepTalkingQueues
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
 
+    let syncSummaries = KeepTalkingSyncSummaryCache()
+    let threadingGate = KeepTalkingSerialGate()
+    let messageDeletionGate = KeepTalkingSerialGate()
+    let blobPulls = KeepTalkingAttachmentPulls()
+    let nodeStatusWatermarks = KeepTalkingNodeStatusWatermarks()
+    let orphanAttachments = NIOLockedValueBox(
+        BoundedMap<UUID, [KeepTalkingContextAttachmentDTO]>(capacity: 256)
+    )
+
     private let makeRuntime: @Sendable () -> KeepTalkingActionRuntime
     private let runtimeSlot = NIOLockedValueBox<KeepTalkingActionRuntime?>(nil)
 

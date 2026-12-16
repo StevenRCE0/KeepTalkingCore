@@ -267,7 +267,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     static func replaceContinuationStatesIfNeeded(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ messages: [KeepTalkingContextMessage]
     ) async {
         let candidates = messages.compactMap {

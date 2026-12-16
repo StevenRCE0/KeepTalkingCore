@@ -15,7 +15,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func upsertSideNote(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         key: String,
         value: String,
         in contextID: UUID
@@ -49,7 +49,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func assertLiveNoteCapacity(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for key: String,
         in contextID: UUID
     ) async throws {
@@ -74,7 +74,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func archiveSideNote(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         key: String,
         in contextID: UUID
     ) async throws -> KeepTalkingSideNoteDTO? {
@@ -98,7 +98,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func pruneTombstones(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws {
         let tombstones = try await KeepTalkingSideNote.query(on: kt.database)
@@ -121,7 +121,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func writeSideNote(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         key: String,
         value: String,
         isArchived: Bool,
@@ -164,7 +164,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func allSideNoteDTOs(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> [KeepTalkingSideNoteDTO] {
         try await KeepTalkingSideNote.query(on: kt.database)
@@ -176,14 +176,14 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func sideNoteDigest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> Data {
         try await sideNoteSet(kt, in: contextID).localDigest()
     }
 
     static func sideNoteSet(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) -> KeepTalkingSyncSet<KeepTalkingSideNoteDTO, KeepTalkingSideNotePageKey> {
         KeepTalkingSyncSet(
@@ -220,7 +220,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func mergeSideNotes(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ incoming: [KeepTalkingSideNoteDTO],
         contextID: UUID
     ) async throws -> Bool {
@@ -234,7 +234,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func applyMergedSideNotes(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ incoming: [KeepTalkingSideNoteDTO],
         contextID: UUID
     ) async throws -> Bool {
@@ -277,7 +277,7 @@ extension KeepTalkingMessagingActuator {
     // MARK: - Propagation
 
     private static func publishSideNoteChange(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ dto: KeepTalkingSideNoteDTO,
         in contextID: UUID
     ) async {
@@ -287,7 +287,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func notifySideNotesChanged(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ contextID: UUID
     ) async {
         kt.signals.sideNoteChanges.send(contextID)

@@ -926,11 +926,11 @@ struct ContextSyncTransportTests {
             summary: summary
         )
 
-        let result = try await client.syncSummaries.response(
+        let result = try await client.sync.summaries.response(
             for: request,
             timeout: 0.2,
             send: {
-                #expect(client.syncSummaries.resolve(request, with: expected))
+                #expect(client.sync.summaries.resolve(request, with: expected))
             }
         )
 
@@ -967,7 +967,7 @@ struct ContextSyncTransportTests {
         )
         let didSend = LockedValue(false)
         let response = Task {
-            try await client.syncSummaries.response(
+            try await client.sync.summaries.response(
                 for: request,
                 timeout: 1,
                 send: { didSend.set(true) }

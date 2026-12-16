@@ -5,7 +5,7 @@ import Foundation
 extension KeepTalkingCryptoActuator {
     @KeepTalkingOperation
     private static func encryptAsymmetricPayload(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ payload: Data,
         recipientNodeID: UUID,
         purpose: String
@@ -45,7 +45,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptAsymmetricPayload(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         expectedSenderNodeID: UUID,
         purpose: String
@@ -118,7 +118,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func decryptAsymmetricPayloadAsSender(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ envelope: KeepTalkingAsymmetricCipherEnvelope,
         purpose: String
     ) async throws -> Data {
@@ -180,7 +180,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func localKeyAgreementMaterial(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         to node: KeepTalkingNode
     ) async throws -> LocalKeyAgreementMaterial {
         guard let nodeID = node.id else {
@@ -196,7 +196,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func localKeyAgreementMaterials(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         to node: KeepTalkingNode
     ) async throws -> [LocalKeyAgreementMaterial] {
         guard let nodeID = node.id else {
@@ -231,7 +231,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func remoteKeyAgreementPublicKeys(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         nodeID: UUID
     ) async throws -> [RemotePublicKeyCandidate] {
         try await remoteKeyAgreementPublicKeys(

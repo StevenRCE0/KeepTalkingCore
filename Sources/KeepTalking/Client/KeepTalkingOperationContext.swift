@@ -1,5 +1,6 @@
 import FluentKit
 import Foundation
+import NIOConcurrencyHelpers
 
 public protocol KeepTalkingOperationContext: Sendable {
     var identity: KeepTalkingIdentity { get }
@@ -28,6 +29,24 @@ public protocol KeepTalkingActionContext: KeepTalkingOperationContext {}
 
 extension KeepTalkingActionContext {
     public var runtime: KeepTalkingActionRuntime { identity.runtime }
+    var agentCoordinator: AgentCoordinator { runtime.agentCoordinator }
+    var actionCallCoordinator: ActionCallStateCoordinator { runtime.actionCallCoordinator }
+    var mcpManager: MCPManager { runtime.mcpManager }
+    var mcpCredentialStore: KeepTalkingMCPCredentialStore { runtime.mcpCredentialStore }
+    var acpCredentialStore: KeepTalkingACPCredentialStore { runtime.acpCredentialStore }
+    var skillManager: SkillManager { runtime.skillManager }
+    var primitiveActionManager: PrimitiveActionManager { runtime.primitiveActionManager }
+    var semanticRetrievalActionManager: SemanticRetrievalActionManager { runtime.semanticRetrievalActionManager }
+    var filesystemActionManager: FilesystemActionManager { runtime.filesystemActionManager }
+    var primitiveRegistry: KeepTalkingPrimitiveRegistry? { runtime.primitiveRegistry }
+    var oneTimeBlobOutbox: KeepTalkingOneTimeBlobOutbox { runtime.oneTimeBlobOutbox }
+    var oneTimeBlobAssembler: KeepTalkingOneTimeBlobAssembler { runtime.oneTimeBlobAssembler }
+    var stagedFileStore: KeepTalkingStagingIOStore { runtime.stagedFileStore }
+    #if os(macOS)
+    var scopeManager: ScopeManager { runtime.scopeManager }
+    var acpManager: ACPManager { runtime.acpManager }
+    public var companionLink: KeepTalkingCompanionLink { runtime.companionLink }
+    #endif
 }
 
 extension KeepTalkingIdentity: KeepTalkingBlobContext, KeepTalkingActionContext {
@@ -40,10 +59,10 @@ public typealias KeepTalkingClientActuator<T> = KeepTalkingActuator<KeepTalkingC
 public typealias KeepTalkingDatabaseActuator<T> = KeepTalkingActuator<any Database, T>
 
 @discardableResult
-public nonisolated(nonsending) func withKeepTalkingClient<T>(
-    _ client: KeepTalkingClient,
+public nonisolated(nonsending) func withKeepTalkingClient<Context, T>(
+    _ client: Context,
     lane: KeepTalkingDatabaseLane? = nil,
-    _ body: KeepTalkingClientActuator<T>
+    _ body: KeepTalkingActuator<Context, T>
 ) async rethrows -> T {
     guard let lane else { return try await body(client) }
 
@@ -51,14 +70,58 @@ public nonisolated(nonsending) func withKeepTalkingClient<T>(
 }
 
 @discardableResult
-public func withKeepTalkingClient<T>(
-    _ client: KeepTalkingClient,
-    _ body: KeepTalkingSynchronousActuator<KeepTalkingClient, T>
+public func withKeepTalkingClient<Context, T>(
+    _ client: Context,
+    _ body: KeepTalkingSynchronousActuator<Context, T>
 ) rethrows -> T {
     try body(client)
 }
 
-extension KeepTalkingClient: KeepTalkingConversationContext, KeepTalkingBlobContext, KeepTalkingActionContext {
+/// For operations that store what a conversation receives and keep it in sync.
+public protocol KeepTalkingReceivingContext: AnyObject, KeepTalkingConversationContext, KeepTalkingBlobContext,
+    KeepTalkingActionContext
+{
+    var config: KeepTalkingConfig { get }
+    var signals: KeepTalkingClientSignals { get }
+    var sync: KeepTalkingSyncExchange { get }
+    var onLog: KeepTalkingClient.LogHandler? { get }
+
+    @discardableResult
+    func trackBackgroundTask(
+        priority: TaskPriority?, _ operation: @escaping @Sendable () async -> Void
+    ) -> Task<Void, Never>
+    func blobArrived(_ blobID: String, in contextID: UUID)
+    /// Threads what a sync brought in. A conversation without a client leaves
+    /// that for when it opens.
+    func threadSyncedMessages() async throws
+}
+
+extension KeepTalkingReceivingContext {
+    var syncSummaries: KeepTalkingSyncSummaryCache { identity.syncSummaries }
+    var threadingGate: KeepTalkingSerialGate { identity.threadingGate }
+    var messageDeletionGate: KeepTalkingSerialGate { identity.messageDeletionGate }
+    var blobPulls: KeepTalkingAttachmentPulls { identity.blobPulls }
+    var threadWorkspaces: KeepTalkingThreadWorkspaceManager { identity.threadWorkspaces }
+    var nodeStatusWatermarks: KeepTalkingNodeStatusWatermarks { identity.nodeStatusWatermarks }
+    var orphanAttachments: NIOLockedValueBox<BoundedMap<UUID, [KeepTalkingContextAttachmentDTO]>> {
+        identity.orphanAttachments
+    }
+
+    @discardableResult
+    func trackBackgroundTask(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        trackBackgroundTask(priority: nil, operation)
+    }
+
+    func notifyContextSync(_ event: KeepTalkingContextSyncEvent) {
+        signals.contextSyncEvents.send(event)
+    }
+
+    func debug(_ message: String) {
+        onLog?("[\(config.contextID.uuidString.prefix(8))] \(message)")
+    }
+}
+
+extension KeepTalkingClient: KeepTalkingReceivingContext {
     public var contextID: UUID { config.contextID }
 
     public func send(_ envelope: any KeepTalkingEnvelope) throws {

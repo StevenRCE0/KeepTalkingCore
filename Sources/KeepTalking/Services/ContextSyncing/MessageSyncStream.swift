@@ -127,60 +127,69 @@ func messagePageKey(
 }
 
 extension KeepTalkingSyncActuator {
+    @KeepTalkingOperation
+    private static func contextSyncSummary(
+        _ kt: any KeepTalkingReceivingContext,
+        for context: UUID
+    ) async throws -> KeepTalkingContextSyncMetadata {
+        try await kt.syncSummaries.summary(
+            of: context, chunkSize: kt.config.contextSyncChunkSize, on: kt.database
+        ) {
+            try await contextSyncSnapshot(kt, for: context).summary
+        }
+    }
+
     /// Built on the background `KeepTalkingContextScanQueue`, never on the
     /// caller's task.
     @KeepTalkingOperation
     private static func contextSyncSnapshot(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for context: UUID
     ) async throws -> KeepTalkingContextSyncSnapshot {
-        try await KeepTalkingContextScanQueue.shared.run(for: kt, context: context) {
+        try await KeepTalkingContextScanQueue.shared.run(for: kt.syncSummaries, context: context) {
             try await buildContextSyncSnapshot(kt, for: context)
         }
     }
 
     private static func buildContextSyncSnapshot(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for context: UUID
     ) async throws -> KeepTalkingContextSyncSnapshot {
         let database = kt.database
-
-        return try await withKeepTalkingClient(kt) { kt in
-            _ = try await KeepTalkingContextActuator.requireContext(context)(database)
-            let chunkSize = kt.config.contextSyncChunkSize
-            let messages = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
-                after, limit in
-                let query = KeepTalkingContextMessage.query(on: database)
-                    .filter(\.$context.$id, .equal, context)
-                if let after {
-                    query.filter(\.$id, .greaterThan, after)
-                }
-
-                return try await query.sort(\.$id, .ascending).range(..<limit).all()
-            }
-            let attachments = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
-                after, limit in
-                let query = KeepTalkingContextAttachment.query(on: database)
-                    .filter(\.$context.$id, .equal, context)
-                if let after {
-                    query.filter(\.$id, .greaterThan, after)
-                }
-
-                return try await query.sort(\.$id, .ascending).range(..<limit).all()
+        _ = try await KeepTalkingContextActuator.requireContext(context)(database)
+        let chunkSize = kt.config.contextSyncChunkSize
+        let messages = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
+            after, limit in
+            let query = KeepTalkingContextMessage.query(on: database)
+                .filter(\.$context.$id, .equal, context)
+            if let after {
+                query.filter(\.$id, .greaterThan, after)
             }
 
-            let deleted = try await KeepTalkingMessagingActuator.deletedMessageIDs(
-                in: context
-            )(kt)
-
-            return KeepTalkingContextSyncSnapshot(
-                context: context,
-                messages: messages.filter { message in
-                    message.id.map { !deleted.contains($0) } ?? true
-                },
-                attachments: attachments,
-                chunkSize: chunkSize
-            )
+            return try await query.sort(\.$id, .ascending).range(..<limit).all()
         }
+        let attachments = try await KeepTalkingContextScanQueue.readPaged(id: \.id) {
+            after, limit in
+            let query = KeepTalkingContextAttachment.query(on: database)
+                .filter(\.$context.$id, .equal, context)
+            if let after {
+                query.filter(\.$id, .greaterThan, after)
+            }
+
+            return try await query.sort(\.$id, .ascending).range(..<limit).all()
+        }
+
+        let deleted = try await KeepTalkingMessagingActuator.deletedMessageIDs(
+            in: context
+        )(kt)
+
+        return KeepTalkingContextSyncSnapshot(
+            context: context,
+            messages: messages.filter { message in
+                message.id.map { !deleted.contains($0) } ?? true
+            },
+            attachments: attachments,
+            chunkSize: chunkSize
+        )
     }
 }

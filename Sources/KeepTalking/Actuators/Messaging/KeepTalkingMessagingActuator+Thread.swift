@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingMessagingActuator {
     @KeepTalkingOperation(.public)
     private static func threads(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for contextID: UUID
     ) async throws -> [KeepTalkingThread] {
         try await KeepTalkingThread.query(on: kt.database)
@@ -16,7 +16,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func ensureContextMainThread(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for contextID: UUID
     ) async throws -> KeepTalkingThread {
         let db = kt.database
@@ -56,7 +56,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func adoptHeldLiveThreadIfNeeded(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws {
         let held = try await KeepTalkingThread.query(on: kt.database)
@@ -82,7 +82,7 @@ extension KeepTalkingMessagingActuator {
     /// The thread that owns `messageID`.
     @KeepTalkingOperation(.public)
     private static func owningThread(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for messageID: UUID,
         in contextID: UUID
     ) async throws -> KeepTalkingThread? {
@@ -106,7 +106,7 @@ extension KeepTalkingMessagingActuator {
     /// Toggles chitter-chatter status for a message within its thread.
     @KeepTalkingOperation(.public)
     private static func toggleChitterChatter(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         messageID: UUID,
         in threadID: UUID
     ) async throws {
@@ -127,12 +127,16 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func setChitterChatter(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         messageID: UUID,
         in contextID: UUID,
         marked: Bool
     ) async throws -> Bool {
-        guard let thread = try await owningThread(for: messageID, in: contextID)(kt) else {
+        let db = kt.database
+        guard let key = try await messageKeys(for: [messageID], in: contextID)(db)[messageID],
+            let boundary = try await owningThread(forKey: key, in: contextID)(db),
+            let thread = try await KeepTalkingThread.find(boundary.threadID, on: db)
+        else {
             return false
         }
         let isMarked = thread.chitterChatter.contains(messageID)
@@ -150,7 +154,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func archiveThread(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ threadID: UUID
     ) async throws {
         let db = kt.database

@@ -19,7 +19,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func turningPointMarkThreading(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> [KeepTalkingThreadDTO] {
         try await turningPointThreading(in: contextID)(kt).threadDTOs
@@ -29,7 +29,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func turningPointThreading(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> TurningPointThreading {
         let db = kt.database
@@ -153,7 +153,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func applyLocalTurningPointMarkThreading(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> Bool {
         try await kt.threadingGate.run(for: contextID) { [client = kt] in
@@ -170,7 +170,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func applyTurningPointMarkThreading(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ threadDTOs: [KeepTalkingThreadDTO],
         in contextID: UUID
     ) async throws -> Bool {
@@ -182,7 +182,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     static func rethread(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ threadDTOs: [KeepTalkingThreadDTO],
         in contextID: UUID
     ) async throws -> Bool {

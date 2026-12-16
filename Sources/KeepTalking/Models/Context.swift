@@ -62,6 +62,11 @@ public final class KeepTalkingContext: Model, Equatable, Hashable,
     @OptionalField(key: "accept_deletion")
     var acceptDeletion: Bool?
 
+    /// Moves with every change to the messages or attachments. The database
+    /// counts it; never set it.
+    @OptionalField(key: "sync_revision")
+    var syncRevision: Int?
+
     public var acceptsDeletion: Bool { acceptDeletion ?? true }
 
     @Children(for: \.$context)

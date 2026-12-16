@@ -63,7 +63,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func acceptsDeletion(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> Bool {
         try await KeepTalkingContextActuator.requireContext(contextID)(kt.database).acceptsDeletion
@@ -71,7 +71,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func setAcceptsDeletion(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ accepts: Bool,
         in contextID: UUID
     ) async throws {
@@ -86,7 +86,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation(.public)
     private static func messageDeletionSummary(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> KeepTalkingMessageDeletionSummary {
         let db = kt.database
@@ -109,7 +109,7 @@ extension KeepTalkingMessagingActuator {
     @discardableResult
     @KeepTalkingOperation
     private static func mergeMessageDeletions(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ tombstones: [KeepTalkingMessageTombstone],
         contextID: UUID,
         overridingRefusal: Bool = false
@@ -131,7 +131,7 @@ extension KeepTalkingMessagingActuator {
     }
 
     private static func applyMessageDeletions(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ tombstones: [KeepTalkingMessageTombstone],
         contextID: UUID,
         overridingRefusal: Bool
@@ -372,7 +372,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func deletedMessageIDs(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> Set<UUID> {
         Set(try await messageTombstones(in: contextID)(kt.database).map(\.messageID))
@@ -380,14 +380,14 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func messageDeletionDigest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async throws -> Data {
         try await messageDeletionSet(kt, in: contextID).localDigest()
     }
 
     static func messageDeletionSet(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) -> KeepTalkingSyncSet<KeepTalkingMessageTombstone, KeepTalkingContextSyncPageKey> {
         KeepTalkingSyncSet(
@@ -419,7 +419,7 @@ extension KeepTalkingMessagingActuator {
 
     @KeepTalkingOperation
     private static func publishMessageDeletions(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ tombstones: [KeepTalkingMessageTombstone],
         in contextID: UUID
     ) {

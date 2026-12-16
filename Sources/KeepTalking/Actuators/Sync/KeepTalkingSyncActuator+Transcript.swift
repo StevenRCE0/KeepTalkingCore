@@ -25,7 +25,7 @@ extension KeepTalkingSyncActuator {
     ) async {
         guard
             node != kt.config.node,
-            kt.isConnectionLifecycleActive(generation)
+            kt.sync.isOpen(generation)
         else { return }
         let sessionTag = session.uuidString.prefix(8)
         let peerTag = node.uuidString.prefix(8)
@@ -88,7 +88,7 @@ extension KeepTalkingSyncActuator {
                     }
                 )
             )
-            guard kt.isConnectionLifecycleActive(generation) else { return }
+            guard kt.sync.isOpen(generation) else { return }
             kt.onLog?("[voice-transcript] sync done session=\(sessionTag) peer=\(peerTag)")
         } catch {
             kt.onLog?(
@@ -98,7 +98,7 @@ extension KeepTalkingSyncActuator {
     }
 
     private static func localTranscriptSyncSnapshot(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         session: UUID
     ) async throws -> KeepTalkingVoiceTranscriptSyncSnapshot {
         let lines = try await KeepTalkingVoiceActuator.loadVoiceTranscriptLines(
@@ -159,7 +159,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeContextSyncTranscriptSummaryRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncTranscriptSummaryRequest
     ) async throws -> KeepTalkingContextSyncTranscriptSummaryResult {
         let snapshot = try await localTranscriptSyncSnapshot(
@@ -179,7 +179,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeContextSyncTranscriptTailRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncTranscriptTailRequest
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
         let snapshot = try await localTranscriptSyncSnapshot(
@@ -204,7 +204,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func executeContextSyncTranscriptChunkRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncTranscriptChunkRequest
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
         let snapshot = try await localTranscriptSyncSnapshot(
@@ -231,7 +231,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTranscriptSummaryRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         to node: UUID,
         session: UUID,
         contextID: UUID,
@@ -250,7 +250,7 @@ extension KeepTalkingSyncActuator {
             throw KeepTalkingClientError.clientDisconnected
         }
 
-        return try await kt.syncTranscriptSummaries.response(
+        return try await kt.sync.transcriptSummaries.response(
             for: request.request,
             timeout: transcriptSyncTimeoutSeconds,
             generation: generation,
@@ -264,7 +264,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTranscriptTailRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncTranscriptTailRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
@@ -275,7 +275,7 @@ extension KeepTalkingSyncActuator {
             throw KeepTalkingClientError.clientDisconnected
         }
 
-        return try await kt.syncTranscriptLines.response(
+        return try await kt.sync.transcriptLines.response(
             for: request.request,
             timeout: transcriptSyncTimeoutSeconds,
             generation: generation,
@@ -289,7 +289,7 @@ extension KeepTalkingSyncActuator {
 
     @KeepTalkingOperation
     private static func dispatchContextSyncTranscriptChunkRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingContextSyncTranscriptChunkRequest,
         generation: UInt64? = nil
     ) async throws -> KeepTalkingContextSyncTranscriptLinesResult {
@@ -300,7 +300,7 @@ extension KeepTalkingSyncActuator {
             throw KeepTalkingClientError.clientDisconnected
         }
 
-        return try await kt.syncTranscriptLines.response(
+        return try await kt.sync.transcriptLines.response(
             for: request.request,
             timeout: transcriptSyncTimeoutSeconds,
             generation: generation,

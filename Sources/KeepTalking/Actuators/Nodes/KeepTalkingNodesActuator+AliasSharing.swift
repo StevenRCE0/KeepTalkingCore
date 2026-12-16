@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingNodesActuator {
     /// This client's scoped alias for its context, as it goes out now.
     @KeepTalkingOperation
-    private static func ownScopedAlias(_ kt: KeepTalkingClient) async throws -> KeepTalkingSharedAlias {
+    private static func ownScopedAlias(_ kt: any KeepTalkingReceivingContext) async throws -> KeepTalkingSharedAlias {
         try await KeepTalkingNodesActuator.outgoingScopedAlias(
             in: kt.config.contextID,
             localNodeID: kt.config.node,
@@ -13,7 +13,9 @@ extension KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation
-    private static func ownAliasPush(_ kt: KeepTalkingClient) async throws -> KeepTalkingContextSyncAliasPush {
+    private static func ownAliasPush(_ kt: any KeepTalkingReceivingContext) async throws
+        -> KeepTalkingContextSyncAliasPush
+    {
         KeepTalkingContextSyncAliasPush(
             context: kt.config.contextID,
             origin: kt.config.node,
@@ -23,7 +25,7 @@ extension KeepTalkingNodesActuator {
 
     /// Shares the local node's aliases in this client's context as they are now.
     @KeepTalkingOperation(.public)
-    private static func publishOwnAliases(_ kt: KeepTalkingClient) async {
+    private static func publishOwnAliases(_ kt: any KeepTalkingReceivingContext) async {
         do {
             try KeepTalkingTransferActuator.sendEnvelope(
                 KeepTalkingContextSyncEnvelope.aliasPush(try await ownAliasPush()(kt))
@@ -41,7 +43,7 @@ extension KeepTalkingNodesActuator {
     /// Re-sends this node's status in its context, so peers pick up an edit
     /// to what it advertises without waiting for the next heartbeat.
     @KeepTalkingOperation(.public)
-    private static func republishNodeStatus(_ kt: KeepTalkingClient) async {
+    private static func republishNodeStatus(_ kt: any KeepTalkingReceivingContext) async {
         do {
             try await broadcastCurrentNodeStatus(
                 in: try await KeepTalkingContextActuator.requireContext(
@@ -57,7 +59,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func receiveScopedAlias(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
     ) async throws {
@@ -68,7 +70,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func receiveGlobalAlias(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
     ) async throws {
@@ -84,7 +86,7 @@ extension KeepTalkingNodesActuator {
     }
 
     private static func receiveSharedAlias(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
     ) async throws {
@@ -113,7 +115,9 @@ extension KeepTalkingNodesActuator {
     /// The avatars of suggestions kept here — shared in this context, or
     /// globally — whose blobs haven't arrived.
     @KeepTalkingOperation
-    private static func missingSuggestionAvatarBlobIDs(_ kt: KeepTalkingClient) async throws -> Set<String> {
+    private static func missingSuggestionAvatarBlobIDs(_ kt: any KeepTalkingReceivingContext) async throws -> Set<
+        String
+    > {
         let database = kt.database
         let rows = try await KeepTalkingMapping.query(on: database)
             .filter(\.$kind, .equal, .alias)

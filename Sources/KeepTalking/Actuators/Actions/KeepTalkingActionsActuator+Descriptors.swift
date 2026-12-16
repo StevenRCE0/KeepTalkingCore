@@ -22,7 +22,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func isActionGrantedToNode(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         node: KeepTalkingNode,
         action: KeepTalkingAction,
         context: KeepTalkingContext?
@@ -37,7 +37,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func grantedActions(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ actions: [KeepTalkingAction],
         for node: KeepTalkingNode,
         context: KeepTalkingContext?

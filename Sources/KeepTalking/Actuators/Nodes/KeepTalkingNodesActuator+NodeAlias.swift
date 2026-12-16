@@ -85,7 +85,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func setAliasPermissionScope(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         aliasID: UUID,
         toNodeID: UUID,
         scope: KeepTalkingActionPermissionScope,
@@ -148,7 +148,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func aliasReachCount(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         aliasID: UUID
     ) async -> Int {
         do {

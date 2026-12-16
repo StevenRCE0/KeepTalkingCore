@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation
     private static func mergeNodeActions(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ actions: [KeepTalkingAdvertisedAction]
     ) async throws {
         let advertisedActions = deduplicatedAndSortedActions(actions)

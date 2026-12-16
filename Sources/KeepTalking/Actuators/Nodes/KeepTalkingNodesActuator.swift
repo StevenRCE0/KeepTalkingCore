@@ -55,7 +55,7 @@ public enum KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func trust(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         node targetNodeID: UUID,
         own: Bool = false
     ) async throws -> String {
@@ -76,7 +76,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func adoptPeerKey(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         node sourceNodeID: UUID,
         publicKey: String,
         overwrite: Bool = false
@@ -95,7 +95,7 @@ public enum KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func ensureGroupChatSecret(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for contextID: UUID
     ) async throws -> Data {
         if let existing = try await kt.keychain.get(.groupSecret(contextID: contextID)) {
@@ -131,7 +131,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func loadGroupChatSecret(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         for contextID: UUID
     ) async throws -> Data? {
         try await kt.keychain.get(.groupSecret(contextID: contextID))
@@ -141,7 +141,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func currentNodeStatus(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         context: KeepTalkingContext? = nil,
         recipientNodeID: UUID? = nil
     ) async throws -> KeepTalkingNodeStatus {
@@ -255,7 +255,7 @@ public enum KeepTalkingNodesActuator {
 
     /// Broadcasts the current node record to connected peers.
     @KeepTalkingOperation(.public)
-    private static func announceCurrentNode(_ kt: KeepTalkingClient) async throws {
+    private static func announceCurrentNode(_ kt: any KeepTalkingReceivingContext) async throws {
         let node = try await getCurrentNodeInstance()(kt)
         try await node.save(on: kt.database)
         // Wake handles go only to trusted nodes, in the sealed status.
@@ -266,7 +266,7 @@ public enum KeepTalkingNodesActuator {
     /// Broadcasts a redacted node-status snapshot to the selected peers.
     @KeepTalkingOperation(.public)
     private static func broadcastCurrentNodeStatus(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in context: KeepTalkingContext,
         to nodes: [KeepTalkingNode]? = nil
     ) async throws {
@@ -323,7 +323,7 @@ public enum KeepTalkingNodesActuator {
     /// only then is the global alias it carries kept.
     @KeepTalkingOperation
     private static func mergeDiscoveredNodeStatus(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ status: KeepTalkingNodeStatus,
         sealed: Bool = false
     ) async throws {
@@ -365,7 +365,7 @@ public enum KeepTalkingNodesActuator {
     /// capability to push to the sender's device. An unsealed one keeps the
     /// routes the links had.
     private static func mergeIncomingActionAuthorisations(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         from status: KeepTalkingNodeStatus,
         sealed: Bool
     ) async throws {

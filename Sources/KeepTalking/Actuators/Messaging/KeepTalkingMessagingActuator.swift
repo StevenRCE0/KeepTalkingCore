@@ -232,7 +232,7 @@ public enum KeepTalkingMessagingActuator {
 
     /// The message is stored whether or not threading follows.
     static func adoptHeldLiveThread(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         in contextID: UUID
     ) async {
         do {

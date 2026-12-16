@@ -368,7 +368,7 @@ final class KeepTalkingClientConnection: Sendable {
                 )(kt)
                 try ensureCurrentConnect(generation)
 
-                KeepTalkingSyncActuator.openContextSyncRequests(generation: generation)(kt)
+                kt.sync.open(generation: generation)
                 let attachment = try await transport.multiplexer.attach(
                     KeepTalkingTransportRoom(contextID: config.contextID, nodeID: config.node, secret: secret),
                     events: { [weak connection = self] event in
