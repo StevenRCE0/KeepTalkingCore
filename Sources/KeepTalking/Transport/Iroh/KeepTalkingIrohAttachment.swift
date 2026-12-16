@@ -176,7 +176,7 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
     // MARK: - From the host
 
     func sfuJoined() {
-        log("SFU snapshot received")
+        log("SFU roster received")
         emit(.readyToSend)
         reportStatus()
     }
