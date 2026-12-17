@@ -106,6 +106,8 @@ extension KeepTalkingReceivingContext {
     public var voiceCallPresence: KeepTalkingVoiceCallPresenceRegistry { identity.voiceCallPresence }
     var voiceCalls: KeepTalkingVoiceCallRegistry { identity.voiceCalls }
     var catchUps: KeepTalkingCatchUpQueue { identity.catchUps }
+    func claimNodeIDRegistration() -> Bool { identity.claimNodeIDRegistration() }
+    func releaseNodeIDRegistration() { identity.releaseNodeIDRegistration() }
     var syncSummaries: KeepTalkingSyncSummaryCache { identity.syncSummaries }
     var threadingGate: KeepTalkingSerialGate { identity.threadingGate }
     var messageDeletionGate: KeepTalkingSerialGate { identity.messageDeletionGate }
@@ -139,6 +141,9 @@ extension KeepTalkingClient: KeepTalkingReceivingContext {
     public var contextID: UUID { config.contextID }
 
     public func send(_ envelope: any KeepTalkingEnvelope) throws {
-        try connection.send(envelope)
+        guard let attachment = conversations?.attachment(for: contextID) else {
+            throw KeepTalkingTransportError.notAttached
+        }
+        try attachment.send(envelope)
     }
 }

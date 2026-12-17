@@ -4,26 +4,25 @@ How KeepTalking moves envelopes, presence, sync traffic, blob bytes, and voice b
 
 ## Overview
 
-A process has one transport, and the host app owns it. ``KeepTalkingClient`` never builds,
-starts, stops, or restarts a transport: ``KeepTalkingClient/connect()`` *attaches* the
-client's context to it as a room, and ``KeepTalkingClient/disconnect()`` *detaches* it.
+A process has one transport, and the host app owns it. ``KeepTalkingFollowedConversations``
+*attaches* each conversation to it as a room, for as long as it's followed. A
+``KeepTalkingClient`` only becomes active in a room that is already there.
 Everything below the attachment is shared by every attached context and outlives any one
 client — the endpoints and the SFU session, peer links and Bluetooth, the per-member
 queues, and recovery from network changes and lost connections.
 
 That split is the point of the design:
 
-- A client rebuilt for a model or settings change never drops a connection. Detaching one
-  room leaves the transport, and every other room on it, untouched.
+- Opening or closing a conversation never touches the network. Detaching one room leaves the transport, and every other room on it, untouched.
 - A hundred attached contexts cost one SFU session and one link per peer, not one of each
   per context.
 - Recovery is the transport's job. There is nothing for a client to probe, bounce, or
   restart.
 
-``KeepTalkingTransport`` is the handle a client is given. ``KeepTalkingTransport/iroh(_:)``
+``KeepTalkingTransport`` is the handle the followed conversations are given. ``KeepTalkingTransport/iroh(_:)``
 wraps the process's ``KeepTalkingIrohTransportHost``. ``KeepTalkingTransport/unavailable``
 is for previews and tests that need no network, and for visionOS, which builds without the
-iroh library. Connecting a client built on `.unavailable` throws. Code that only reads the
+iroh library. Following on `.unavailable` throws. Code that only reads the
 store needs no client at all: it uses the identity (see <doc:Architecture>).
 
 ```swift
@@ -33,19 +32,20 @@ let host = KeepTalkingIrohTransportHost(
 )
 let transport = KeepTalkingTransport.iroh(host)
 
-// One client per context, all attached to the same host.
+// Every conversation of one identity, on that host.
+let conversations = KeepTalkingFollowedConversations(
+    identity: identity, transport: transport, config: config.withContextID, openClient: { _ in })
 let client = KeepTalkingClient(
     config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-    identity: identity,
-    transport: transport
+    identity: identity
 )
-try await client.connect()
+try await conversations.activate(client)
 ```
 
 The host binds nothing until the first context attaches; ``KeepTalkingIrohTransportHost/start()``
 runs then, and is idempotent. ``KeepTalkingIrohTransportHost/shutdown()`` ends the host for
 good. Call it when the process is done with networking, or when a configuration change
-replaces the host — clients built on the old one cannot connect again and must be rebuilt
+replaces the host — conversations followed on the old one must be followed again
 on the new transport.
 
 ### Rooms
@@ -269,9 +269,8 @@ conversation can take in, client or not, and one for what needs an open client.
   `connecting`, not `offline`.
 
 ``KeepTalkingTransportStatus/canSend`` is true for `ready` and `degraded`.
-``KeepTalkingClient/transportStatus()`` is the live reading;
-``KeepTalkingClientLifecycle/transport`` on the lifecycle signal is the last one the room
-reported. ``KeepTalkingClient/runtimeStats()`` returns a ``KeepTalkingRuntimeStats``
+``KeepTalkingFollowedConversations/statuses`` has every room's;
+``KeepTalkingClient/transportStatus()`` is an active client's live reading. ``KeepTalkingClient/runtimeStats()`` returns a ``KeepTalkingRuntimeStats``
 sample — envelopes and datagrams sent and received, the room's known and reachable
 members, and the bytes waiting in its queues. Nothing samples it; read it when you show it.
 
@@ -320,9 +319,7 @@ traffic took another route gets the same sync. ``KeepTalkingClient/isNodeOnline(
 ### Conversations without a client
 
 ``KeepTalkingFollowedConversations`` holds a room for every conversation, for as long as
-it's followed. Clients connect through its
-``KeepTalkingFollowedConversations/transport``, so opening and closing one never touches
-the network:
+it's followed. Activating a client there never touches the network:
 
 ```
 envelope ──► client open? ──┬─ yes ──► the client

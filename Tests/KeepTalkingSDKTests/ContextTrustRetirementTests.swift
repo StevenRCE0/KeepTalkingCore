@@ -236,16 +236,14 @@ struct ContextTrustRetirementTests {
         let contextID = try host.contexts[0].requireID()
         let hostClient = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: try host.host.requireID()),
-            identity: KeepTalkingIdentity(node: try host.host.requireID(), localStore: host.store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try host.host.requireID(), localStore: host.store)
         )
         let received = try await KeepTalkingInMemoryStore.make()
         try await KeepTalkingNode(id: guestID).save(on: received.database)
         try await KeepTalkingContext(id: contextID).save(on: received.database)
         let guestClient = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: guestID),
-            identity: KeepTalkingIdentity(node: guestID, localStore: received),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: guestID, localStore: received)
         )
 
         func deliver() async throws {

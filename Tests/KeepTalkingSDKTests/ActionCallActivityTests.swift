@@ -61,8 +61,7 @@ struct ActionCallActivityTests {
                         return KeepTalkingPrimitiveActionResponse(text: "done")
                     }
                 )
-            ),
-            transport: .unavailable
+            )
         )
         let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
@@ -134,8 +133,7 @@ struct ActionCallActivityTests {
                         return KeepTalkingPrimitiveActionResponse(text: "done")
                     }
                 )
-            ),
-            transport: .unavailable
+            )
         )
         let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(
@@ -300,12 +298,11 @@ struct ActionCallActivityTests {
                 contextID: try #require(context.id),
                 node: selfNodeID
             ),
-            identity: KeepTalkingIdentity(node: selfNodeID, localStore: try await KeepTalkingInMemoryStore.make()),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: selfNodeID, localStore: try await KeepTalkingInMemoryStore.make())
         )
         let recorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { recorder.record($0) }
-        client.disconnect()
+        client.deactivate()
 
         await withKeepTalkingClient(client) { kt in
             do {
@@ -333,8 +330,7 @@ struct ActionCallActivityTests {
         try await KeepTalkingContext(id: contextID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
         let recorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { recorder.record($0) }

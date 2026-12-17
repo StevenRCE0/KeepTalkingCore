@@ -80,8 +80,7 @@ struct GrantCommitCallbackTests {
                 contextID: try context.requireID(),
                 node: try owner.requireID()
             ),
-            identity: KeepTalkingIdentity(node: try owner.requireID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try owner.requireID(), localStore: store)
         )
         let recorder = GrantCommitRecorder()
         client.identity.grantCommits.observe { recorder.record($0) }

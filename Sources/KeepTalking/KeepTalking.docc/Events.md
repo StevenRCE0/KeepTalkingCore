@@ -7,7 +7,7 @@ The push surface a host application observes: the signals on ``KeepTalkingClient
 A host does not poll ``KeepTalkingClient``. Everything that happens in the client's
 conversation is reported through **signals** — multicast values a host subscribes to with
 ``KeepTalkingObservable/observe(_:)`` or iterates with ``KeepTalkingObservable/values``.
-Subscribe early (before ``KeepTalkingClient/connect()`` for anything transport-related)
+Subscribe early (before ``KeepTalkingFollowedConversations/activate(_:)`` for anything transport-related)
 and treat the signals as the only supported way to learn that something changed.
 
 Every signal is a stored member of one box, ``KeepTalkingClientSignals``, reachable
@@ -135,7 +135,7 @@ Observation delivers *invalidations*, not values: it coalesces and never replays
 history, which is exactly right for state and exactly wrong for events. Event signals
 are not `Observable`; use `observe` or `values` for those.
 
-Subscribe before ``KeepTalkingClient/connect()`` for anything transport-related: an
+Subscribe before ``KeepTalkingFollowedConversations/activate(_:)`` for anything transport-related: an
 event signal replays nothing, and ``KeepTalkingClientSignals/log`` in particular loses
 the early transport traces otherwise.
 
@@ -230,43 +230,12 @@ to return something, it is a handler — see the request/response seams listed a
 
 ## Lifecycle
 
-### lifecycle
-
-``KeepTalkingClientSignals/lifecycle`` is a state signal of ``KeepTalkingClientLifecycle``:
-the connection ``KeepTalkingClientLifecycle/phase`` (`idle`, `connecting`, `connected`,
-`disconnecting`), the lifecycle ``KeepTalkingClientLifecycle/generation``, the room's
-``KeepTalkingClientLifecycle/transport`` status — a ``KeepTalkingTransportStatus`` — and
-the ``KeepTalkingClientLifecycle/cause`` that produced the value.
-
-The sequences a host can rely on:
-
-- ``KeepTalkingClient/connect()`` → `connecting` (`connectRequested`) → `connected`
-  (`connected`). A connect that fails goes through `disconnecting` to `idle`, both values
-  carrying `connectFailed(message)`. A connect refused outright — the client's transport
-  is `.unavailable`, or it is already connecting or connected — throws and publishes
-  nothing.
-- ``KeepTalkingClient/disconnect()`` → `disconnecting` (`disconnectRequested`) →
-  `idle` (`tornDown`). Detaching is synchronous, so both values are published before
-  `disconnect()` returns, and `current.phase` is `idle` the moment it does. Calling
-  `disconnect()` on an idle client publishes nothing.
-- `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)` with a new secret on a connected client
-  → `connecting` (`connectRequested`) → `connected`, with no `idle` in between: the secret
-  addresses the room, so the client detaches and attaches again under a new generation.
-- While `connected`, a change in the room's status republishes `connected` with
-  `transportChanged`. `transport` reads `connecting` throughout the `connecting` phase and
-  `offline` in `idle` and `disconnecting`; only a `connected` value tracks later changes.
-
-``KeepTalkingClient/transportStatus()`` is the live read of the room;
-`lifecycle.current.transport` is the last status the room *reported*. There is no
-transport to restart from here: recovery belongs to the process-wide transport, and the
-lifecycle only reports what it sees. See <doc:Transport>.
-
-### presence
-
-``KeepTalkingClientSignals/presence`` is a state signal of ``KeepTalkingClientPresence``: the
-set of reachable remote peers and the ``KeepTalkingClientPresence/change`` that
-produced it. Both edges come from the transport, which knows who the SFU lists and whom a
-link reaches. Teardown publishes `reset` with an empty set.
+Whether a client is active is ``KeepTalkingClient/isActive``. How a conversation's room is
+doing and who is online in it are in ``KeepTalkingFollowedConversations/statuses``, a state
+signal covering every followed conversation, open or not;
+``KeepTalkingFollowedConversations/arrivals`` reports each member who comes online. There is
+no transport to restart from here: recovery belongs to the process-wide transport. See
+<doc:Transport>.
 
 ### executorRegistration
 
@@ -357,7 +326,7 @@ source of truth.
 
 ``KeepTalkingClientSignals/log`` carries the diagnostic lines of the client's conversation,
 from the transport threads to the agent loops — thousands per second during a
-reconnect storm. It is an event signal, so subscribe before ``KeepTalkingClient/connect()``
+reconnect storm. It is an event signal, so subscribe before ``KeepTalkingFollowedConversations/activate(_:)``
 or early transport traces are lost. The skill and MCP managers serve every conversation, so
 they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
 
@@ -373,11 +342,7 @@ they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
 
 ### Lifecycle
 
-- ``KeepTalkingClientSignals/lifecycle``
-- ``KeepTalkingClientLifecycle``
 - ``KeepTalkingTransportStatus``
-- ``KeepTalkingClientSignals/presence``
-- ``KeepTalkingClientPresence``
 - ``KeepTalkingClientSignals/executorRegistration``
 - ``KeepTalkingExecutorRegistration``
 

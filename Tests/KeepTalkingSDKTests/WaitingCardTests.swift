@@ -35,8 +35,7 @@ struct WaitingCardTests {
         KeepTalkingClient(
             config: KeepTalkingConfig(
                 contextID: try fixture.contexts[index].requireID(), node: fixture.identity.node),
-            identity: fixture.identity,
-            transport: .unavailable
+            identity: fixture.identity
         )
     }
 

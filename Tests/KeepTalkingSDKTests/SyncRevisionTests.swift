@@ -17,8 +17,7 @@ struct SyncRevisionTests {
         try await context.create(on: db)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: node),
-            identity: KeepTalkingIdentity(node: node, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: node, localStore: store)
         )
         func scans(after change: () async throws -> Void) async throws -> Int {
             try await change()

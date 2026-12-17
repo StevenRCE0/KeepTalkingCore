@@ -77,8 +77,7 @@ struct IDProjectionTests {
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(
                 contextID: try context.requireID(), node: selfID),
-            identity: KeepTalkingIdentity(node: selfID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: selfID, localStore: store)
         )
         let known = try await KeepTalkingNodesActuator.knownNodeIDs()(client.localStore.database)
 

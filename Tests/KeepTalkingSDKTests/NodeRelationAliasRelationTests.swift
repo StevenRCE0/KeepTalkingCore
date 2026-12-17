@@ -205,8 +205,7 @@ struct NodeRelationAliasRelationTests {
                 contextID: try context.requireID(),
                 node: try owner.requireID()
             ),
-            identity: KeepTalkingIdentity(node: try owner.requireID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try owner.requireID(), localStore: store)
         )
 
         try await withKeepTalkingClient(client) { kt in

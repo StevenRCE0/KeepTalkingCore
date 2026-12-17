@@ -95,7 +95,7 @@ public enum KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func ensureGroupChatSecret(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         for contextID: UUID
     ) async throws -> Data {
         if let existing = try await kt.keychain.get(.groupSecret(contextID: contextID)) {
@@ -113,25 +113,20 @@ public enum KeepTalkingNodesActuator {
     /// Replaces the stored symmetric key for a conversation context.
     @KeepTalkingOperation(.public)
     private static func setGroupChatSecret(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingOperationContext,
         _ secret: Data,
         for contextID: UUID
     ) async throws {
         guard !secret.isEmpty else {
             throw KeepTalkingKVServiceError.invalidStoredValue
         }
-
-        let previous = try await kt.keychain.get(.groupSecret(contextID: contextID))
         _ = try await KeepTalkingContextActuator.requireContext(contextID)(kt.database)
         try await kt.keychain.set(.groupSecret(contextID: contextID), value: secret)
-        if contextID == kt.config.contextID, previous != secret {
-            try await kt.connection.reattachIfConnected()
-        }
     }
 
     @KeepTalkingOperation
     private static func loadGroupChatSecret(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         for contextID: UUID
     ) async throws -> Data? {
         try await kt.keychain.get(.groupSecret(contextID: contextID))

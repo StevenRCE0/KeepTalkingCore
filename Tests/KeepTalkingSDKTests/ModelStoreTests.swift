@@ -104,8 +104,7 @@ struct ModelStoreTests {
         // And a real write still wins over every backfilled row.
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
         try await withKeepTalkingClient(client) { kt in
             let updated = try await KeepTalkingMessagingActuator.upsertSideNote(

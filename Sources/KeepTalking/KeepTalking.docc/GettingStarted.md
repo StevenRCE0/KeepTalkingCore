@@ -66,10 +66,10 @@ A client is built on a ``KeepTalkingIdentity``, which holds what every conversat
 
 ```swift
 let identity = KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain)
-let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
+let client = KeepTalkingClient(config: config, identity: identity)
 ```
 
-``KeepTalkingIdentity/open(node:databaseURL:keychain:primitiveRegistry:onLog:)`` opens and migrates the store too, and gives the same identity to everyone who asks for the same file. Pass `.unavailable` as the transport only for a client that will never connect.
+``KeepTalkingIdentity/open(node:databaseURL:keychain:primitiveRegistry:onLog:)`` opens and migrates the store too, and gives the same identity to everyone who asks for the same file.
 
 An app with many conversations follows them all and opens clients only where it needs them:
 
@@ -78,31 +78,29 @@ let conversations = KeepTalkingFollowedConversations(
     identity: identity,
     transport: .iroh(host),
     config: { KeepTalkingConfig(contextID: $0, node: nodeID) },
-    openClient: { try await open($0) }          // connect a client for this conversation
+    openClient: { try await open($0) }          // activate a client in this conversation
 )
 try await conversations.follow(contextIDs)      // one update, in catch-up order
-let client = KeepTalkingClient(config: config, identity: identity, transport: conversations.transport)
+let client = KeepTalkingClient(config: config, identity: identity)
 ```
 
 There are no AI parameters: a client carries no connector and no model. Each AI run takes a ``KeepTalkingAgentConfiguration`` — pass one with a send, and install ``KeepTalkingClient/setAgentConfigurationProvider(_:)`` for the work the node serves on its own (a peer's call into a skill, a plugin ACT turn). Without a provider, `aiEnabled` reports `false` and such work fails with `aiNotConfigured`; messaging and transport still work. See <doc:AIAgents>.
 
-### Connecting
+### Opening a conversation
 
-``KeepTalkingClient/connect()`` requires the configured context row (create it once with `KeepTalkingContextActuator.createContext(contextID:named:)`; without it `connect()` throws `missingContext`), makes sure its group secret exists, opens the context-sync request registries, attaches the context's room on the transport — starting the host if this is its first room — and persists this node. Only once all of that has succeeded does it commit the connection and start its maintenance. It throws at once when the client's transport is `.unavailable`.
+``KeepTalkingFollowedConversations`` keeps a room for every conversation a node follows, on the process's transport. ``KeepTalkingFollowedConversations/activate(_:)`` opens one: it follows the conversation if it isn't already, and from then on the client takes what arrives in it. It requires the context row (create it once with `KeepTalkingContextActuator.createContext(contextID:named:)`; without it, it throws `missingContext`), and activating an active client does nothing.
 
-Attaching does not wait for peers. `connect()` returns as soon as the room exists on the transport; whether anyone is reachable yet is the room's status, read with ``KeepTalkingClient/transportStatus()`` or from the `lifecycle` signal (see <doc:Events>). A message sent before any route exists stays on the outbox and goes out when the room reports it can take sends.
+It doesn't wait for peers. Whether anyone is reachable is in ``KeepTalkingFollowedConversations/statuses``. A message sent before any route exists stays on the outbox and goes out when the room reports it can take sends.
 
-Two pieces of work deliberately run *after* `connect()` returns, on a post-connect task: the initial maintenance pass (which threads what arrived while there was no client and reconciles stale agent-turn continuations) and, if a ``KeepTalkingKVService`` was supplied, registering this node's ID with it. Neither can fail the connection — a KV registration error is logged, not thrown — so a reachable transport is never held hostage by a slow or broken discovery backend.
+Catching up follows on its own, at low priority and best effort: this node's status goes to whoever is online, messages and attachments are synced, stale cards are closed and unsent messages go out. None of it can fail the activation.
 
-`connect()` is guarded against overlap. A second call while one is already in flight, or while the client is connected, throws `KeepTalkingClientError.alreadyConnected` rather than racing.
-
-Registering local action executors is deliberately *not* part of connecting: a failing executor — an HTTP MCP server that needs re-authorization, say — must never block bringing the transport up or trigger an auth prompt as a side effect. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly, off the connection path.
+Registering local action executors is deliberately *not* part of it: a failing executor — an HTTP MCP server that needs re-authorization, say — must never block a conversation or trigger an auth prompt as a side effect. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
 
 ### Creating or joining a context
 
-`KeepTalkingContextActuator.createContext(contextID:named:)` inserts the context row and optionally gives it an alias; it runs on the store's database, so it needs no client. Use it when this node originates the conversation, then mint the group chat secret with `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` (``KeepTalkingClient/connect()`` also does this for the client's own context). A context that already exists throws `contextAlreadyExists`.
+`KeepTalkingContextActuator.createContext(contextID:named:)` inserts the context row and optionally gives it an alias; it runs on the store's database, so it needs no client. Use it when this node originates the conversation, then mint the group chat secret with `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` (following the context also does this). A context that already exists throws `contextAlreadyExists`.
 
-Joining an existing context is the mirror image: you already know the context UUID and you need its secret, which travels out of band. Build a configuration for that context, construct a client, install the shared secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect. `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` returns the stored secret or mints one when none exists, so it is the safe read path once a context is established. Both calls require the context row and throw `missingContext` without it, so register it with `createContext(contextID:named:)` first. The secret also addresses the context's room on the transport, so installing a different secret on a client that is already connected moves it: the client detaches and attaches again under the new secret, keeping its identity, so nothing that holds the client has to rebuild it.
+Joining an existing context is the mirror image: you know its UUID, and its secret reaches you out of band. Register the row with `createContext(contextID:named:)`, then call ``KeepTalkingFollowedConversations/join(_:secret:)``, which stores the secret and follows the room it names. Activate a client to open it. Joining again with another secret moves to that room, and a client active there stays active.
 
 ### Sending a message
 
@@ -114,9 +112,9 @@ One check runs *before* the row exists: content larger than `KeepTalkingMessageL
 
 ### Tearing down
 
-``KeepTalkingClient/disconnect()`` is synchronous and cheap, because it only detaches this context's room: the shared transport, and every other context on it, stays up. It fails pending context-sync requests with `KeepTalkingClientError.clientDisconnected`, cancels the connection's tasks, and detaches. Action calls and catalog requests don't ride the room, so they carry on: they fail only when the identity's ``KeepTalkingPeerClient`` stops. By the time it returns the `lifecycle` signal reads `idle`, so a following ``KeepTalkingClient/connect()`` can start at once. Calling it on an idle client does nothing.
+``KeepTalkingClient/deactivate()`` is synchronous and doesn't touch the network: the conversation stays followed, and receives without a client. Releasing the client has the same effect. ``KeepTalkingFollowedConversations/unfollow(_:)`` leaves one room, and ``KeepTalkingFollowedConversations/close()`` all of them.
 
-The transport is torn down separately, by whoever owns it. Call ``KeepTalkingIrohTransportHost/shutdown()`` once the process no longer needs the network, after disconnecting the clients on it: shutting the host down under an attached client leaves that client unable to send.
+The transport is torn down separately, by whoever owns it. Call ``KeepTalkingIrohTransportHost/shutdown()`` once the process no longer needs the network, after closing the conversations on it.
 
 The store has its own teardown too, and it is worth doing explicitly. Call ``KeepTalkingLocalStore/shutdown()`` before you drop the last reference to a store you are retiring — when switching to another identity's database, for instance. Merely releasing it runs the teardown from `deinit` on a background queue, which can pull the event loop out from under a query still in flight; NIO then trips its `EventLoopFuture.deinit` assertion and the process traps. `shutdown()` drains first, and is idempotent.
 
@@ -146,7 +144,9 @@ let config = KeepTalkingConfig(
 
 // 4. The identity, shared by every conversation, and a client for this one.
 let identity = KeepTalkingIdentity(node: config.node, localStore: store, keychain: keychain)
-let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
+let conversations = KeepTalkingFollowedConversations(
+    identity: identity, transport: .iroh(host), config: config.withContextID, openClient: { _ in })
+let client = KeepTalkingClient(config: config, identity: identity)
 client.log.observe { line in print(line) }
 
 // 5. Create the context and mint its group chat secret.
@@ -155,23 +155,22 @@ let context = try await KeepTalkingContextActuator.createContext(
 )(store.database)
 try await KeepTalkingNodesActuator.ensureGroupChatSecret(for: config.contextID)(client)
 
-// 6. Attach the context's room to the transport.
-try await client.connect()
+// 6. Open it.
+try await conversations.activate(client)
 
 // 7. Send a message.
 try await KeepTalkingMessagingActuator.send("Hello from my first node.", in: context)(client)
 
-// 8. Shut down: detach, stop the transport, then drain the store.
-client.disconnect()
+// 8. Shut down: leave the rooms, then stop the transport.
+conversations.close()
 await host.shutdown()
-await store.shutdown()
 ```
 
-To join a context this node did not create, replace steps 5 to 7 with the shared secret you received out of band. Install it before connecting, so the client attaches to the context's room the first time:
+To join a context this node did not create, replace steps 5 to 7 with the shared secret you received out of band. Join before activating:
 
 ```swift
-try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: config.contextID)(client)
-try await client.connect()
+try await conversations.join(config.contextID, secret: sharedSecret)
+try await conversations.activate(client)
 try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)(client)
 ```
 
@@ -210,9 +209,9 @@ Once messaging works, the natural next steps are enabling AI with ``KeepTalkingC
 
 - ``KeepTalkingClient``
 - ``KeepTalkingClient/makeDefaultLocalStore()``
-- ``KeepTalkingClient/connect()``
+- ``KeepTalkingFollowedConversations/activate(_:)``
 - ``KeepTalkingOrchestrationActuator``
-- ``KeepTalkingClient/disconnect()``
+- ``KeepTalkingClient/deactivate()``
 
 ### Contexts and messages
 

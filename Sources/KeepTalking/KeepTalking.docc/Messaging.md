@@ -49,7 +49,7 @@ let context = try await KeepTalkingContextActuator.createContext(
 
 It does not mint a secret, because secrets are client-and-keychain concerns:
 `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` mints one, and
-``KeepTalkingClient/connect()`` does so for the client's own context. It inserts
+following the context does so too. It inserts
 exactly one row: creating a context that already exists throws
 `KeepTalkingClientError.contextAlreadyExists` rather than silently adopting it.
 
@@ -62,22 +62,21 @@ usable, it just displays by identifier.
 Joining is the mirror image of creating. You already know the context UUID, and what
 you need is its group secret, which reaches you out of band. Register the context row with
 `KeepTalkingContextActuator.createContext(contextID:named:)` — once, like any other
-context — then build a configuration for it, construct a client, install the shared
-secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect.
+context — then call ``KeepTalkingFollowedConversations/join(_:secret:)`` and activate a
+client in it.
 
 ```swift
 try await KeepTalkingContextActuator.createContext(contextID: joinedContextID)(store.database)
 let config = existingConfig.withContextID(joinedContextID)
-let client = KeepTalkingClient(config: config, identity: identity, transport: transport)
-try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: joinedContextID)(client)
-try await client.connect()
+let client = KeepTalkingClient(config: config, identity: identity)
+try await conversations.join(joinedContextID, secret: sharedSecret)
+try await conversations.activate(client)
 ```
 
-Nothing on the joining side creates the row for you: `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`
-and ``KeepTalkingClient/connect()`` both throw `missingContext` for a context this
+Nothing on the joining side creates the row for you: joining and activating both throw `missingContext` for a context this
 node has not registered, so a secret is never stored for a context that does not
 exist. Do *not* reach for `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` (or
-connect) before installing the shared secret: it would mint a brand-new secret that no
+activate) before joining with the shared secret: it would mint a brand-new secret that no
 peer holds, and the resulting client would be unable
 to read or write the conversation it thinks it joined.
 
@@ -96,7 +95,7 @@ The secret is what makes a context private, and it gates more than chat text:
 - **Transport payloads.** The secret addresses the context's room on the transport
   and derives the key that seals every envelope and blob chunk in it, so only nodes
   holding the secret can read the traffic or even tell which context it belongs to.
-  ``KeepTalkingClient/connect()`` ensures a secret exists before attaching; a node
+  Following a context ensures a secret exists before attaching; a node
   holding a different secret is in a different room and sees nothing that opens.
 - **Peer invites.** `KeepTalkingNodesActuator.sendPeerInvite(_:claimingSlot:)` carries a
   single-use invite to one member inside the context's sealed room; the key exchange

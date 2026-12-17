@@ -14,12 +14,12 @@ public enum KeepTalkingVoiceActuator {
             sendEnvelope: { [weak client = kt] envelope in
                 guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
-                try client.connection.send(envelope)
+                try client.send(envelope)
             },
             sendDatagram: { [weak client = kt] datagram in
                 guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
-                try client.connection.sendDatagram(datagram)
+                try client.sendDatagram(datagram)
             },
             frameSecret: contextSecret
         )
@@ -30,7 +30,7 @@ public enum KeepTalkingVoiceActuator {
                     defer { sawRunning = true }
                     return !sawRunning
                 }
-                if started { client?.connection.setListening(true) }
+                if started { client?.setListening(true) }
 
                 return
             }
@@ -68,7 +68,7 @@ public enum KeepTalkingVoiceActuator {
         }
         result.subscription?.cancel()
         if result.cleared {
-            kt.connection.setListening(false)
+            kt.setListening(false)
             kt.onLog?("[voice] cleared active session reference")
         }
     }

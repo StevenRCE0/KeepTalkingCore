@@ -62,7 +62,6 @@ struct AliasSharingWireTests {
                 )(kt)
             }
             #expect(try await suggestion(on: bob, from: alice, in: contextID)?.alias.name == "Adeline")
-            await shutdown([alice, bob])
         }
     }
 
@@ -90,7 +89,6 @@ struct AliasSharingWireTests {
                 try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
             }
             #expect(try await suggestion(on: bob, from: alice, in: contextID) == nil)
-            await shutdown([alice, bob])
         }
     }
 
@@ -116,7 +114,6 @@ struct AliasSharingWireTests {
         try await KeepTalkingNodesActuator.setAliasShared(
             false, .global, in: contextID, localNodeID: alice.nodeID)(alice.database)
         #expect(try await status(from: alice, to: bob).alias == nil)
-        await shutdown([alice])
     }
 
     @Test("a status's global alias is kept only sealed, and from a node the user trusts")
@@ -151,7 +148,6 @@ struct AliasSharingWireTests {
                 )(kt)
             }
             #expect(try await suggestion(on: carol, from: alice, in: nil) == nil)
-            await shutdown([alice, bob, carol])
         }
     }
 
@@ -175,7 +171,6 @@ struct AliasSharingWireTests {
             #expect(cleared.alias?.isEmpty == true)
             try await KeepTalkingNodesActuator.mergeDiscoveredNodeStatus(cleared, sealed: true)(kt)
             #expect(try await suggestion(on: bob, from: alice, in: nil) == nil)
-            await shutdown([alice, bob])
         }
     }
 
@@ -185,11 +180,11 @@ struct AliasSharingWireTests {
     func avatarIsPulled() async throws {
         let aliceRoom = FakeMultiplexer()
         let bobRoom = FakeMultiplexer()
-        let alice = try await makeNode(transport: aliceRoom.transport)
-        let bob = try await makeNode(transport: bobRoom.transport)
+        let alice = try await makeNode()
+        let bob = try await makeNode()
         try await know([alice, bob])
-        try await alice.client.connect()
-        try await bob.client.connect()
+        try await alice.client.activate(on: aliceRoom)
+        try await bob.client.activate(on: bobRoom)
 
         let avatar = Data("an avatar".utf8)
         let blobID = try await KeepTalkingTransferActuator.storeBlob(
@@ -265,23 +260,21 @@ struct AliasSharingWireTests {
             }
             #expect(ready)
 
-            alice.client.disconnect()
-            bob.client.disconnect()
-            await shutdown([alice, bob])
+            alice.client.deactivate()
+            bob.client.deactivate()
         }
     }
 
     // MARK: - Helpers
 
-    private func makeNode(transport: KeepTalkingTransport = .unavailable) async throws -> Node {
+    private func makeNode() async throws -> Node {
         let store = try await KeepTalkingInMemoryStore.make()
         try await KeepTalkingContext(id: contextID).save(on: store.database)
         let nodeID = UUID()
         try await KeepTalkingNode(id: nodeID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: transport
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
         return Node(store: store, client: client, nodeID: nodeID)
     }
@@ -353,9 +346,5 @@ struct AliasSharingWireTests {
 
     private func blobEnvelopes(_ room: FakeMultiplexer) -> [KeepTalkingBlobTransferEnvelope] {
         room.all.flatMap(\.envelopes).compactMap { $0 as? KeepTalkingBlobTransferEnvelope }
-    }
-
-    private func shutdown(_ nodes: [Node]) async {
-        for node in nodes { await node.store.shutdown() }
     }
 }

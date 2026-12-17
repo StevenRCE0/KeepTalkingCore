@@ -23,10 +23,9 @@ struct WorkspaceSyncTests {
         let room = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: room.transport
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
-        try await client.connect()
+        try await client.activate(on: room)
         return Node(store: store, client: client, nodeID: nodeID, room: room)
     }
 
@@ -43,7 +42,7 @@ struct WorkspaceSyncTests {
     private func withNodes(_ count: Int, _ body: ([Node]) async throws -> Void) async throws {
         var nodes: [Node] = []
         for _ in 0..<count { nodes.append(try await makeNode()) }
-        defer { for node in nodes { node.client.disconnect() } }
+        defer { for node in nodes { node.client.deactivate() } }
         try await body(nodes)
     }
 

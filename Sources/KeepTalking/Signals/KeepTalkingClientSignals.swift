@@ -14,12 +14,6 @@ public final class KeepTalkingClientSignals: Sendable {
     public let log = KeepTalkingSignal<String>()
     public let executorRegistration = KeepTalkingStateSignal<KeepTalkingExecutorRegistration>(.idle)
 
-    public let lifecycle = KeepTalkingStateSignal<KeepTalkingClientLifecycle>(
-        .init(phase: .idle, generation: 0, transport: .offline, cause: .initial)
-    )
-    public let presence = KeepTalkingStateSignal<KeepTalkingClientPresence>(
-        .init(onlineNodeIDs: [], change: .reset)
-    )
     public let workspaceFollowMode = KeepTalkingStateSignal<KeepTalkingWorkspaceFollowMode>(.free)
     public let workspaceChanges = KeepTalkingSignal<KeepTalkingWorkspaceChange>()
     public let workspaceStages = KeepTalkingSignal<KeepTalkingWorkspacePendingStage>()

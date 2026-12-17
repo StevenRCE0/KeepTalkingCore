@@ -8,9 +8,10 @@ struct PushWakeTests {
     @Test("context push is sent while the recipient transport is still online")
     func contextPushDoesNotUseTransportLivenessAsVisibility() async throws {
         let fixture = try await ContextWakeFixture.make()
-        fixture.client.signals.presence.send(
-            .init(onlineNodeIDs: [fixture.remoteNodeID], change: .online(fixture.remoteNodeID))
-        )
+        let room = FakeMultiplexer()
+        try await fixture.client.activate(on: room)
+        room.current?.online([fixture.remoteNodeID])
+        #expect(fixture.client.isNodeOnline(fixture.remoteNodeID))
 
         await withKeepTalkingClient(fixture.client) { kt in
             await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
@@ -477,7 +478,6 @@ private struct ContextWakeFixture {
                 node: localNodeID
             ),
             identity: KeepTalkingIdentity(node: localNodeID, localStore: store),
-            transport: .unavailable,
             wakeService: wake.service
         )
         return ContextWakeFixture(

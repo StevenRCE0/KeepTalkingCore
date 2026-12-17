@@ -5,8 +5,8 @@ final class KeepTalkingCLIController {
     let cliConfig: CliConfig
     let localStore: any KeepTalkingLocalStore
     /// The process-wide transport every context's client attaches to.
-    /// Switching contexts swaps clients; the transport stays up.
-    let transport: KeepTalkingTransport
+    /// Switching contexts swaps clients; the conversations stay followed.
+    let conversations: KeepTalkingFollowedConversations
 
     var currentConfig: KeepTalkingConfig
     var client: KeepTalkingClient
@@ -16,13 +16,18 @@ final class KeepTalkingCLIController {
     init(cliConfig: CliConfig, localStore: any KeepTalkingLocalStore) {
         self.cliConfig = cliConfig
         self.localStore = localStore
-        self.transport = Self.makeTransport(cliConfig)
+        let identity = KeepTalkingIdentity(node: cliConfig.sdkConfig.node, localStore: localStore)
+        self.conversations = KeepTalkingFollowedConversations(
+            identity: identity,
+            transport: Self.makeTransport(cliConfig),
+            config: { [config = cliConfig.sdkConfig] in config.withContextID($0) },
+            openClient: { _ in }
+        )
         self.currentConfig = cliConfig.sdkConfig
         self.agentSelection = KeepTalkingCLIAgentSelection(cliConfig: cliConfig)
         self.client = KeepTalkingClient(
             config: cliConfig.sdkConfig,
-            identity: KeepTalkingIdentity(node: cliConfig.sdkConfig.node, localStore: localStore),
-            transport: transport
+            identity: identity
         )
         self.activeContext = KeepTalkingContext(id: cliConfig.sdkConfig.contextID)
     }
@@ -85,6 +90,7 @@ final class KeepTalkingCLIController {
 
     private func run() async throws {
         bindCallbacks(to: client)
+        conversations.signals.log.observe { print($0) }
 
         if let mcpCommand = cliConfig.mcpCommand {
             try await runMCPManagementCommand(mcpCommand)
@@ -98,8 +104,8 @@ final class KeepTalkingCLIController {
         printRuntimeConfig(currentConfig)
 
         try await adoptContext(cliConfig.sdkConfig.contextID)
-        try await client.connect()
-        defer { client.disconnect() }
+        try await conversations.activate(client)
+        defer { client.deactivate() }
 
         // Register local action executors explicitly, off the connection path.
         // Forgiving: a failing executor must not abort the session.
@@ -131,10 +137,6 @@ final class KeepTalkingCLIController {
     }
 
     func bindCallbacks(to targetClient: KeepTalkingClient) {
-        targetClient.identity.localNodeChanges.observe { [weak targetClient] reason in
-            guard let targetClient else { return }
-            Task { await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(targetClient) }
-        }
         installAgentConfigurationProvider(on: targetClient)
         installMCPHTTPAuthHandler(on: targetClient)
         installACPAuthHandler(on: targetClient)

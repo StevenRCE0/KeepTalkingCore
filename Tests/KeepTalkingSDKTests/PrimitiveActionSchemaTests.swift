@@ -38,8 +38,7 @@ struct PrimitiveActionSchemaTests {
                     toolParameters: { _ in askForFileParameters },
                     callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "") }
                 )
-            ),
-            transport: .unavailable
+            )
         )
         try withKeepTalkingClient(client) { kt in
             let definition = KeepTalkingOrchestrationActuator.makePrimitiveActionProxyDefinition(

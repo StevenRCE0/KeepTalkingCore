@@ -13,8 +13,7 @@ struct SideNoteSyncTests {
         try await context.save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
         return (client, contextID)
     }

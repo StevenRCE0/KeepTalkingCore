@@ -73,10 +73,7 @@ extension KeepTalkingCLIController {
 
                     if let joinSecret {
                         do {
-                            try await KeepTalkingNodesActuator.setGroupChatSecret(
-                                joinSecret,
-                                for: nextContextID
-                            )(kt)
+                            try await conversations.join(nextContextID, secret: joinSecret)
                             print(
                                 "[local] encryption key saved for context=\(nextContextID.uuidString.lowercased())"
                             )
@@ -162,20 +159,19 @@ extension KeepTalkingCLIController {
         createGroupSecret: Bool = false
     ) async -> Bool {
         let previousConfig = currentConfig
-        client.disconnect()
+        client.deactivate()
 
         let candidateConfig = currentConfig.withContextID(nextContextID)
         let candidateClient = KeepTalkingClient(
             config: candidateConfig,
-            identity: KeepTalkingIdentity(node: candidateConfig.node, localStore: localStore),
-            transport: transport
+            identity: conversations.identity
         )
         bindCallbacks(to: candidateClient)
 
         return await withKeepTalkingClient(candidateClient) { kt in
             do {
                 try await adoptContext(nextContextID)
-                try await candidateClient.connect()
+                try await conversations.activate(candidateClient)
                 if createGroupSecret {
                     _ = try await KeepTalkingNodesActuator.ensureGroupChatSecret(
                         for: nextContextID
@@ -189,20 +185,19 @@ extension KeepTalkingCLIController {
                 )
                 return true
             } catch {
-                candidateClient.disconnect()
+                candidateClient.deactivate()
                 Self.writeStderr(
                     "Failed to switch context: \(error.localizedDescription)\n"
                 )
 
                 let fallbackClient = KeepTalkingClient(
                     config: previousConfig,
-                    identity: KeepTalkingIdentity(node: previousConfig.node, localStore: localStore),
-                    transport: transport
+                    identity: conversations.identity
                 )
                 bindCallbacks(to: fallbackClient)
 
                 do {
-                    try await fallbackClient.connect()
+                    try await conversations.activate(fallbackClient)
                     currentConfig = previousConfig
                     activeContext = KeepTalkingContext(id: previousConfig.contextID)
                     client = fallbackClient

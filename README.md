@@ -170,12 +170,14 @@ The intended rule is simple: resources are emitted and collected through the IO 
 
 ## Transport
 
-One transport per process, owned by the host app. A client never builds, starts, stops or restarts it: `connect()` attaches the client's context as a *room*, `disconnect()` detaches it. Everything below — the SFU session, peer links, Bluetooth, per-member queues, recovery — is shared by every attached context and outlives any one client, so a client rebuilt for a settings change never drops a connection and a hundred contexts cost one SFU session and one link per peer.
+One transport per process, owned by the host app. `KeepTalkingFollowedConversations` attaches each conversation as a *room*, for as long as it's followed; `activate(_:)` opens one for a client without touching the network. Everything below — the SFU session, peer links, Bluetooth, per-member queues, recovery — is shared by every attached context and outlives any one client, so a client rebuilt for a settings change never drops a connection and a hundred contexts cost one SFU session and one link per peer.
 
 ```swift
 let host = KeepTalkingIrohTransportHost(configuration: .init(relayURL: "https://relay.example/"))
 let identity = KeepTalkingIdentity(node: nodeID, localStore: store)
-let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
+let conversations = KeepTalkingFollowedConversations(
+    identity: identity, transport: .iroh(host), config: config.withContextID, openClient: { _ in })
+let client = KeepTalkingClient(config: config, identity: identity)
 ```
 
 `KeepTalkingTransport.unavailable` is for previews and visionOS. An app with many conversations follows all of them with `KeepTalkingFollowedConversations`, which receives, syncs and answers for those without a client, and opens clients only where they're needed. The client sees the transport through a transport-neutral seam (`Transport/KeepTalkingTransport.swift`): a multiplexer of rooms and an attachment per room that sends envelopes and datagrams, opens blob streams and reports status, with one event stream coming back. Who is online and recovery are the host's; syncing with whoever appears is the conversation's.
@@ -218,28 +220,29 @@ let config = KeepTalkingConfig(
 // 4. Client. The default keychain is in-memory and forgets every secret on exit;
 //    an app passes its own `KeepTalkingKeychainStore`.
 let identity = KeepTalkingIdentity(node: config.node, localStore: store)
-let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
+let conversations = KeepTalkingFollowedConversations(
+    identity: identity, transport: .iroh(host), config: config.withContextID, openClient: { _ in })
+let client = KeepTalkingClient(config: config, identity: identity)
 client.log.observe { line in print(line) }
 
-// 5. Create the context, attach its room (which mints its secret), and send.
+// 5. Create the context, open it (which mints its secret), and send.
 let context = try await KeepTalkingContextActuator.createContext(
     contextID: config.contextID, named: "First context"
 )(store.database)
-try await client.connect()
+try await conversations.activate(client)
 try await KeepTalkingMessagingActuator.send("Hello from my first node.", in: context)(client)
 
-// 6. Tear down: detach, stop the transport, then drain the store.
-client.disconnect()
+// 6. Tear down: leave the rooms, then stop the transport.
+conversations.close()
 await host.shutdown()
-await store.shutdown()
 ```
 
-To join a context this node did not create, install the out-of-band secret before connecting:
+To join a context this node did not create, join with the out-of-band secret:
 
 ```swift
 try await KeepTalkingContextActuator.createContext(contextID: config.contextID)(store.database)
-try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: config.contextID)(client)
-try await client.connect()
+try await conversations.join(config.contextID, secret: sharedSecret)
+try await conversations.activate(client)
 try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)(client)
 ```
 

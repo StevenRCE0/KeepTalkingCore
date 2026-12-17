@@ -70,8 +70,7 @@ final class AgentSurface {
                 localStore: store,
                 keychain: KeepTalkingInMemoryKeychainStore(),
                 primitiveRegistry: primitiveRegistry
-            ),
-            transport: .unavailable
+            )
         )
         if let aiConnector {
             client.setAgentConfigurationProvider { _ in

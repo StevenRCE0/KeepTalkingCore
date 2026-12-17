@@ -70,8 +70,7 @@ struct ClientArchitectureTests {
         try await KeepTalkingNode(id: nodeID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain)
         )
 
         let secret = try await withKeepTalkingClient(client) { kt in
@@ -101,14 +100,13 @@ struct ClientArchitectureTests {
         try await KeepTalkingNode(id: nodeID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain),
-            transport: multiplexer.transport
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store, keychain: keychain)
         )
         try await KeepTalkingContextActuator.createContext(
             contextID: contextID,
             named: "DisconnectTest"
         )(store.database)
-        try await client.connect()
+        try await client.activate(on: multiplexer)
 
         let observedCancel = NIOLockedValueBox(false)
         let incomingRequest = KeepTalkingActionCallRequest(
@@ -132,7 +130,7 @@ struct ClientArchitectureTests {
             return
         }
 
-        client.disconnect()
+        client.deactivate()
         try await Task.sleep(for: .milliseconds(200))
         #expect(!observedCancel.withLockedValue { $0 })
 
@@ -152,13 +150,11 @@ struct ClientArchitectureTests {
         )
         let first = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: node),
-            identity: identity,
-            transport: .unavailable
+            identity: identity
         )
         let second = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: node),
-            identity: identity,
-            transport: .unavailable
+            identity: identity
         )
         #expect(first.mcpManager === second.mcpManager)
         #expect(first.skillManager === second.skillManager)
@@ -169,8 +165,7 @@ struct ClientArchitectureTests {
         #expect(first.identity === second.identity)
         let alone = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: node),
-            identity: KeepTalkingIdentity(node: node, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: node, localStore: store)
         )
         #expect(alone.mcpManager !== first.mcpManager)
         for client in [first, second, alone] { await client.awaitStartupWork() }
@@ -181,8 +176,7 @@ struct ClientArchitectureTests {
         let store = try await KeepTalkingInMemoryStore.make()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
 
         await withTaskGroup(of: Void.self) { group in

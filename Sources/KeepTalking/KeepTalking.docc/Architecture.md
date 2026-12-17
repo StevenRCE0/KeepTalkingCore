@@ -33,9 +33,9 @@ Most conversations have no client at all. ``KeepTalkingFollowedConversations`` f
 | ``KeepTalkingReceivingContext`` | Also what storing, syncing and answering need |
 | ``KeepTalkingClient`` | Everything |
 
-The client owns the *push surface* — a set of signals (`envelopes`, `lifecycle`, `presence`, `contextSyncEvents`, `blobAvailabilityChanges`, `sideNoteChanges`, `actionCallActivities`, `voiceTranscriptLines`, and others; see <doc:Events>) through which everything asynchronous is reported. Hosts observe the client; they do not poll it.
+The client owns the *push surface* — a set of signals (`envelopes`, `contextSyncEvents`, `blobAvailabilityChanges`, `sideNoteChanges`, `actionCallActivities`, `voiceTranscriptLines`, and others; see <doc:Events>) through which everything asynchronous is reported. Hosts observe the client; they do not poll it.
 
-Bringing the transport up and registering local action executors are deliberately separate steps. ``KeepTalkingClient/connect()`` ensures the context row and its group secret exist, attaches the context's room on the process-wide transport, persists this node, and begins its maintenance — it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block the transport or trigger an auth prompt as a side effect of connecting. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
+Opening a conversation and registering local action executors are deliberately separate steps. ``KeepTalkingFollowedConversations/activate(_:)`` follows the conversation and hands it to the client; it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block a conversation or trigger an auth prompt as a side effect. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
 
 ### Actuators
 
@@ -58,9 +58,9 @@ Some services are protocols with no bundled implementation. ``KeepTalkingSemanti
 
 ### Transport
 
-The transport is process-wide. The host app builds one ``KeepTalkingIrohTransportHost`` and hands it to every client as ``KeepTalkingTransport/iroh(_:)``; a client never starts, stops, or restarts it. `connect()` attaches the client's context to it as a *room*, and `disconnect()` detaches. That is why a client rebuilt for a settings change never drops a connection, and why any number of contexts share one SFU session and one link per peer.
+The transport is process-wide. The host app builds one ``KeepTalkingIrohTransportHost`` and gives it to ``KeepTalkingFollowedConversations`` as ``KeepTalkingTransport/iroh(_:)``, which attaches one *room* per conversation. Clients only become active in a room that is already there, so opening and closing one never touches the network, and any number of contexts share one SFU session and one link per peer.
 
-Clients see the transport only through a transport-neutral seam: a multiplexer of rooms, and an attachment per room that sends envelopes and datagrams and reports status, with one event stream coming back. Below it, the iroh host reaches members three ways — an SFU that fans each publish out so a sender uploads once, a mesh of peer links that start on the relay and go direct when hole punching works, and Bluetooth when the network fails — and picks the SFU or the mesh per room by size. Members are learned only from presence sealed with the context's secret, and every payload is sealed with a key derived from it, so the SFU sees opaque bytes.
+The conversations see the transport only through a transport-neutral seam: a multiplexer of rooms, and an attachment per room that sends envelopes and datagrams and reports status, with one event stream coming back. Below it, the iroh host reaches members three ways — an SFU that fans each publish out so a sender uploads once, a mesh of peer links that start on the relay and go direct when hole punching works, and Bluetooth when the network fails — and picks the SFU or the mesh per room by size. Members are learned only from presence sealed with the context's secret, and every payload is sealed with a key derived from it, so the SFU sees opaque bytes.
 
 Rooms carry conversations only. What passes between two devices that trust each other — action calls with their acknowledgements and results, catalog requests, one-time blobs, and an owner's direct transactions — rides ``KeepTalkingPeerClient`` instead, one per identity, over links that need no conversation.
 
@@ -94,7 +94,7 @@ The package builds with Swift 6.1 under strict concurrency, so every type that c
 
 **The transport is event-driven, and sends do not suspend.** `sendEnvelope` is a synchronous throwing call: the room either queues the frame on its route or throws, which is what lets a send participate in a tight failure path without suspension. Inbound traffic arrives as events on the transport's tasks and is handed up through one `@Sendable` closure per attachment; the client re-enters structured concurrency by spawning a fresh `Task` per envelope. That is also why an attachment can be persisted before the message it belongs to — each envelope gets its own task, and lanes are not ordered against each other — and why attachments that arrive first are held by parent message ID and re-driven when the parent lands.
 
-**The connection is a lock, not an actor.** The client's connection state machine is generation-tracked behind a lock, so `disconnect()` stays synchronous and the realtime voice-datagram path never takes an executor hop. Detaching a room is cheap — the shared transport stays up for every other context — so `disconnect()` does all of its work inline: it ends the generation, cancels the connection's tasks, detaches, and fails pending continuations. The lifecycle reads `idle` by the time it returns, and events from a superseded attachment are dropped by generation.
+**The followed list is a lock, not an actor.** Handing a room to a client is one synchronous step, so nothing arrives in between, and the realtime voice-datagram path never takes an executor hop. A room keeps its presence and its sync exchange whoever has it open, so a sync in flight survives opening and closing a client.
 
 **Agent runs wait in the database.** The AI queue runs one prompt at a time per conversation, oldest first. A run that suspends for an answer from elsewhere gives its turn to the next, and one that was running when the app stopped is simply waiting again. Skill calls from other devices aren't in that queue; they run one at a time per conversation on their own.
 
@@ -113,13 +113,15 @@ let host = KeepTalkingIrohTransportHost(
 let config = KeepTalkingConfig(contextID: contextID, node: nodeID)
 let store = try await KeepTalkingModelStore.make()
 let identity = KeepTalkingIdentity(node: nodeID, localStore: store)
-let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
+let client = KeepTalkingClient(config: config, identity: identity)
+let conversations = KeepTalkingFollowedConversations(
+    identity: identity, transport: .iroh(host), config: config.withContextID, openClient: { _ in })
 
 client.envelopes.observe { envelope in
     print(envelope.kind, envelope.kind.lane)
 }
 
-try await client.connect()
+try await conversations.activate(client)
 try await KeepTalkingMessagingActuator.send("hello", in: config.contextID)(client)
 ```
 

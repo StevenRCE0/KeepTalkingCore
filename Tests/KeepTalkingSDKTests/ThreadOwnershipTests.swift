@@ -77,8 +77,7 @@ struct ThreadOwnershipTests {
         try await KeepTalkingContext(id: contextID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
         await client.awaitStartupWork()
         var messages: [KeepTalkingContextMessage] = []

@@ -14,8 +14,7 @@ struct ContextSyncTransportTests {
                 contextID: contextID,
                 node: nodeID
             ),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: localStore)
         )
 
         let syncID = UUID(uuidString: "30000000-0000-0000-0000-000000000001")!
@@ -72,8 +71,7 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -238,8 +236,7 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -703,8 +700,7 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -772,8 +768,7 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -848,8 +843,7 @@ struct ContextSyncTransportTests {
         )(localStore.database)
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
 
         let sender = KeepTalkingContextMessage.Sender.node(
@@ -908,8 +902,7 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
         let request = UUID(uuidString: "00000000-0000-0000-0000-000000000999")!
         let summary = KeepTalkingContextSyncMetadata(
@@ -950,8 +943,7 @@ struct ContextSyncTransportTests {
         )
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
         let request = UUID(
             uuidString: "00000000-0000-0000-0000-000000000998"
@@ -1126,8 +1118,7 @@ struct ContextSyncTransportTests {
         let multiplexer = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: config,
-            identity: KeepTalkingIdentity(node: config.node, localStore: localStore),
-            transport: multiplexer.transport
+            identity: KeepTalkingIdentity(node: config.node, localStore: localStore)
         )
         let context = KeepTalkingContext(id: config.contextID)
         try await context.save(on: localStore.database)
@@ -1187,8 +1178,8 @@ struct ContextSyncTransportTests {
                 receivedBytes: recentAttachment.byteCount
             )(kt)
 
-            try await client.connect()
-            defer { client.disconnect() }
+            try await client.activate(on: multiplexer)
+            defer { client.deactivate() }
             let attachment = try #require(multiplexer.current)
             let wanted = {
                 attachment.envelopes.compactMap { ($0 as? KeepTalkingBlobTransferEnvelope)?.step }

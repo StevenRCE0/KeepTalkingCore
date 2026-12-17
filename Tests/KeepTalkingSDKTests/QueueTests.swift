@@ -104,15 +104,14 @@ struct QueueTests {
         let multiplexer = FakeMultiplexer()
         let second = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: try fixture.contexts[1].requireID(), node: fixture.identity.node),
-            identity: fixture.identity,
-            transport: multiplexer.transport
+            identity: fixture.identity
         )
-        try await second.connect()
+        try await second.activate(on: multiplexer)
         await KeepTalkingMessagingActuator.drainOutbox()(second)
         let sent = multiplexer.current?.envelopes.compactMap { ($0 as? KeepTalkingContextMessage)?.id } ?? []
         #expect(sent == [fixture.messages[1].id])
         #expect(try await unsent(fixture) == [fixture.messages[0].id])
-        second.disconnect()
+        second.deactivate()
         await second.awaitStartupWork()
     }
 
@@ -123,17 +122,16 @@ struct QueueTests {
         let multiplexer = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: try fixture.contexts[0].requireID(), node: fixture.identity.node),
-            identity: fixture.identity,
-            transport: multiplexer.transport
+            identity: fixture.identity
         )
-        try await client.connect()
+        try await client.activate(on: multiplexer)
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<10 { group.addTask { await KeepTalkingMessagingActuator.drainOutbox()(client) } }
         }
         let sent = multiplexer.current?.envelopes.compactMap { ($0 as? KeepTalkingContextMessage)?.id } ?? []
         #expect(sent == [fixture.messages[0].id])
         #expect(try await unsent(fixture).isEmpty)
-        client.disconnect()
+        client.deactivate()
         await client.awaitStartupWork()
     }
 
@@ -169,17 +167,16 @@ struct QueueTests {
         let multiplexer = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: try fixture.contexts[0].requireID(), node: fixture.identity.node),
-            identity: fixture.identity,
-            transport: multiplexer.transport
+            identity: fixture.identity
         )
-        try await client.connect()
+        try await client.activate(on: multiplexer)
         await client.awaitStartupWork()
         multiplexer.current?.beforeSend = Self.readyDuringFirstSend()
         let message = fixture.messages[0]
         try await KeepTalkingMessagingActuator.sendThroughOutbox(message, in: fixture.contexts[0])(client)
         #expect(await isSent(message, over: multiplexer))
         #expect(try await unsent(fixture).isEmpty)
-        client.disconnect()
+        client.deactivate()
         await client.awaitStartupWork()
     }
 
@@ -206,10 +203,9 @@ struct QueueTests {
         let multiplexer = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: try fixture.contexts[0].requireID(), node: fixture.identity.node),
-            identity: fixture.identity,
-            transport: multiplexer.transport
+            identity: fixture.identity
         )
-        try await client.connect()
+        try await client.activate(on: multiplexer)
         await client.awaitStartupWork()
         try await leaveUnsent(fixture)
         let newer = KeepTalkingContextMessage(
@@ -219,7 +215,7 @@ struct QueueTests {
         let sent = multiplexer.current?.envelopes.compactMap { ($0 as? KeepTalkingContextMessage)?.id } ?? []
         #expect(sent == [fixture.messages[0].id, newer.id])
         #expect(try await unsent(fixture).isEmpty)
-        client.disconnect()
+        client.deactivate()
         await client.awaitStartupWork()
     }
 

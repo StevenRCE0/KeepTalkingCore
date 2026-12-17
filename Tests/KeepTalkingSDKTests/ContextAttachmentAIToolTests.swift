@@ -132,8 +132,7 @@ struct ContextAttachmentAIToolTests {
                 contextID: try #require(visibleContext.id),
                 node: nodeID
             ),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: localStore)
         )
 
         try await visibleContext.save(on: localStore.database)

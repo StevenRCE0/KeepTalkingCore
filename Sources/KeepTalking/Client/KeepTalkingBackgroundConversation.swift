@@ -1,22 +1,17 @@
 import Foundation
 import NIOConcurrencyHelpers
 
-/// A followed conversation, for when no client has it open: it stores what
-/// arrives, answers syncs and catches up.
+/// A followed conversation, for as long as it's followed. It stores what
+/// arrives, answers syncs and catches up whenever no client is active in it.
 final class KeepTalkingBackgroundConversation: KeepTalkingReceivingContext {
     let identity: KeepTalkingIdentity
     let config: KeepTalkingConfig
     let signals: KeepTalkingClientSignals
-    let sync = KeepTalkingSyncExchange()
+    let sync: KeepTalkingSyncExchange
     let onLog: KeepTalkingClient.LogHandler?
     private weak let conversations: KeepTalkingFollowedConversations?
 
-    private struct State {
-        var generation: UInt64 = 0
-        var catchUps: [UUID: Task<Void, Never>] = [:]
-    }
-
-    private let state = NIOLockedValueBox(State())
+    private let running = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     var contextID: UUID { config.contextID }
 
@@ -24,6 +19,7 @@ final class KeepTalkingBackgroundConversation: KeepTalkingReceivingContext {
         self.config = config
         self.conversations = conversations
         identity = conversations.identity
+        sync = conversations.identity.syncExchange(for: config.contextID)
         signals = conversations.signals
         onLog = { [log = conversations.signals.log] in log.send($0) }
     }
@@ -47,31 +43,25 @@ final class KeepTalkingBackgroundConversation: KeepTalkingReceivingContext {
     }
 
     func blobArrived(_ blobID: String, in contextID: UUID) {
+        if let client = conversations?.activeClient(in: contextID) { return client.blobArrived(blobID, in: contextID) }
         signals.blobAvailabilityChanges.send(.init(contextID: contextID, blobID: blobID))
     }
 
-    func threadSyncedMessages() async throws {}
+    func threadSyncedMessages() async throws {
+        try await conversations?.activeClient(in: contextID)?.threadSyncedMessages()
+    }
 
-    // MARK: - Taking over from a client, and handing over to one
-
-    func resume() {
-        let generation = state.withLockedValue { state in
-            state.generation += 1
-            return state.generation
-        }
-        sync.open(generation: generation)
-        catchUp()
-        Task { await KeepTalkingMessagingActuator.drainOutbox()(self) }
+    func open() {
+        _ = sync.open()
     }
 
     /// Ends its syncs. What it's still storing carries on.
-    func pause() {
-        let catchUps = state.withLockedValue { state in
-            defer { state.catchUps = [:] }
-            state.generation += 1
-            return state.catchUps.values
+    func close() {
+        let tasks = running.withLockedValue { running in
+            defer { running = [:] }
+            return running.values
         }
-        catchUps.forEach { $0.cancel() }
+        tasks.forEach { $0.cancel() }
         sync.close(error: KeepTalkingClientError.clientDisconnected)
     }
 
@@ -92,27 +82,17 @@ final class KeepTalkingBackgroundConversation: KeepTalkingReceivingContext {
         let nodes = nodes ?? onlineNodeIDs().subtracting([config.node])
         guard !nodes.isEmpty else { return }
         let id = UUID()
-        state.withLockedValue { state in
-            let generation = state.generation
-            state.catchUps[id] = Task { [weak self] in
-                await self?.catchUp(with: nodes, arrived: arrived, generation: generation)
-                self?.state.withLockedValue { _ = $0.catchUps.removeValue(forKey: id) }
+        running.withLockedValue { running in
+            running[id] = Task { [weak self] in
+                await self?.catchUp(with: nodes, arrived: arrived)
+                self?.running.withLockedValue { _ = $0.removeValue(forKey: id) }
             }
         }
     }
 
-    private func catchUp(with nodes: Set<UUID>, arrived: Bool, generation: UInt64) async {
+    private func catchUp(with nodes: Set<UUID>, arrived: Bool) async {
         await withKeepTalkingClient(self, lane: .background) { kt in
-            for (index, node) in nodes.enumerated() {
-                guard kt.sync.isOpen(generation) else { return }
-                await kt.catchUps.run(with: node, for: kt.contextID) {
-                    guard !Task.isCancelled else { return }
-                    if arrived, index == 0 { await KeepTalkingNodesActuator.greet(nodes)(kt) }
-                    guard kt.onlineNodeIDs().contains(node) else { return }
-                    await KeepTalkingSyncActuator.syncCurrentContext(with: node, generation: generation)(kt)
-                    await KeepTalkingNodesActuator.requestMissingAttachmentRecords(from: node)(kt)
-                }
-            }
+            for node in nodes { await KeepTalkingNodesActuator.sync(with: node, greeting: arrived)(kt) }
         }
     }
 }

@@ -138,6 +138,21 @@ final class FakeAttachment: KeepTalkingTransportAttachment, @unchecked Sendable 
     }
 }
 
+extension KeepTalkingClient {
+    /// Follows this client's conversation on `multiplexer` and activates it there.
+    @discardableResult
+    func activate(on multiplexer: FakeMultiplexer) async throws -> KeepTalkingFollowedConversations {
+        let conversations = KeepTalkingFollowedConversations(
+            identity: identity,
+            transport: multiplexer.transport,
+            config: { [config] in config.withContextID($0) },
+            openClient: { _ in }
+        )
+        try await conversations.activate(self)
+        return conversations
+    }
+}
+
 final class FakePairSFU: KeepTalkingTransportMultiplexer, @unchecked Sendable {
     private let rooms = NIOLockedValueBox<[UUID: [FakePairAttachment]]>([:])
     private let networkObservers = NIOLockedValueBox<[UUID: @Sendable () async -> Void]>([:])

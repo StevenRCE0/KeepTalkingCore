@@ -26,8 +26,7 @@ struct MessageDeletionTests {
         let nodeID = UUID()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
         return Node(store: store, client: client, context: context, nodeID: nodeID)
     }

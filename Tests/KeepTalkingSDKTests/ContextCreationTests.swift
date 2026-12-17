@@ -99,8 +99,7 @@ struct ContextCreationTests {
         let contextID = UUID()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
         try await withKeepTalkingClient(client) { kt in
             do {

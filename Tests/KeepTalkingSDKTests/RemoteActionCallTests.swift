@@ -37,8 +37,7 @@ struct RemoteActionCallTests {
                 contextID: try #require(context.id),
                 node: ownerID
             ),
-            identity: KeepTalkingIdentity(node: ownerID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: ownerID, localStore: store)
         )
         let preferredRelation = try await KeepTalkingActionsActuator.preferredTrustedRelation(
             from: ownerID,
@@ -100,8 +99,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: localNodeID
             ),
-            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore)
         )
 
         let localNode = KeepTalkingNode(id: localNodeID)
@@ -193,8 +191,7 @@ struct RemoteActionCallTests {
                 contextID: UUID(),
                 node: try #require(local.id)
             ),
-            identity: KeepTalkingIdentity(node: try #require(local.id), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try #require(local.id), localStore: store)
         )
         let advertised:
             (_ name: String, _ description: String, _ kind: KeepTalkingPrimitiveActionKind) ->
@@ -275,8 +272,7 @@ struct RemoteActionCallTests {
                 contextID: grantedContextID,
                 node: localNodeID
             ),
-            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore)
         )
 
         let localNode = KeepTalkingNode(id: localNodeID)
@@ -379,8 +375,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: ownerNodeID
             ),
-            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore)
         )
 
         let ownerNode = KeepTalkingNode(id: ownerNodeID)
@@ -453,8 +448,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: localNodeID
             ),
-            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: localNodeID, localStore: localStore)
         )
 
         let localNode = KeepTalkingNode(id: localNodeID)
@@ -559,8 +553,7 @@ struct RemoteActionCallTests {
                 contextID: try #require(firstContext.id),
                 node: try #require(local.id)
             ),
-            identity: KeepTalkingIdentity(node: try #require(local.id), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try #require(local.id), localStore: store)
         )
         let advertised: (KeepTalkingActionScope) -> KeepTalkingAdvertisedAction = {
             scope in
@@ -675,8 +668,7 @@ struct RemoteActionCallTests {
                 contextID: try #require(context.id),
                 node: try #require(owner.id)
             ),
-            identity: KeepTalkingIdentity(node: try #require(owner.id), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try #require(owner.id), localStore: store)
         )
         try await withKeepTalkingClient(client) { kt in
             let status = try await KeepTalkingNodesActuator.currentNodeStatus(
@@ -835,8 +827,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: ownerNodeID
             ),
-            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore)
         )
 
         let ownerNode = KeepTalkingNode(id: ownerNodeID)
@@ -911,8 +902,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: ownerNodeID
             ),
-            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: ownerNodeID, localStore: localStore)
         )
 
         let ownerNode = KeepTalkingNode(id: ownerNodeID)
@@ -1047,8 +1037,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: callerNodeID
             ),
-            identity: KeepTalkingIdentity(node: callerNodeID, localStore: try await KeepTalkingInMemoryStore.make()),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: callerNodeID, localStore: try await KeepTalkingInMemoryStore.make())
         )
         let result = KeepTalkingActionCallResult(
             requestID: requestID,
@@ -1090,8 +1079,7 @@ struct RemoteActionCallTests {
                 contextID: contextID,
                 node: callerNodeID
             ),
-            identity: KeepTalkingIdentity(node: callerNodeID, localStore: try await KeepTalkingInMemoryStore.make()),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: callerNodeID, localStore: try await KeepTalkingInMemoryStore.make())
         )
         let acknowledgement = KeepTalkingRequestAck(
             requestID: requestID,
@@ -1137,8 +1125,7 @@ struct RemoteActionCallTests {
                     toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
                     callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "opened") }
                 )
-            ),
-            transport: .unavailable
+            )
         )
         let activityRecorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { activityRecorder.record($0) }

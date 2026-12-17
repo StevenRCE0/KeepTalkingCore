@@ -272,8 +272,7 @@ struct WorkspacePlanRecordTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: selfID),
-            identity: KeepTalkingIdentity(node: selfID, localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: selfID, localStore: localStore)
         )
 
         // A local action fulfills the create slot; the peer hosts the action

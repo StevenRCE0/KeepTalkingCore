@@ -46,8 +46,6 @@ public enum KeepTalkingClientError: LocalizedError {
     /// In-flight call/sync/request rejected because the client is being
     /// torn down (e.g. `disconnect()`).
     case clientDisconnected
-    /// `connect()` while a connect is in flight or the client is connected.
-    case alreadyConnected
     case invalidSideNote(String)
     /// Message content exceeds what a single envelope can carry. Refused at
     /// creation: transport no longer fragments, so a message this large could
@@ -132,8 +130,6 @@ public enum KeepTalkingClientError: LocalizedError {
                 return "Operation not authorized."
             case .clientDisconnected:
                 return "Client is disconnecting; in-flight operation cancelled."
-            case .alreadyConnected:
-                return "The client is already connected or connecting."
             case .invalidSideNote(let detail):
                 return "Side note is invalid: \(detail)"
         }
@@ -199,7 +195,8 @@ public final class KeepTalkingClient: @unchecked Sendable {
         voiceSessionSlot.withLockedValue { $0.session }
     }
     public let config: KeepTalkingConfig
-    let transport: KeepTalkingTransport
+    /// Where this client was last activated.
+    private let room = NIOLockedValueBox<KeepTalkingFollowedConversations?>(nil)
     let kvService: (any KeepTalkingKVService)?
     let wakeService: KeepTalkingWakeService?
     public let identity: KeepTalkingIdentity
@@ -262,7 +259,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
     private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     // MARK: Context Sync properties
-    public let sync = KeepTalkingSyncExchange()
+    public var sync: KeepTalkingSyncExchange { identity.syncExchange(for: contextID) }
 
     // MARK: Blob request/response properties
 
@@ -270,19 +267,15 @@ public final class KeepTalkingClient: @unchecked Sendable {
         await blobPulls.stats
     }
 
-    lazy var connection = KeepTalkingClientConnection(client: self)
-
     /// Creates a client for one context. AI runs take their models per run —
     /// see `KeepTalkingAgentConfiguration`.
     public init(
         config: KeepTalkingConfig,
         identity: KeepTalkingIdentity,
-        transport: KeepTalkingTransport,
         kvService: (any KeepTalkingKVService)? = nil,
         wakeService: KeepTalkingWakeService? = nil,
         logon: UUID = UUID()
     ) {
-        self.transport = transport
         self.config = config
         self.identity = identity
         self.kvService = kvService
@@ -296,24 +289,66 @@ public final class KeepTalkingClient: @unchecked Sendable {
         // doing it again would delete staged bytes the existing clients own.
         KeepTalkingTransferActuator.pruneStaleOneTimeBlobTempDirsOnce()
         identity.startUpkeep()
-
-        // Resolved here so its first touch can't race two concurrent callers.
-        _ = connection
     }
 
     deinit {
-        connection.disconnect()
-        // `connection`'s weak `client` reference is already nil once `deinit`
-        // begins, so run owner-side teardown directly here too.
-        cleanupAfterDisconnect()
+        cleanUp()
+    }
+
+    // MARK: - Activity
+
+    /// The followed conversations, while this is the client active in its own.
+    var conversations: KeepTalkingFollowedConversations? {
+        guard let conversations = room.withLockedValue({ $0 }), conversations.isActive(self) else { return nil }
+        return conversations
+    }
+
+    /// Whether this client takes what arrives. See
+    /// ``KeepTalkingFollowedConversations/activate(_:)``.
+    public var isActive: Bool { conversations != nil }
+
+    /// Hands the conversation back. It stays followed, and receives without a
+    /// client.
+    public func deactivate() {
+        conversations?.deactivate(self)
+        cleanUp()
+    }
+
+    func activated(in conversations: KeepTalkingFollowedConversations) {
+        room.withLockedValue { $0 = conversations }
+    }
+
+    private func cleanUp() {
+        cancelBackgroundTasks()
+        let call = voiceSessionSlot.withLockedValue { slot -> VoiceSessionSlot in
+            defer { slot = VoiceSessionSlot() }
+            return slot
+        }
+        call.subscription?.cancel()
+        if call.session != nil { room.withLockedValue { $0 }?.setListening(false, in: contextID) }
+    }
+
+    func receive(_ envelope: any KeepTalkingEnvelope) {
+        Task { await KeepTalkingTransferActuator.handleTransportEnvelope(envelope)(self) }
+    }
+
+    func sendDatagram(_ datagram: Data) throws {
+        guard let attachment = conversations?.attachment(for: contextID) else {
+            throw KeepTalkingTransportError.notAttached
+        }
+        try attachment.sendDatagram(datagram)
+    }
+
+    func setListening(_ on: Bool) {
+        conversations?.setListening(on, in: contextID)
     }
 
     public func isNodeOnline(_ node: UUID) -> Bool {
-        node == config.node || signals.presence.current.onlineNodeIDs.contains(node)
+        onlineNodeIDs().contains(node)
     }
 
     public func onlineNodeIDs() -> Set<UUID> {
-        signals.presence.current.onlineNodeIDs.union([config.node])
+        (conversations?.onlineNodeIDs(in: contextID) ?? []).union([config.node])
     }
 
     public func setWorkspaceProviders(_ providers: [any KeepTalkingWorkspaceProviding]) {
@@ -410,30 +445,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         } catch {
             return try await KeepTalkingInMemoryStore.make()
         }
-    }
-
-    /// Attaches this context to the process-wide transport and persists
-    /// local node state. `lifecycle` reports every step; see
-    /// `KeepTalkingClientConnection` for the sequence. Throws
-    /// `KeepTalkingClientError.alreadyConnected` when already connected or
-    /// connecting.
-    ///
-    /// Registering local action executors is intentionally NOT part of connect:
-    /// a failing executor (e.g. an HTTP MCP server that needs re-auth) must never
-    /// block connecting or pop a blocking auth prompt as a side effect of
-    /// connecting. Callers that want executors live should invoke
-    /// `registerLocalActionsInExecutors()` explicitly (the App and CLI do, off
-    /// the connection path); the daemon opts out.
-    public func connect() async throws {
-        try await connection.connect()
-    }
-
-    /// Detaches this context from the shared transport and fails any pending
-    /// remote requests. Synchronous: `lifecycle` reads `idle` when it
-    /// returns. Silent on an already-idle client.
-    public func disconnect() {
-        connection.disconnect()
-        cleanupAfterDisconnect()
     }
 
     /// Installs a callback for HTTP-based MCP authorization flows.
@@ -536,41 +547,13 @@ public final class KeepTalkingClient: @unchecked Sendable {
         }
     }
 
-    func failPendingRequestsAfterDisconnect() {
-        sync.close(error: KeepTalkingClientError.clientDisconnected)
-    }
-
-    func cleanupAfterDisconnect() {
-        failPendingRequestsAfterDisconnect()
-        cancelBackgroundTasks()
-        let voiceSubscription = voiceSessionSlot.withLockedValue {
-            slot -> KeepTalkingSignalSubscription? in
-            let sub = slot.subscription
-            slot.session = nil
-            slot.subscription = nil
-            return sub
-        }
-        voiceSubscription?.cancel()
-    }
-
     /// This context's traffic on the shared transport, for diagnostics and UI.
     public func runtimeStats() -> KeepTalkingRuntimeStats {
-        connection.runtimeStats()
+        conversations?.attachment(for: contextID)?.stats() ?? .zero
     }
 
-    /// How this context's room is doing now. `signals.lifecycle.current.transport`
-    /// is the last *reported* status; this is the live one. Recovery is the
-    /// shared transport's job, never a client's.
     public func transportStatus() -> KeepTalkingTransportStatus {
-        connection.transportStatus()
-    }
-
-    func isConnectionActive(_ generation: UInt64) -> Bool {
-        connection.isConnectionActive(generation)
-    }
-
-    func isConnectionLifecycleActive(_ generation: UInt64) -> Bool {
-        connection.isConnectionLifecycleActive(generation)
+        conversations?.attachment(for: contextID)?.status() ?? .offline
     }
 
     /// Waits for the upkeep the identity started against the store. Call

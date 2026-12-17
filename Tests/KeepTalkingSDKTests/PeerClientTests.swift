@@ -180,7 +180,6 @@ struct PeerClientTests {
             let executor = KeepTalkingClient(
                 config: KeepTalkingConfig(node: seed.localID),
                 identity: identity,
-                transport: .unavailable,
                 wakeService: wakeService
             )
             let client = KeepTalkingPeerClient(
@@ -1373,10 +1372,9 @@ struct PeerClientTests {
         let room = FakeMultiplexer()
         let host = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: bob.id),
-            identity: bob.executor.identity,
-            transport: room.transport
+            identity: bob.executor.identity
         )
-        try await host.connect()
+        try await host.activate(on: room)
         let answering = Task { try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(host) }
         let approved = try await Self.eventually {
             room.current?.envelopes.contains { envelope in
@@ -1389,7 +1387,7 @@ struct PeerClientTests {
         #expect(approved)
         await gate.open()
         try await answering.value
-        host.disconnect()
+        host.deactivate()
         await host.awaitStartupWork()
         await alice.stop()
         await bob.stop()

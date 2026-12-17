@@ -33,8 +33,7 @@ struct ContextMarkPartialSyncTests {
         let ids = messageIDs ?? (0..<total).map { _ in UUID() }
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
         let fixture = Fixture(
             store: store,

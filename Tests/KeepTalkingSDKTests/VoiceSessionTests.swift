@@ -185,8 +185,7 @@ struct VoiceSessionTests {
         try await context.save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: Self.contextID, node: try node.requireID()),
-            identity: KeepTalkingIdentity(node: try node.requireID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: try node.requireID(), localStore: store)
         )
         await client.awaitStartupWork()
 
@@ -206,7 +205,7 @@ struct VoiceSessionTests {
                 try await Task.sleep(for: .milliseconds(20))
             }
             #expect(client.activeVoiceSession == nil)
-            client.disconnect()
+            client.deactivate()
         }
     }
 }

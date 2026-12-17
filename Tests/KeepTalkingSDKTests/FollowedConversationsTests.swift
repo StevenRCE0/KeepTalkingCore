@@ -30,8 +30,7 @@ private struct Fixture {
     func client(for contextID: UUID) -> KeepTalkingClient {
         KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: identity.node),
-            identity: identity,
-            transport: conversations.transport
+            identity: identity
         )
     }
 
@@ -91,7 +90,7 @@ struct FollowedConversationsTests {
         let client = fixture.client(for: contextID)
         let received = SignalRecorder<UUID>()
         client.envelopes.observe { if let id = $0.message?.id { received.record(id) } }
-        try await client.connect()
+        try await fixture.conversations.activate(client)
         #expect(client.isNodeOnline(peer))
         #expect(fixture.multiplexer.batches == [2])
 
@@ -100,7 +99,7 @@ struct FollowedConversationsTests {
         await received.waitForCount(1)
         #expect(received.snapshot == [whileOpen.id])
 
-        client.disconnect()
+        client.deactivate()
         #expect(room.detachCount == 0)
         let afterClosing = fixture.message(in: contextID, "closed")
         room.emit(.envelope(afterClosing, from: nil))
@@ -119,7 +118,7 @@ struct FollowedConversationsTests {
         do {
             let client = fixture.client(for: contextID)
             released = client
-            try await client.connect()
+            try await fixture.conversations.activate(client)
         }
         #expect(await eventually { released == nil })
         #expect(room.detachCount == 0)
@@ -164,9 +163,9 @@ struct FollowedConversationsTests {
         let client = fixture.client(for: contextID)
         let log = SignalRecorder<String>()
         client.log.observe { log.record($0) }
-        try await client.connect()
+        try await fixture.conversations.activate(client)
         #expect(await eventually { log.snapshot.contains { $0.contains("encryptedAgentTurnContinuationResponse") } })
-        client.disconnect()
+        client.deactivate()
     }
 
     @Test("Changes to this device are told once, and only where somebody is online")

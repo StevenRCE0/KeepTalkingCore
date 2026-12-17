@@ -14,9 +14,9 @@ public struct KeepTalkingConversationArrival: Sendable, Equatable {
 
 /// Every conversation this identity follows, on one transport.
 ///
-/// Each has one room there for as long as it's followed. An open client takes
-/// what arrives; without one, ``KeepTalkingBackgroundConversation`` does.
-/// Clients connect through ``transport``, so opening and closing one never
+/// Each has one room there for as long as it's followed, which keeps who is
+/// online and syncs. An active client takes what arrives; without one,
+/// ``KeepTalkingBackgroundConversation`` does. Activating a client never
 /// touches the network.
 public final class KeepTalkingFollowedConversations: Sendable {
     public let identity: KeepTalkingIdentity
@@ -32,7 +32,9 @@ public final class KeepTalkingFollowedConversations: Sendable {
     private let periodicSync = NIOLockedValueBox<Task<Void, Never>?>(nil)
     private let localNodeChanges = NIOLockedValueBox<KeepTalkingSignalSubscription?>(nil)
 
-    private static let syncInterval: Duration = .seconds(5 * 60)
+    private static let heartbeat: Duration = .seconds(30)
+    /// Heartbeats between syncs of a conversation that isn't on screen.
+    private static let offScreenSyncs = 10
 
     /// Kinds kept for the next client, newest per sender and document.
     private struct HeldKey: Hashable {
@@ -46,7 +48,9 @@ public final class KeepTalkingFollowedConversations: Sendable {
         let background: KeepTalkingBackgroundConversation
         /// Nil until the transport has taken the room.
         var attachment: (any KeepTalkingTransportAttachment)?
-        var client: ClientRoom?
+        weak var client: KeepTalkingClient?
+        /// The client's last heartbeat is still at work.
+        var isBeating = false
         var presence = KeepTalkingRoomPresence()
         var held: [HeldKey: any KeepTalkingEnvelope] = [:]
         /// Waiting for the client being opened for them.
@@ -59,7 +63,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
         var isAnnouncing = false
     }
 
-    /// `openClient` connects a client to a conversation that needs one.
+    /// `openClient` activates a client in a conversation that needs one.
     public init(
         identity: KeepTalkingIdentity,
         transport: KeepTalkingTransport,
@@ -74,9 +78,6 @@ public final class KeepTalkingFollowedConversations: Sendable {
         localNodeChanges.withLockedValue { $0 = subscription }
     }
 
-    /// For the clients of these conversations.
-    public var transport: KeepTalkingTransport { KeepTalkingTransport(multiplexer: self) }
-
     // MARK: - Following
 
     /// Follows `contextIDs` in one update, and catches up in their order.
@@ -88,8 +89,11 @@ public final class KeepTalkingFollowedConversations: Sendable {
     }
 
     public func unfollow(_ contextID: UUID) {
-        let room = state.withLockedValue { $0.rooms.removeValue(forKey: contextID) }
-        room?.background.pause()
+        let room = state.withLockedValue { state in
+            let room = state.rooms.removeValue(forKey: contextID)
+            room?.background.close()
+            return room
+        }
         room?.attachment?.detach()
         statuses.mutate { ((), $0.removeValue(forKey: contextID) != nil) }
     }
@@ -130,7 +134,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
                 state -> (Bool, (any KeepTalkingTransportAttachment)?) in
                 guard !state.isClosed, state.rooms[contextID]?.secret != secret else { return (false, nil) }
                 let previous = state.rooms[contextID]
-                previous?.background.pause()
+                previous?.background.close()
                 state.rooms[contextID] = Room(secret: secret, background: background, client: previous?.client)
                 return (true, previous?.attachment)
             }
@@ -155,18 +159,18 @@ public final class KeepTalkingFollowedConversations: Sendable {
     }
 
     private func install(_ attachment: any KeepTalkingTransportAttachment, for room: KeepTalkingTransportRoom) {
-        let (isCurrent, background) = state.withLockedValue {
-            state -> (Bool, KeepTalkingBackgroundConversation?) in
-            guard state.rooms[room.contextID]?.secret == room.secret else { return (false, nil) }
+        let background = state.withLockedValue { state -> KeepTalkingBackgroundConversation? in
+            guard state.rooms[room.contextID]?.secret == room.secret else { return nil }
+            // Before anyone can be seen arriving, who is then synced with.
+            let background = state.rooms[room.contextID]?.background
+            background?.open()
             state.rooms[room.contextID]?.attachment = attachment
-            let installed = state.rooms[room.contextID]
-            return (true, installed?.client == nil ? installed?.background : nil)
+            return background
         }
-        guard isCurrent else { return attachment.detach() }
-        background?.resume()
+        guard let background else { return attachment.detach() }
         handle(.statusChanged(attachment.status()), in: room.contextID)
         handle(.presenceChanged(attachment.presence()), in: room.contextID)
-        if background == nil { handle(.readyToSend, in: room.contextID) }
+        Task { await KeepTalkingMessagingActuator.drainOutbox()(background) }
     }
 
     // MARK: - Reading
@@ -203,17 +207,19 @@ public final class KeepTalkingFollowedConversations: Sendable {
             noteStatus(status, in: contextID)
         }
         guard let room = state.withLockedValue({ $0.rooms[contextID] }) else { return }
-        if let client = room.client { return client.events(event) }
         switch event {
             case .envelope(let envelope, _):
+                if let client = room.client { return client.receive(envelope) }
                 receive(envelope, in: contextID, background: room.background)
+            case .datagram(let datagram):
+                _ = room.client?.activeVoiceSession?.receiveDatagram(datagram)
             case .peerRerouted(let node):
-                room.background.catchUp(with: [node])
+                bringUpToDate(room, with: [node])
             case .readyToSend:
                 Task { await KeepTalkingMessagingActuator.drainOutbox()(room.background) }
             case .log(let line):
                 signals.log.send(line)
-            case .datagram, .presenceChanged, .statusChanged:
+            case .presenceChanged, .statusChanged:
                 break
         }
     }
@@ -227,19 +233,14 @@ public final class KeepTalkingFollowedConversations: Sendable {
     }
 
     private func notePresence(_ presence: KeepTalkingRoomPresence, in contextID: UUID) {
-        let (arrived, background) = state.withLockedValue {
-            state -> (Set<UUID>, KeepTalkingBackgroundConversation?) in
+        let (arrived, room) = state.withLockedValue { state -> (Set<UUID>, Room?) in
             guard let room = state.rooms[contextID], room.attachment != nil,
                 presence.revision >= room.presence.revision
-            else {
-                return ([], nil)
-            }
+            else { return ([], nil) }
             state.rooms[contextID]?.presence = presence
-            return (
-                presence.online.subtracting(room.presence.online),
-                room.client == nil ? room.background : nil
-            )
+            return (presence.online.subtracting(room.presence.online).subtracting([identity.node]), room)
         }
+        guard let room else { return }
         statuses.mutate { statuses in
             guard let previous = statuses[contextID], previous.onlineNodeIDs != presence.online else {
                 return ((), false)
@@ -249,8 +250,16 @@ public final class KeepTalkingFollowedConversations: Sendable {
         }
         identity.voiceCallPresence.retainOnline(presence.online.union([identity.node]), in: contextID)
         guard !arrived.isEmpty else { return }
-        background?.catchUp(with: arrived, arrived: true)
+        bringUpToDate(room, with: arrived)
         for node in arrived { arrivals.send(.init(contextID: contextID, nodeID: node)) }
+    }
+
+    private func bringUpToDate(_ room: Room, with nodes: Set<UUID>) {
+        guard let client = room.client else { return room.background.catchUp(with: nodes, arrived: true) }
+        client.trackBackgroundTask(priority: .utility) { [weak client] in
+            guard let client else { return }
+            await KeepTalkingNodesActuator.bringUpToDate(with: nodes)(client)
+        }
     }
 
     /// Stores what needs no client, opens one for what does, and keeps shared
@@ -276,11 +285,26 @@ public final class KeepTalkingFollowedConversations: Sendable {
             default:
                 return background.receive(envelope)
         }
-        state.withLockedValue { $0.rooms[contextID]?.held[heldKey] = envelope }
+        keep(envelope, in: contextID) { $0.held[heldKey] = envelope }
+    }
+
+    /// False when a client became active meanwhile, and got it instead.
+    @discardableResult
+    private func keep(
+        _ envelope: any KeepTalkingEnvelope, in contextID: UUID, with body: (inout Room) -> Void
+    ) -> Bool {
+        let client = state.withLockedValue { state -> KeepTalkingClient? in
+            guard var room = state.rooms[contextID], room.client == nil else { return state.rooms[contextID]?.client }
+            body(&room)
+            state.rooms[contextID] = room
+            return nil
+        }
+        client?.receive(envelope)
+        return client == nil
     }
 
     private func deliverToClient(_ envelope: any KeepTalkingEnvelope, in contextID: UUID) {
-        state.withLockedValue { $0.rooms[contextID]?.forClient.append(envelope) }
+        guard keep(envelope, in: contextID, with: { $0.forClient.append(envelope) }) else { return }
         Task {
             do {
                 try await openClient(contextID)
@@ -320,17 +344,31 @@ public final class KeepTalkingFollowedConversations: Sendable {
         periodicSync.withLockedValue { task in
             guard task == nil else { return }
             task = Task { [weak self] in
+                var beats = 0
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: Self.syncInterval)
+                    try? await Task.sleep(for: Self.heartbeat)
                     guard !Task.isCancelled, let self else { return }
-                    let idle = state.withLockedValue { state in
-                        state.rooms.values.filter { $0.client == nil }.map(\.background)
-                    }
-                    for background in idle {
-                        background.catchUp()
-                        await KeepTalkingMessagingActuator.drainOutbox()(background)
-                    }
+                    beats += 1
+                    beat(syncsAll: beats % Self.offScreenSyncs == 0)
                 }
+            }
+        }
+    }
+
+    private func beat(syncsAll: Bool) {
+        let onScreen = identity.catchUps.onScreen
+        for (contextID, room) in state.withLockedValue({ $0.rooms }) {
+            let syncs = syncsAll || contextID == onScreen
+            if let client = room.client {
+                guard !room.isBeating else { continue }
+                state.withLockedValue { $0.rooms[contextID]?.isBeating = true }
+                client.trackBackgroundTask(priority: .utility) { [weak self, weak client] in
+                    if let client { await KeepTalkingNodesActuator.heartbeat(syncs: syncs)(client) }
+                    self?.state.withLockedValue { $0.rooms[contextID]?.isBeating = false }
+                }
+            } else if syncs {
+                room.background.catchUp()
+                Task { await KeepTalkingMessagingActuator.drainOutbox()(room.background) }
             }
         }
     }
@@ -338,95 +376,59 @@ public final class KeepTalkingFollowedConversations: Sendable {
 
 // MARK: - Clients
 
-extension KeepTalkingFollowedConversations: KeepTalkingTransportMultiplexer {
-    /// A client's place in a followed room.
-    final class ClientRoom: KeepTalkingTransportAttachment {
-        let contextID: UUID
-        let events: KeepTalkingTransportEventHandler
-        private let conversations: KeepTalkingFollowedConversations
+extension KeepTalkingFollowedConversations {
+    /// Opens a conversation: from now on `client` takes what arrives, and what
+    /// was kept for it. Catching up follows on its own, at low priority.
+    public func activate(_ client: KeepTalkingClient) async throws {
+        guard !client.isActive else { return }
+        let contextID = client.contextID
+        _ = try await KeepTalkingContextActuator.requireContext(contextID)(identity.database)
+        try await followRooms([contextID])
+        startPeriodicSync()
+        try await KeepTalkingNodesActuator.persistMyNode()(client)
+        try Task.checkCancellation()
 
-        init(
-            contextID: UUID, conversations: KeepTalkingFollowedConversations,
-            events: @escaping KeepTalkingTransportEventHandler
-        ) {
-            self.contextID = contextID
-            self.conversations = conversations
-            self.events = events
+        client.activated(in: self)
+        let kept = state.withLockedValue { state -> [any KeepTalkingEnvelope]? in
+            guard let room = state.rooms[contextID] else { return nil }
+            state.rooms[contextID]?.client = client
+            state.rooms[contextID]?.held = [:]
+            state.rooms[contextID]?.forClient = []
+            return room.forClient + room.held.values
         }
-
-        private func attachment() throws -> any KeepTalkingTransportAttachment {
-            guard let attachment = conversations.attachment(for: self) else {
-                throw KeepTalkingTransportError.notAttached
-            }
-            return attachment
-        }
-
-        func detach() { conversations.release(self) }
-        func send(_ envelope: any KeepTalkingEnvelope) throws { try attachment().send(envelope) }
-        func sendDatagram(_ datagram: Data) throws { try attachment().sendDatagram(datagram) }
-        func setListening(_ on: Bool) { try? attachment().setListening(on) }
-        func presence() -> KeepTalkingRoomPresence { (try? attachment().presence()) ?? .init() }
-        func status() -> KeepTalkingTransportStatus {
-            (try? attachment().status()) ?? KeepTalkingTransportStatus(state: .connecting, path: nil)
-        }
-        func stats() -> KeepTalkingRuntimeStats { (try? attachment().stats()) ?? .zero }
-    }
-
-    func attach(
-        _ rooms: [KeepTalkingTransportRoom],
-        events: @escaping @Sendable (UUID, KeepTalkingTransportEvent) -> Void
-    ) async throws -> [any KeepTalkingTransportAttachment] {
-        try await followRooms(rooms.map(\.contextID))
-        return try rooms.map { room in
-            let client = ClientRoom(contextID: room.contextID, conversations: self) { events(room.contextID, $0) }
-            let taken = state.withLockedValue { state -> Room? in
-                guard let room = state.rooms[client.contextID] else { return nil }
-                state.rooms[client.contextID]?.client = client
-                state.rooms[client.contextID]?.held = [:]
-                state.rooms[client.contextID]?.forClient = []
-                return room
-            }
-            guard let taken else { throw KeepTalkingTransportError.notAttached }
-            taken.background.pause()
-            if let attachment = taken.attachment {
-                let status = attachment.status()
-                client.events(.statusChanged(status))
-                client.events(.presenceChanged(taken.presence))
-                if status.canSend { client.events(.readyToSend) }
-            }
-            for envelope in taken.forClient + taken.held.values {
-                client.events(.envelope(envelope, from: nil))
-            }
-            return client
+        // The list was closed meanwhile; whoever asked can ask the next one.
+        guard let kept else { throw CancellationError() }
+        kept.forEach(client.receive)
+        client.trackBackgroundTask(priority: .utility) { [weak client] in
+            guard let client else { return }
+            await KeepTalkingNodesActuator.settleIn()(client)
         }
     }
 
-    fileprivate func attachment(for client: ClientRoom) -> (any KeepTalkingTransportAttachment)? {
+    /// Takes up a conversation from elsewhere: keeps its secret and moves to
+    /// the room it names. A client active in it stays active.
+    public func join(_ contextID: UUID, secret: Data) async throws {
+        try await KeepTalkingNodesActuator.setGroupChatSecret(secret, for: contextID)(identity)
+        try await followRooms([contextID])
+        startPeriodicSync()
+    }
+
+    func activeClient(in contextID: UUID) -> KeepTalkingClient? {
+        state.withLockedValue { $0.rooms[contextID]?.client }
+    }
+
+    func isActive(_ client: KeepTalkingClient) -> Bool {
+        activeClient(in: client.contextID) === client
+    }
+
+    func deactivate(_ client: KeepTalkingClient) {
         state.withLockedValue { state in
-            guard let room = state.rooms[client.contextID], room.client === client else { return nil }
-            return room.attachment
-        }
-    }
-
-    fileprivate func release(_ client: ClientRoom) {
-        let room = state.withLockedValue { state -> Room? in
-            guard let room = state.rooms[client.contextID], room.client === client else { return nil }
+            guard state.rooms[client.contextID]?.client === client else { return }
             state.rooms[client.contextID]?.client = nil
-            return room
         }
-        guard let attachment = room?.attachment else { return }
-        attachment.setListening(false)
-        room?.background.resume()
     }
 
-    func attachPair(
-        _ room: KeepTalkingTransportPairRoom,
-        events: @escaping KeepTalkingTransportPairEventHandler
-    ) async throws -> any KeepTalkingTransportPairAttachment {
-        try await upstream.multiplexer.attachPair(room, events: events)
-    }
-
-    func observeNetworkChanges(_ id: UUID, _ observer: (@Sendable () async -> Void)?) {
-        upstream.multiplexer.observeNetworkChanges(id, observer)
+    func setListening(_ on: Bool, in contextID: UUID) {
+        attachment(for: contextID)?.setListening(on)
     }
 }

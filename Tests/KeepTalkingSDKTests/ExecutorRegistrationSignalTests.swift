@@ -25,8 +25,7 @@ struct ExecutorRegistrationSignalTests {
                     toolParameters: { _ in ["type": AIProxyJSONValue.string("object")] },
                     callAction: { _, _, _, _ in KeepTalkingPrimitiveActionResponse(text: "done") }
                 )
-            ),
-            transport: .unavailable
+            )
         )
         let action = try await KeepTalkingActionsActuator.registerAction(
             payload: .primitive(

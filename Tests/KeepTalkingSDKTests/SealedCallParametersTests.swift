@@ -22,8 +22,7 @@ struct SealedCallParametersTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
 
         // Connect-time bootstrap: this is what has to leave the local identity
@@ -71,8 +70,7 @@ struct SealedCallParametersTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
         try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)

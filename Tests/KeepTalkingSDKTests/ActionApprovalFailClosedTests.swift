@@ -50,8 +50,7 @@ struct ActionApprovalFailClosedTests {
                 contextID: try context.requireID(),
                 node: nodeID
             ),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store)
         )
 
         let request = KeepTalkingActionCallRequest(
@@ -334,8 +333,7 @@ struct ActionApprovalFailClosedTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: ownerID),
-            identity: KeepTalkingIdentity(node: ownerID, localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: ownerID, localStore: store)
         )
         let request = KeepTalkingActionCallRequest(
             contextID: contextID,

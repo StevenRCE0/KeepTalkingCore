@@ -33,8 +33,7 @@ struct SealedCallParametersCrossNodeTests {
         try await KeepTalkingContext(id: contextID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: id),
-            identity: KeepTalkingIdentity(node: id, localStore: store, keychain: keychain),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: id, localStore: store, keychain: keychain)
         )
         return try await withKeepTalkingClient(client) { kt in
             try await KeepTalkingNodesActuator.persistMyNode()(kt)

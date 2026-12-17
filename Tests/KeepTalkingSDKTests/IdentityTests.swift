@@ -70,8 +70,7 @@ struct IdentityTests {
         let identity = KeepTalkingIdentity(node: UUID(), localStore: store, keychain: keychain)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: identity.node),
-            identity: identity,
-            transport: .unavailable
+            identity: identity
         )
         let contexts: [any KeepTalkingOperationContext] = [identity, client]
         try await withThrowingTaskGroup(of: Data?.self) { group in

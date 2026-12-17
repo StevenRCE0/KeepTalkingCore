@@ -232,8 +232,7 @@ struct LinkPreviewSendPathTests {
                 node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!
             ),
             identity: KeepTalkingIdentity(
-                node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!, localStore: localStore),
-            transport: .unavailable
+                node: UUID(uuidString: "A0000000-0000-0000-0000-000000000001")!, localStore: localStore)
         )
     }
 }

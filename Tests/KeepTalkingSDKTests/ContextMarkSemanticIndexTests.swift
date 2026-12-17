@@ -41,8 +41,7 @@ struct ContextMarkSemanticIndexTests {
 
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: store),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: store)
         )
         let probe = SignalRecorder<UUID>()
         client.semanticIndexReconciliations.observe { probe.record($0) }

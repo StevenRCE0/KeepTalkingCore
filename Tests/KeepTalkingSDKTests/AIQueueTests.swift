@@ -54,8 +54,7 @@ struct AIQueueTests {
                     (
                         $0,
                         KeepTalkingClient(
-                            config: KeepTalkingConfig(contextID: $0, node: identity.node), identity: identity,
-                            transport: .unavailable)
+                            config: KeepTalkingConfig(contextID: $0, node: identity.node), identity: identity)
                     )
                 })
         }

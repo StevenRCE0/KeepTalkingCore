@@ -18,6 +18,7 @@ public final class KeepTalkingIdentity: Sendable {
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
 
     let syncSummaries = KeepTalkingSyncSummaryCache()
+    private let syncExchanges = NIOLockedValueBox<[UUID: KeepTalkingSyncExchange]>([:])
     let threadingGate = KeepTalkingSerialGate()
     let messageDeletionGate = KeepTalkingSerialGate()
     let outboxGate = KeepTalkingSerialGate()
@@ -66,6 +67,16 @@ public final class KeepTalkingIdentity: Sendable {
     }
 
     public var database: any Database { localStore.database }
+
+    /// The conversation's one exchange, whoever has it open.
+    func syncExchange(for contextID: UUID) -> KeepTalkingSyncExchange {
+        syncExchanges.withLockedValue { exchanges in
+            if let exchange = exchanges[contextID] { return exchange }
+            let exchange = KeepTalkingSyncExchange()
+            exchanges[contextID] = exchange
+            return exchange
+        }
+    }
 
     /// Clears out what earlier launches left behind, once.
     @discardableResult

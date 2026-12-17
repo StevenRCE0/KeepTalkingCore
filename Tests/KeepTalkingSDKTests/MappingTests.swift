@@ -15,8 +15,7 @@ struct MappingTests {
                 contextID: UUID(),
                 node: UUID()
             ),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore)
         )
         let target = KeepTalkingMappingTarget.node(try #require(node.id))
 
@@ -60,8 +59,7 @@ struct MappingTests {
                 contextID: UUID(),
                 node: UUID()
             ),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore)
         )
         let target = KeepTalkingMappingTarget.context(try #require(context.id))
 
@@ -109,8 +107,7 @@ struct MappingTests {
                 contextID: UUID(),
                 node: UUID()
             ),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore)
         )
 
         let contextTarget = KeepTalkingMappingTarget.context(
@@ -153,8 +150,7 @@ struct MappingTests {
         try await node.save(on: localStore.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: UUID(), node: UUID()),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore)
         )
         let contextTarget = KeepTalkingMappingTarget.context(try #require(context.id))
         let nodeTarget = KeepTalkingMappingTarget.node(try #require(node.id))
@@ -251,8 +247,7 @@ struct MappingTests {
                 contextID: UUID(),
                 node: UUID()
             ),
-            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore),
-            transport: .unavailable
+            identity: KeepTalkingIdentity(node: UUID(), localStore: localStore)
         )
         let target = KeepTalkingMappingTarget.node(try #require(node.id))
         let scopeID = try #require(context.id)

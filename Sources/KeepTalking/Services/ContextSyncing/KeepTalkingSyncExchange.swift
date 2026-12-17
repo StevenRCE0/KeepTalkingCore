@@ -10,7 +10,7 @@ public final class KeepTalkingSyncExchange: Sendable {
     let sideNotePages = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncSideNotesPageResult>()
     let messageDeletionPages = KeepTalkingSyncResponseRegistry<KeepTalkingContextSyncMessageDeletionsPageResult>()
     let singleFlight = KeepTalkingContextSyncSingleFlight()
-    private let generation = NIOLockedValueBox<UInt64?>(nil)
+    private let generation = NIOLockedValueBox<(open: UInt64?, last: UInt64)>((nil, 0))
     private let failures = NIOLockedValueBox<[UUID: Int]>([:])
 
     /// How long to wait before syncing with `node` again after a failure; nil
@@ -27,12 +27,20 @@ public final class KeepTalkingSyncExchange: Sendable {
         failures.withLockedValue { $0[node] = nil }
     }
 
-    func isOpen(_ generation: UInt64) -> Bool {
-        self.generation.withLockedValue { $0 == generation }
+    /// Nil while closed.
+    var openGeneration: UInt64? { generation.withLockedValue { $0.open } }
+
+    func isOpen(_ generation: UInt64) -> Bool { openGeneration == generation }
+
+    /// Takes requests again. What an earlier opening started stays over.
+    func open() -> UInt64 {
+        let next = generation.withLockedValue { $0.last + 1 }
+        open(generation: next)
+        return next
     }
 
     func open(generation: UInt64) {
-        self.generation.withLockedValue { $0 = generation }
+        self.generation.withLockedValue { $0 = (generation, max($0.last, generation)) }
         failures.withLockedValue { $0 = [:] }
         summaries.open(generation: generation)
         messages.open(generation: generation)
@@ -45,7 +53,7 @@ public final class KeepTalkingSyncExchange: Sendable {
 
     /// Refuses new requests and fails every one in flight.
     func close(error: any Error) {
-        generation.withLockedValue { $0 = nil }
+        generation.withLockedValue { $0.open = nil }
         singleFlight.cancelAll()
         summaries.close(error: error)
         messages.close(error: error)
