@@ -25,6 +25,8 @@ public final class KeepTalkingActionRuntime: Sendable {
     let skillCallGate = KeepTalkingSerialGate()
     private let directSlot = NIOLockedValueBox(DirectSlot())
 
+    let onLog: (@Sendable (String) -> Void)?
+
     private struct DirectSlot {
         weak var channel: (any KeepTalkingDirectChannel)?
     }
@@ -38,6 +40,7 @@ public final class KeepTalkingActionRuntime: Sendable {
         primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
         onLog: (@Sendable (String) -> Void)? = nil
     ) {
+        self.onLog = onLog
         let config = KeepTalkingConfig(node: node)
         mcpCredentialStore = KeepTalkingMCPCredentialStore(keychain: keychain)
         acpCredentialStore = KeepTalkingACPCredentialStore(keychain: keychain)

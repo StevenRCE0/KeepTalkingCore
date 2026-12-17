@@ -7,8 +7,8 @@ import SQLKit
 
 /// `FluentManager` manages Fluent databases, migrations, and lifecycle resources.
 public final class FluentManager: Sendable {
-    private let threadPool: NIOLockedValueBox<NIOThreadPool>
-    private let eventLoopGroup: any EventLoopGroup
+    /// The process's own threads, however many stores are open.
+    private let eventLoopGroup = MultiThreadedEventLoopGroup.singleton
     let gate: DatabaseGate
     private let migrationLogLevelBox: NIOLockedValueBox<Logger.Level>
     private let logger: Logger
@@ -23,21 +23,16 @@ public final class FluentManager: Sendable {
     }
 
     public init(
-        threadPool: NIOThreadPool = NIOThreadPool(numberOfThreads: System.coreCount),
-        eventLoopGroup: any EventLoopGroup = MultiThreadedEventLoopGroup(numberOfThreads: System.coreCount),
         logger: Logger = Logger(label: "FluentManager"),
         migrationLogLevel: Logger.Level = .info
     ) {
-        self.threadPool = .init(threadPool)
-        self.eventLoopGroup = eventLoopGroup
         self.gate = DatabaseGate(
             connections: eventLoopGroup.makeIterator().reduce(0) { count, _ in count + 1 }
         )
         self.logger = logger
-        self.databases = Databases(threadPool: threadPool, on: eventLoopGroup)
+        self.databases = Databases(threadPool: .singleton, on: eventLoopGroup)
         self.migrations = Migrations()
         self.migrationLogLevelBox = .init(migrationLogLevel)
-        self.threadPool.withLockedValue { $0.start() }
     }
 
     /// Resolves a database connection by identifier, reporting its work to
@@ -93,31 +88,11 @@ public final class FluentManager: Sendable {
         }.get()
     }
 
-    /// Gracefully shuts down databases, thread pool, and event loop group.
     public func shutdown() async {
-        await self.databases.shutdownAsync()
-
-        self.threadPool.withLockedValue { pool in
-            pool.shutdownGracefully { _ in }
-        }
-        do {
-            try await self.eventLoopGroup.shutdownGracefully()
-        } catch {
-            self.logger.error("Failed to shut down event loop group: \(error.localizedDescription)")
-        }
+        await databases.shutdownAsync()
     }
 
-    /// Synchronous shutdown variant.
     public func shutdown() {
-        self.databases.shutdown()
-
-        self.threadPool.withLockedValue { pool in
-            pool.shutdownGracefully { _ in }
-        }
-        do {
-            try self.eventLoopGroup.syncShutdownGracefully()
-        } catch {
-            self.logger.error("Failed to shut down event loop group: \(error.localizedDescription)")
-        }
+        databases.shutdown()
     }
 }

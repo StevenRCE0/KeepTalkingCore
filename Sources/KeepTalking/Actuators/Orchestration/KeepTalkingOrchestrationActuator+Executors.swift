@@ -151,15 +151,15 @@ extension KeepTalkingOrchestrationActuator {
 
     @KeepTalkingOperation
     private static func invalidateActionToolCatalog(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         contextID: UUID? = nil,
         reason: String
     ) async {
         await KeepTalkingActionCatalogCache.shared.invalidate(
-            nodeID: kt.config.node,
+            nodeID: kt.node,
             contextID: contextID
         )
-        kt.onLog?(
+        kt.runtime.onLog?(
             "[ai] catalog invalidated context=\(contextID?.uuidString.lowercased() ?? "all") reason=\(reason)"
         )
     }

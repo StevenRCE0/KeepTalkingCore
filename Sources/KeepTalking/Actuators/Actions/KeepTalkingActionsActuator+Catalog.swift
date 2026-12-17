@@ -16,7 +16,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func executeActionCatalogRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ request: KeepTalkingActionCatalogRequest,
         context: KeepTalkingContext?
     ) async -> KeepTalkingActionCatalogResult {
@@ -64,7 +64,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func answerDirectActionCatalogRequest(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ request: KeepTalkingActionCatalogRequest
     ) async -> KeepTalkingActionCatalogResult {
         let context = try? await KeepTalkingContext.find(request.contextID, on: kt.database)
@@ -133,7 +133,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func executeActionCatalogQuery(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ query: KeepTalkingActionCatalogQuery,
         remoteNode: KeepTalkingNode,
         context: KeepTalkingContext?
@@ -153,7 +153,7 @@ extension KeepTalkingActionsActuator {
                 throw KeepTalkingClientError.actionCallNotAuthorized(
                     action: query.actionID,
                     caller: try remoteNode.requireID(),
-                    context: context?.id ?? kt.config.contextID
+                    context: context?.id
                 )
             }
 

@@ -5,7 +5,7 @@ import Foundation
 extension KeepTalkingCryptoActuator {
     @KeepTalkingOperation
     private static func encryptAsymmetricPayload(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         _ payload: Data,
         recipientNodeID: UUID,
         purpose: String
@@ -23,10 +23,6 @@ extension KeepTalkingCryptoActuator {
             throw KeepTalkingClientError.remoteIdentityPublicKeyMissing(recipientNodeID)
         }
 
-        kt.debug(
-            "[asym.encrypt] purpose=\(purpose) sender=\(kt.config.node.uuidString.lowercased()) recipient=\(recipientNodeID.uuidString.lowercased()) localPublicKey=\(localKeyMaterial.publicKeyBase64) remotePublicKey=\(recipientCandidate.publicKeyBase64) relation=\(recipientCandidate.relationID.uuidString.lowercased()) payloadBytes=\(payload.count)"
-        )
-
         let sharedSecret = try localKeyMaterial.privateKey.sharedSecretFromKeyAgreement(
             with: recipientCandidate.publicKey
         )
@@ -37,7 +33,7 @@ extension KeepTalkingCryptoActuator {
         }
 
         return KeepTalkingAsymmetricCipherEnvelope(
-            senderNodeID: kt.config.node,
+            senderNodeID: kt.node,
             recipientNodeID: recipientNodeID,
             ciphertext: ciphertext
         )
@@ -180,7 +176,7 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func localKeyAgreementMaterial(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         to node: KeepTalkingNode
     ) async throws -> LocalKeyAgreementMaterial {
         guard let nodeID = node.id else {
@@ -188,7 +184,7 @@ extension KeepTalkingCryptoActuator {
         }
 
         return try await localKeyAgreementMaterial(
-            localNodeID: kt.config.node,
+            localNodeID: kt.node,
             remoteNodeID: nodeID,
             keychain: kt.keychain
         )(kt.database)
@@ -231,12 +227,12 @@ extension KeepTalkingCryptoActuator {
 
     @KeepTalkingOperation
     private static func remoteKeyAgreementPublicKeys(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         nodeID: UUID
     ) async throws -> [RemotePublicKeyCandidate] {
         try await remoteKeyAgreementPublicKeys(
             nodeID: nodeID,
-            localNodeID: kt.config.node
+            localNodeID: kt.node
         )(kt.database)
     }
 

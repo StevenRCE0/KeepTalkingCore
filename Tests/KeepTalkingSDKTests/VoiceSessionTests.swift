@@ -207,7 +207,6 @@ struct VoiceSessionTests {
             }
             #expect(client.activeVoiceSession == nil)
             client.disconnect()
-            await store.shutdown()
         }
     }
 }

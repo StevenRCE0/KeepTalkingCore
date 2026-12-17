@@ -257,10 +257,8 @@ struct MappingAppearanceTests {
         do {
             try await body(localStore.database, KeepTalkingBlobStore(baseURL: baseURL))
         } catch {
-            await localStore.shutdown()
             throw error
         }
-        await localStore.shutdown()
     }
 
     private func makeNodeTarget(on database: any Database) async throws -> KeepTalkingMappingTarget {

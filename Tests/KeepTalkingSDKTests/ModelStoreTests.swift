@@ -84,8 +84,11 @@ struct ModelStoreTests {
         // Drop the version columns, then re-add them with rows in place — the
         // exact shape of upgrading an existing install.
         let migration = AddSideNoteVersionMigration()
-        try await migration.revert(on: store.database)
-        try await migration.prepare(on: store.database)
+        // On one connection: another would still remember the old columns.
+        try await store.database.withConnection { db in
+            try await migration.revert(on: db)
+            try await migration.prepare(on: db)
+        }
 
         // Decoding at all is the assertion: a NULL in either column throws here.
         let notes = try await KeepTalkingSideNote.query(on: store.database)

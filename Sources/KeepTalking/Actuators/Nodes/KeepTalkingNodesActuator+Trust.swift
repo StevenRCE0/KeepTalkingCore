@@ -4,13 +4,13 @@ import Foundation
 
 extension KeepTalkingNodesActuator {
     static func ensureLocalIdentityRelation(
-        _ kt: any KeepTalkingReceivingContext
+        _ kt: any KeepTalkingOperationContext
     ) async throws -> KeepTalkingNodeRelation {
         let database = kt.database
         _ = try await getCurrentNodeInstance()(kt)
         let relation = try await KeepTalkingNodeRelation.firstOrCreate(
-            from: kt.config.node,
-            to: kt.config.node,
+            from: kt.node,
+            to: kt.node,
             initial: .owner,
             on: database
         )

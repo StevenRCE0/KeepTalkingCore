@@ -104,7 +104,6 @@ struct DirectPeerAllowlistTests {
         #expect(entry.relationship == .trusted)
         #expect(entry.remotePublicKey == Data(trustedKey.publicKey.rawRepresentation))
         #expect(entry.localPrivateKey.publicKey.rawRepresentation == seed.localKey.publicKey.rawRepresentation)
-        await store.shutdown()
     }
 
     @Test("revoking demotes the relation to seen and drops the peer from the allowlist")
@@ -125,7 +124,6 @@ struct DirectPeerAllowlistTests {
             keychain: keychain
         )(store.database)
         #expect(entries.isEmpty)
-        await store.shutdown()
     }
 }
 
@@ -194,6 +192,7 @@ struct PeerClientTests {
                     pairHelloInterval: .milliseconds(200),
                     addressBook: addressBook
                 ),
+                wakeService: wakeService,
                 executor: { _ in executor }
             )
             let lines = Lines()
@@ -224,7 +223,6 @@ struct PeerClientTests {
 
         func stop() async {
             await client.stop()
-            await store.shutdown()
         }
     }
 
@@ -984,7 +982,10 @@ struct PeerClientTests {
             bob.client.ownedDeviceStates[alice.id]?.grants.first { $0.actionID == openID && $0.nodeID == carol }?
                 .grantID
         )
+        let announced = SignalRecorder<String>()
+        alice.client.identity.localNodeChanges.observe { announced.record($0) }
         try await bob.client.manage(.setGrantPermission(grantID: grantID, permission: .verbs([.read])), on: alice.id)
+        #expect(announced.snapshot.contains { $0.contains("update_grant_permission") })
         #expect(try await carolScope() == .verbs([.read]))
         try await bob.client.manage(.revokeGrant(grantID: grantID, contextID: nil), on: alice.id)
         #expect(try await carolScope() == nil)
@@ -1318,7 +1319,6 @@ struct PeerClientTests {
 
         await alice.stop()
         await bob.stop()
-        await carol.store.shutdown()
     }
 
     @Test("the caller hears that its card was approved before the action has run")
@@ -1539,7 +1539,6 @@ struct PeerClientTests {
 
         await alice.stop()
         await returned.stop()
-        await bob.store.shutdown()
     }
 
     @Test("a network change reaches the direct links, which keep carrying requests")

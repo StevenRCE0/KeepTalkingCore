@@ -226,7 +226,6 @@ struct DatabaseGateTests {
         }
 
         #expect(try await KeepTalkingContext.query(on: database).count() == 101)
-        await store.shutdown()
     }
 
     @Test("withDatabase hands its body the database and runs it on the lane")
@@ -240,7 +239,6 @@ struct DatabaseGateTests {
             return KeepTalkingDatabaseLane.current
         }
         #expect(laneSeen == .background)
-        await store.shutdown()
     }
 
     @Test("held read permit does not bypass write serialization or another gate")
@@ -295,7 +293,6 @@ struct DatabaseGateTests {
             try await KeepTalkingContext(id: committedID).save(on: transaction)
         }
         #expect(try await KeepTalkingContext.find(committedID, on: store.database) != nil)
-        await store.shutdown()
     }
 }
 

@@ -313,7 +313,7 @@ while a conversation has no client. Bind it once with the handlers you bind to c
 
 ## Threads, mappings, and notes
 
-**Invalidation pings** carry little. ``KeepTalkingClientSignals/mappingChanges`` says "that
+**Invalidation pings** carry little. ``KeepTalkingIdentity/mappingChanges`` says "that
 table moved" and expects the host to re-read — sent when threading names a thread and when a
 member shares an alias; ``KeepTalkingClientSignals/threadChanges``
 names the context whose threads changed, so a host re-reads that context's thread rows
@@ -330,7 +330,7 @@ source of truth.
 
 - ``KeepTalkingClientSignals/actionCallActivities`` — ``KeepTalkingActionCallActivity``
   `began` / `ended(outcome)` pairs around every action call this node makes or serves.
-- ``KeepTalkingClientSignals/grantCommits`` — one `[KeepTalkingGrantCommit]` batch per
+- ``KeepTalkingIdentity/grantCommits`` — one `[KeepTalkingGrantCommit]` batch per
   committed grant mutation, after the database work returned, one commit per peer
   whose access changed. Never emits when the mutation throws.
 - ``KeepTalkingClientSignals/peerInvites`` — a member of this context invited this
@@ -395,14 +395,14 @@ they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
 ### Threads, mappings, and notes
 
 - ``KeepTalkingClientSignals/threadChanges``
-- ``KeepTalkingClientSignals/mappingChanges``
+- ``KeepTalkingIdentity/mappingChanges``
 - ``KeepTalkingClientSignals/sideNoteChanges``
 - ``KeepTalkingClientSignals/semanticIndexReconciliations``
 
 ### Action calls and grants
 
 - ``KeepTalkingClientSignals/actionCallActivities``
-- ``KeepTalkingClientSignals/grantCommits``
+- ``KeepTalkingIdentity/grantCommits``
 - ``KeepTalkingClientSignals/peerInvites``
 - ``KeepTalkingPeerInviteReceived``
 

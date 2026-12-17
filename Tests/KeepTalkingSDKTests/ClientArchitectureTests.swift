@@ -174,7 +174,6 @@ struct ClientArchitectureTests {
         )
         #expect(alone.mcpManager !== first.mcpManager)
         for client in [first, second, alone] { await client.awaitStartupWork() }
-        await store.shutdown()
     }
 
     @Test("concurrent handler and configuration updates converge cleanly")

@@ -45,8 +45,6 @@ struct IdentityTests {
         let other = try await KeepTalkingIdentity.open(
             node: UUID(), databaseURL: temporaryDatabase(), keychain: CountingKeychain())
         #expect(other !== first)
-        await first.localStore.shutdown()
-        await other.localStore.shutdown()
     }
 
     @Test("a released identity is opened again, not handed out")
@@ -57,12 +55,10 @@ struct IdentityTests {
             let identity = try await KeepTalkingIdentity.open(
                 node: UUID(), databaseURL: url, keychain: CountingKeychain())
             released = identity
-            await identity.localStore.shutdown()
         }
         #expect(released == nil)
         let again = try await KeepTalkingIdentity.open(node: UUID(), databaseURL: url, keychain: CountingKeychain())
         #expect(try await KeepTalkingContext.query(on: again.database).count() == 0)
-        await again.localStore.shutdown()
     }
 
     @Test("every context shares one key read")
@@ -90,7 +86,6 @@ struct IdentityTests {
         #expect(try await identity.keychain.get(key) == Data([2]))
         #expect(await keychain.reads == 1)
         await client.awaitStartupWork()
-        await store.shutdown()
     }
 
     @Test("a failed or empty read isn't kept, and a replaced key can be reloaded")
@@ -113,7 +108,6 @@ struct IdentityTests {
         await keychain.fail()
         await #expect(throws: CancellationError.self) { try await identity.keychain.get(key) }
         #expect(try await identity.keychain.get(key) == Data([3]))
-        await store.shutdown()
     }
 
     @Test("credentials are read from the keychain every time")
@@ -126,6 +120,5 @@ struct IdentityTests {
         _ = try await identity.keychain.get(key)
         _ = try await identity.keychain.get(key)
         #expect(await keychain.reads == 2)
-        await store.shutdown()
     }
 }

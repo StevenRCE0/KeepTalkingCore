@@ -169,6 +169,25 @@ struct FollowedConversationsTests {
         client.disconnect()
     }
 
+    @Test("Changes to this device are told once, and only where somebody is online")
+    func announcesLocalNode() async throws {
+        let fixture = try await Fixture()
+        try await fixture.conversations.follow(fixture.contextIDs)
+        let room = try #require(fixture.multiplexer.attachment(for: fixture.contextIDs[0]))
+        let empty = try #require(fixture.multiplexer.attachment(for: fixture.contextIDs[1]))
+        func told(_ room: FakeAttachment) -> Int { room.envelopes.filter { $0 is KeepTalkingNode }.count }
+        room.online([UUID()])
+        #expect(await eventually { told(room) == 1 })
+
+        for reason in ["a", "b", "c"] {
+            KeepTalkingNodesActuator.announceLocalNodeState(reason: reason)(fixture.identity)
+        }
+        #expect(await eventually { told(room) == 2 })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(told(room) == 2)
+        #expect(told(empty) == 0)
+    }
+
     @Test("Leaving a conversation detaches its room alone")
     func unfollow() async throws {
         let fixture = try await Fixture()

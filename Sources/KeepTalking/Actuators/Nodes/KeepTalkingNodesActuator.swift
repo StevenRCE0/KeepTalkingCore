@@ -55,7 +55,7 @@ public enum KeepTalkingNodesActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func trust(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         node targetNodeID: UUID,
         own: Bool = false
     ) async throws -> String {
@@ -76,7 +76,7 @@ public enum KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func adoptPeerKey(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         node sourceNodeID: UUID,
         publicKey: String,
         overwrite: Bool = false
@@ -84,7 +84,7 @@ public enum KeepTalkingNodesActuator {
         try await KeepTalkingNodesActuator.adoptPeerKey(
             node: sourceNodeID,
             publicKey: publicKey,
-            localNodeID: kt.config.node,
+            localNodeID: kt.node,
             overwrite: overwrite
         )(kt.database)
     }
@@ -268,13 +268,13 @@ public enum KeepTalkingNodesActuator {
     private static func broadcastCurrentNodeStatus(
         _ kt: any KeepTalkingReceivingContext,
         in context: KeepTalkingContext,
-        to nodes: [KeepTalkingNode]? = nil
+        to nodes: Set<UUID>? = nil
     ) async throws {
         kt.runtime.direct?.localStateChanged()
         let statusesByRecipient = try await qualifiedNodeStatuses(
             kt,
             in: context,
-            from: nodes
+            from: nodes ?? kt.onlineNodeIDs()
         )
 
         let sortedRecipientNodeIDs = statusesByRecipient.keys.sorted {
@@ -285,12 +285,6 @@ public enum KeepTalkingNodesActuator {
                 continue
             }
             do {
-                if kt.onLog != nil, let encoded = try? JSONEncoder().encode(status) {
-                    kt.debug(
-                        "[broadcastCurrentNodeStatus] recipient=\(recipientNodeID.uuidString.lowercased()) "
-                            + String(decoding: encoded, as: UTF8.self)
-                    )
-                }
                 let encryptedEnvelope = try await encryptNodeStatusEnvelope(
                     status,
                     recipientNodeID: recipientNodeID
@@ -339,7 +333,7 @@ public enum KeepTalkingNodesActuator {
             sealed: sealed
         )
         if sealed, let alias = status.alias, let sender = status.node.id {
-            try await receiveGlobalAlias(alias, from: sender)(kt)
+            if try await receiveGlobalAlias(alias, from: sender)(kt) { await requestAvatar(of: alias)(kt) }
         }
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
             contextID: status.contextID,

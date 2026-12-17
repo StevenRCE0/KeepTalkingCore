@@ -28,14 +28,8 @@ extension KeepTalkingPeerClient {
 
     func sendOwnedState(to nodeID: UUID) async {
         guard isOwner(nodeID) else { return }
-        guard let client = await deviceClient() else {
-            log("no device client to describe this device to \(Self.short(nodeID))")
-            return
-        }
         do {
-            var snapshot = try await withKeepTalkingClient(client) { kt in
-                try await KeepTalkingNodesActuator.ownedDeviceState(for: nodeID)(kt)
-            }
+            var snapshot = try await KeepTalkingNodesActuator.ownedDeviceState(for: nodeID)(identity)
             snapshot.deviceWakeHandles = state.withLockedValue { $0.deviceWakeHandles }
             try send(snapshot, to: nodeID)
         } catch {
@@ -56,11 +50,8 @@ extension KeepTalkingPeerClient {
         }
         guard let admitted else { return }
         signals.ownedDeviceStates.send(admitted)
-        guard let client = await deviceClient() else { return }
         do {
-            try await withKeepTalkingClient(client) { kt in
-                try await KeepTalkingNodesActuator.mergeOwnedDeviceState(incoming, from: nodeID)(kt)
-            }
+            try await KeepTalkingNodesActuator.mergeOwnedDeviceState(incoming, from: nodeID)(identity)
             log(
                 "owned state from \(Self.short(nodeID)): \(incoming.actions.count) action(s), "
                     + "\(incoming.grants.count) grant(s), \(incoming.trustedNodes.count) trusted node(s)"
@@ -84,18 +75,11 @@ extension KeepTalkingPeerClient {
             case .result(let result):
                 manageResults.resolve(result.request, with: result)
             case .request(let id, let command):
-                let failure: String?
-                if let client = await deviceClient() {
-                    do {
-                        try await withKeepTalkingClient(client) { kt in
-                            try await KeepTalkingNodesActuator.applyOwnedDeviceCommand(command)(kt)
-                        }
-                        failure = nil
-                    } catch {
-                        failure = error.localizedDescription
-                    }
-                } else {
-                    failure = KeepTalkingPeerClientError.noExecutor.localizedDescription
+                var failure: String?
+                do {
+                    try await KeepTalkingNodesActuator.applyOwnedDeviceCommand(command)(identity)
+                } catch {
+                    failure = error.localizedDescription
                 }
                 log("\(Self.short(nodeID)) asked to \(Self.describe(command)): \(failure ?? "done")")
                 if failure == nil {

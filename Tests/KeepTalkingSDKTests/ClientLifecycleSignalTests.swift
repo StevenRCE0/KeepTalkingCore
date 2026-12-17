@@ -325,6 +325,5 @@ struct ClientLifecycleSignalTests {
         }
 
         #expect(weakClient == nil)
-        await store.shutdown()
     }
 }

@@ -296,7 +296,8 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
     /// `migrate()` before querying, or use `make()`.
     public init() {
         manager = FluentManager(
-            logger: .init(label: "KeepTalking.InMemoryStore")
+            logger: .init(label: "KeepTalking.InMemoryStore"),
+            migrationLogLevel: .debug
         )
         KeepTalkingModelStore.configure(
             manager: manager,

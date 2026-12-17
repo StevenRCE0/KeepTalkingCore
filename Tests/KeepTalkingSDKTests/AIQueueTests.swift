@@ -98,7 +98,6 @@ struct AIQueueTests {
             for await runs in identity.queues.ai.signal.values
             where !runs.contains(where: { $0.state == .running || $0.state == .suspended }) { break }
             for client in clients.values { await client.awaitStartupWork() }
-            await identity.localStore.shutdown()
         }
     }
 

@@ -37,7 +37,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func registerAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         payload: KeepTalkingAction.Payload,
         descriptor: KeepTalkingActionDescriptor? = nil,
         remoteAuthorisable: Bool = true,
@@ -59,13 +59,13 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func preflightHTTPMCPAuthentication(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         guard
             let action = try await KeepTalkingAction.query(on: kt.database)
                 .filter(\.$id, .equal, actionID)
-                .filter(\.$node.$id, .equal, kt.config.node)
+                .filter(\.$node.$id, .equal, kt.node)
                 .first()
         else {
             throw KeepTalkingClientError.actionNotHostedLocally(actionID)
@@ -80,7 +80,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func preflightHTTPMCPAuthentication(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         action: KeepTalkingAction
     ) async throws {
         guard case .mcpBundle(let bundle) = action.payload, case .http = bundle.service else {
@@ -91,7 +91,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func relocateHTTPMCPCredentials(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         from action: KeepTalkingAction
     ) async throws {
         guard let actionID = action.id,
@@ -116,7 +116,7 @@ extension KeepTalkingActionsActuator {
     }
 
     private static func relocateACPEnvironment(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         from action: KeepTalkingAction
     ) async throws {
         guard let actionID = action.id,
@@ -137,7 +137,7 @@ extension KeepTalkingActionsActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func saveConstructedAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ action: KeepTalkingAction
     ) async throws -> KeepTalkingAction {
         let payload = action.payload
@@ -197,7 +197,7 @@ extension KeepTalkingActionsActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func modifyAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID,
         payload: KeepTalkingAction.Payload? = nil,
         descriptor: KeepTalkingActionDescriptor? = nil,
@@ -208,7 +208,7 @@ extension KeepTalkingActionsActuator {
         guard
             let action = try await KeepTalkingAction.query(on: kt.database)
                 .filter(\.$id, .equal, actionID)
-                .filter(\.$node.$id, .equal, kt.config.node)
+                .filter(\.$node.$id, .equal, kt.node)
                 .first()
         else {
             throw KeepTalkingClientError.actionNotHostedLocally(actionID)
@@ -276,7 +276,7 @@ extension KeepTalkingActionsActuator {
         )(kt)
 
         Task {
-            await KeepTalkingNodesActuator.broadcastLocalNodeState(
+            KeepTalkingNodesActuator.announceLocalNodeState(
                 reason: "modify_action action=\(actionID.uuidString.lowercased())"
             )(kt)
         }
@@ -286,7 +286,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         let node = try await KeepTalkingNodesActuator.getCurrentNodeInstance()(kt)
@@ -302,21 +302,19 @@ extension KeepTalkingActionsActuator {
         try await KeepTalkingActionsActuator.removeMCPAction(
             actionID: actionID,
             node: node,
-            callbackForUnregisteringAction: { [weak client = kt] id in
-                guard let client else { return }
-
+            callbackForUnregisteringAction: { id in
                 switch payload {
                     case .mcpBundle:
-                        await client.mcpManager.unregisterAction(actionID: id)
+                        await kt.mcpManager.unregisterAction(actionID: id)
                     case .skill:
-                        await client.skillManager.unregisterAction(actionID: id)
+                        await kt.skillManager.unregisterAction(actionID: id)
                     case .primitive:
-                        await client.primitiveActionManager.unregisterAction(actionID: id)
+                        await kt.primitiveActionManager.unregisterAction(actionID: id)
                     case .filesystem:
-                        await client.filesystemActionManager.unregisterAction(actionID: id)
+                        await kt.filesystemActionManager.unregisterAction(actionID: id)
                     case .acp:
                         #if os(macOS)
-                        await client.acpManager.unregisterAction(actionID: id)
+                        await kt.acpManager.unregisterAction(actionID: id)
                         #endif
                     case .semanticRetrieval, .actionCreation, .plugin:
                         break
@@ -337,14 +335,14 @@ extension KeepTalkingActionsActuator {
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
             reason: "remove_action action=\(idString)"
         )(kt)
-        await KeepTalkingNodesActuator.broadcastLocalNodeState(
+        KeepTalkingNodesActuator.announceLocalNodeState(
             reason: "remove_action action=\(idString)"
         )(kt)
     }
 
     @KeepTalkingOperation(.public)
     private static func removeMCPAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -352,7 +350,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeSkillAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -360,7 +358,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removePrimitiveAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -368,7 +366,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeSemanticRetrievalAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -376,7 +374,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeActionCreationAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -384,7 +382,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeFilesystemAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -392,7 +390,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func removeACPAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         try await removeAction(actionID: actionID)(kt)
@@ -400,14 +398,14 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func forgetRemoteAction(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws {
         let db = kt.database
         guard let action = try await KeepTalkingAction.find(actionID, on: db) else {
             throw KeepTalkingClientError.missingAction
         }
-        guard action.$node.id != kt.config.node else {
+        guard action.$node.id != kt.node else {
             throw KeepTalkingClientError.notAuthorized
         }
 

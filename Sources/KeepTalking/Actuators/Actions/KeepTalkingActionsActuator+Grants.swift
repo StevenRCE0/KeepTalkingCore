@@ -3,7 +3,9 @@ import Foundation
 
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation(.public)
-    private static func listAvailableActions(_ kt: KeepTalkingClient) async throws -> [KeepTalkingActionSummary] {
+    private static func listAvailableActions(_ kt: any KeepTalkingActionContext) async throws
+        -> [KeepTalkingActionSummary]
+    {
         let db = kt.database
         let actions = try await KeepTalkingAction.query(on: db).all()
         var summaries: [KeepTalkingActionSummary] = []
@@ -18,7 +20,7 @@ extension KeepTalkingActionsActuator {
                 .all()
                 .compactMap { link -> KeepTalkingActionGrantSummary? in
                     let relation = link.relation
-                    guard relation.$from.id == kt.config.node else { return nil }
+                    guard relation.$from.id == kt.node else { return nil }
 
                     return KeepTalkingActionGrantSummary(
                         toNodeID: relation.$to.id,
@@ -102,7 +104,7 @@ extension KeepTalkingActionsActuator {
                     isFilesystem: isFilesystem,
                     name: name,
                     description: description,
-                    hostedLocally: action.$node.id == kt.config.node,
+                    hostedLocally: action.$node.id == kt.node,
                     remoteAuthorisable: action.remoteAuthorisable ?? false,
                     grants: grants
                 )
@@ -123,7 +125,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func grantActionPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID,
         toNodeID: UUID,
         scope: KeepTalkingActionPermissionScope,
@@ -131,7 +133,7 @@ extension KeepTalkingActionsActuator {
         eligibility: KeepTalkingRelationEligibility = .trustedOnly,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
+        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.node)(kt)
 
         try await KeepTalkingActionsActuator.grantActionPermission(
             actionID: actionID,
@@ -141,7 +143,7 @@ extension KeepTalkingActionsActuator {
             eligibility: eligibility,
             node: selfNode,
             callbackForBroadcasting: { reason in
-                await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(kt)
+                KeepTalkingNodesActuator.announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         let contextID = scope.scopedContextID
@@ -164,12 +166,12 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func copyGrantsToOwnedNode(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         targetNodeID: UUID,
         contextID: UUID,
         lane: KeepTalkingGrantLane = .other
     ) async throws -> Int {
-        let selfNodeID = kt.config.node
+        let selfNodeID = kt.node
         let context = KeepTalkingContext(id: contextID)
         let database = kt.database
 
@@ -235,7 +237,7 @@ extension KeepTalkingActionsActuator {
                 grantScope: grant.permission,
                 node: selfNode,
                 callbackForBroadcasting: { reason in
-                    await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(kt)
+                    KeepTalkingNodesActuator.announceLocalNodeState(reason: reason)(kt)
                 }
             )(kt.database)
             commits.append(
@@ -263,17 +265,17 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func grantActionPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         transaction: KeepTalkingGrantTransaction,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
+        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.node)(kt)
 
         try await KeepTalkingActionsActuator.grantActionPermission(
             transaction: transaction,
             node: selfNode,
             callbackForBroadcasting: { reason in
-                await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(kt)
+                KeepTalkingNodesActuator.announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await emitGrantCommits(
@@ -302,14 +304,14 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func stageActionPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         contextID: UUID,
         actionID: UUID,
         toNodeID: UUID,
         grantScope: KeepTalkingActionScope? = nil,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
+        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.node)(kt)
 
         try await KeepTalkingActionsActuator.stageActionPermission(
             contextID: contextID,
@@ -318,7 +320,7 @@ extension KeepTalkingActionsActuator {
             grantScope: grantScope,
             node: selfNode,
             callbackForBroadcasting: { reason in
-                await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(kt)
+                KeepTalkingNodesActuator.announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await emitGrantCommits(
@@ -340,16 +342,16 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation
     private static func emitGrantCommits(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ commits: [KeepTalkingGrantCommit]
     ) async {
         guard !commits.isEmpty else { return }
-        kt.signals.grantCommits.send(commits)
+        kt.grantCommits.send(commits)
     }
 
     @KeepTalkingOperation(.public)
     private static func updateGrantPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         grantID: UUID,
         grantScope: KeepTalkingActionScope?
     ) async throws {
@@ -363,7 +365,7 @@ extension KeepTalkingActionsActuator {
         }
         grant.permission = grantScope
         try await grant.update(on: kt.database)
-        await KeepTalkingNodesActuator.broadcastLocalNodeState(
+        KeepTalkingNodesActuator.announceLocalNodeState(
             reason: "update_grant_permission grant=\(grantID.uuidString.lowercased())"
         )(kt)
 
@@ -386,7 +388,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func listMCPToolNames(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws -> [String] {
         guard
@@ -405,7 +407,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func cacheMCPTools(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID,
         toolNames: [String]
     ) async {
@@ -425,14 +427,14 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func revokeActionPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID,
         fromNodeID: UUID,
         context: KeepTalkingContext? = nil,
         eligibility: KeepTalkingRelationEligibility = .trustedOnly,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.config.node)(kt)
+        let selfNode = try await KeepTalkingNodesActuator.requireNode(kt.node)(kt)
 
         try await KeepTalkingActionsActuator.revokeActionPermission(
             actionID: actionID,
@@ -441,7 +443,7 @@ extension KeepTalkingActionsActuator {
             eligibility: eligibility,
             node: selfNode,
             callbackForBroadcasting: { reason in
-                await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(kt)
+                KeepTalkingNodesActuator.announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await emitGrantCommits(
@@ -458,7 +460,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func revokeActionPermissionGrant(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         grantID: UUID,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
@@ -481,7 +483,7 @@ extension KeepTalkingActionsActuator {
                 lane: lane
             )
         )(kt)
-        await KeepTalkingNodesActuator.broadcastLocalNodeState(
+        KeepTalkingNodesActuator.announceLocalNodeState(
             reason:
                 "revoke-grant grant=\(grantID.uuidString.lowercased()) action=\(actionID.uuidString.lowercased())"
         )(kt)
@@ -489,7 +491,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func excludeContext(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ contextID: UUID,
         fromGrantsTo nodeID: UUID,
         lane: KeepTalkingGrantLane = .other
@@ -497,13 +499,13 @@ extension KeepTalkingActionsActuator {
         let changed = try await excludeContext(
             contextID,
             fromGrantsTo: nodeID,
-            hostNodeID: kt.config.node
+            hostNodeID: kt.node
         )(kt.database)
         guard changed > 0 else { return }
         await emitGrantCommits(
             [.init(contextID: contextID, toNodeID: nodeID, change: .actionRevoked, lane: lane)]
         )(kt)
-        await KeepTalkingNodesActuator.broadcastLocalNodeState(
+        KeepTalkingNodesActuator.announceLocalNodeState(
             reason:
                 "exclude-context node=\(nodeID.uuidString.lowercased()) context=\(contextID.uuidString.lowercased())"
         )(kt)
@@ -511,7 +513,7 @@ extension KeepTalkingActionsActuator {
 
     @KeepTalkingOperation(.public)
     private static func revokeContextFromGrant(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         grantID: UUID,
         contextID: UUID,
         lane: KeepTalkingGrantLane = .other
@@ -535,7 +537,7 @@ extension KeepTalkingActionsActuator {
                     lane: lane
                 )
             )(kt)
-            await KeepTalkingNodesActuator.broadcastLocalNodeState(
+            KeepTalkingNodesActuator.announceLocalNodeState(
                 reason:
                     "revoke-grant grant=\(grantID.uuidString.lowercased()) context=\(contextID.uuidString.lowercased())"
             )(kt)
@@ -564,7 +566,7 @@ extension KeepTalkingActionsActuator {
                 )
             ]
         )(kt)
-        await KeepTalkingNodesActuator.broadcastLocalNodeState(
+        KeepTalkingNodesActuator.announceLocalNodeState(
             reason:
                 "revoke-context grant=\(grantID.uuidString.lowercased()) context=\(contextID.uuidString.lowercased())"
         )(kt)

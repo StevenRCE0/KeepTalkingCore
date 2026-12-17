@@ -4,14 +4,14 @@ import Foundation
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation(.public)
     private static func stageAliasPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         contextID: UUID,
         aliasID: UUID,
         toNodeID: UUID,
         grantScope: KeepTalkingActionScope? = nil,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let selfNode = try await requireNode(kt.config.node)(kt)
+        let selfNode = try await requireNode(kt.node)(kt)
 
         try await KeepTalkingNodesActuator.stageAliasPermission(
             contextID: contextID,
@@ -20,7 +20,7 @@ extension KeepTalkingNodesActuator {
             grantScope: grantScope,
             node: selfNode,
             callbackForBroadcasting: { reason in
-                await broadcastLocalNodeState(reason: reason)(kt)
+                announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await KeepTalkingActionsActuator.emitGrantCommits(
@@ -44,7 +44,7 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func grantAliasPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         aliasID: UUID,
         toNodeID: UUID,
         scope: KeepTalkingActionPermissionScope,
@@ -52,7 +52,7 @@ extension KeepTalkingNodesActuator {
         eligibility: KeepTalkingRelationEligibility = .trustedOnly,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let node = try await requireNode(kt.config.node)(kt)
+        let node = try await requireNode(kt.node)(kt)
         try await KeepTalkingNodesActuator.grantAliasPermission(
             aliasID: aliasID,
             toNodeID: toNodeID,
@@ -61,7 +61,7 @@ extension KeepTalkingNodesActuator {
             eligibility: eligibility,
             node: node,
             callbackForBroadcasting: { reason in
-                await broadcastLocalNodeState(reason: reason)(kt)
+                announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await KeepTalkingActionsActuator.emitGrantCommits(
@@ -85,13 +85,13 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func setAliasPermissionScope(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         aliasID: UUID,
         toNodeID: UUID,
         scope: KeepTalkingActionPermissionScope,
         eligibility: KeepTalkingRelationEligibility = .trustedOnly
     ) async throws {
-        let node = try await requireNode(kt.config.node)(kt)
+        let node = try await requireNode(kt.node)(kt)
         try await KeepTalkingNodesActuator.setAliasPermissionScope(
             aliasID: aliasID,
             toNodeID: toNodeID,
@@ -99,7 +99,7 @@ extension KeepTalkingNodesActuator {
             eligibility: eligibility,
             node: node,
             callbackForBroadcasting: { reason in
-                await broadcastLocalNodeState(reason: reason)(kt)
+                announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
@@ -111,14 +111,14 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation(.public)
     private static func revokeAliasPermission(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         aliasID: UUID,
         fromNodeID: UUID,
         context: KeepTalkingContext? = nil,
         eligibility: KeepTalkingRelationEligibility = .trustedOnly,
         lane: KeepTalkingGrantLane = .other
     ) async throws {
-        let node = try await requireNode(kt.config.node)(kt)
+        let node = try await requireNode(kt.node)(kt)
         try await KeepTalkingNodesActuator.revokeAliasPermission(
             aliasID: aliasID,
             fromNodeID: fromNodeID,
@@ -126,7 +126,7 @@ extension KeepTalkingNodesActuator {
             eligibility: eligibility,
             node: node,
             callbackForBroadcasting: { reason in
-                await broadcastLocalNodeState(reason: reason)(kt)
+                announceLocalNodeState(reason: reason)(kt)
             }
         )(kt.database)
         await KeepTalkingActionsActuator.emitGrantCommits(
@@ -148,13 +148,13 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func aliasReachCount(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         aliasID: UUID
     ) async -> Int {
         do {
             return try await KeepTalkingNodesActuator.aliasReachCount(
                 aliasID: aliasID,
-                hostNodeID: kt.config.node
+                hostNodeID: kt.node
             )(kt.database)
         } catch {
             return 0

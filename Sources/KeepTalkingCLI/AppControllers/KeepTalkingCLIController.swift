@@ -131,6 +131,10 @@ final class KeepTalkingCLIController {
     }
 
     func bindCallbacks(to targetClient: KeepTalkingClient) {
+        targetClient.identity.localNodeChanges.observe { [weak targetClient] reason in
+            guard let targetClient else { return }
+            Task { await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(targetClient) }
+        }
         installAgentConfigurationProvider(on: targetClient)
         installMCPHTTPAuthHandler(on: targetClient)
         installACPAuthHandler(on: targetClient)

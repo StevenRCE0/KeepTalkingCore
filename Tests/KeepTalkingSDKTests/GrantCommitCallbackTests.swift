@@ -84,7 +84,7 @@ struct GrantCommitCallbackTests {
             transport: .unavailable
         )
         let recorder = GrantCommitRecorder()
-        client.grantCommits.observe { recorder.record($0) }
+        client.identity.grantCommits.observe { recorder.record($0) }
 
         return Fixture(
             store: store,

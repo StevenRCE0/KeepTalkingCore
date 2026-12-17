@@ -69,22 +69,18 @@ extension KeepTalkingPeerClient {
                 return (nodeID, handle)
             }
         }
-        guard !targets.isEmpty, let client = await deviceClient() else { return }
+        guard !targets.isEmpty, let wakeService else { return }
 
         for (nodeID, handle) in targets {
             do {
-                try await withKeepTalkingClient(client) { kt in
-                    guard let wakeService = kt.wakeService else { return }
-                    let sealed = try await KeepTalkingCryptoActuator.encryptAsymmetricPayload(
-                        try JSONEncoder().encode(payload),
-                        recipientNodeID: nodeID,
-                        purpose: sealPurpose
-                    )(kt)
-                    let outcome = try await wakeService.sendPushWake(kind, handle: handle, payload: sealed)
-                    if !outcome.isAccepted {
-                        self.log(
-                            "\(sealPurpose) push to \(Self.short(nodeID)) refused: \(outcome.status) \(outcome.reason)")
-                    }
+                let sealed = try await KeepTalkingCryptoActuator.encryptAsymmetricPayload(
+                    try JSONEncoder().encode(payload),
+                    recipientNodeID: nodeID,
+                    purpose: sealPurpose
+                )(identity)
+                let outcome = try await wakeService.sendPushWake(kind, handle: handle, payload: sealed)
+                if !outcome.isAccepted {
+                    log("\(sealPurpose) push to \(Self.short(nodeID)) refused: \(outcome.status) \(outcome.reason)")
                 }
             } catch {
                 log("\(sealPurpose) push to \(Self.short(nodeID)) failed: \(error.localizedDescription)")

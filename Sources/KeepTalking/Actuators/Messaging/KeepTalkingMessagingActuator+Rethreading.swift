@@ -321,7 +321,7 @@ extension KeepTalkingMessagingActuator {
         }
 
         if mappingsChanged {
-            kt.signals.mappingChanges.send(())
+            kt.mappingChanges.send(())
         }
         if changed || mappingsChanged {
             kt.signals.threadChanges.send(contextID)

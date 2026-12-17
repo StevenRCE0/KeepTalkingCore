@@ -5,13 +5,13 @@ import MCP
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation
     private static func resolveLocalActionForExecution(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         actionID: UUID
     ) async throws -> KeepTalkingAction {
         guard
             let action = try await KeepTalkingAction.query(on: kt.database)
                 .filter(\.$id, .equal, actionID)
-                .filter(\.$node.$id, .equal, kt.config.node)
+                .filter(\.$node.$id, .equal, kt.node)
                 .first()
         else {
             throw KeepTalkingClientError.actionNotHostedLocally(actionID)

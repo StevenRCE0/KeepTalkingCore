@@ -32,7 +32,6 @@ struct ContextCreationTests {
             .filter(\.$id == contextID)
             .count()
         #expect(count == 1)
-        await store.shutdown()
     }
 
     @Test("a context created with a past modification date keeps it, a future one is clamped to now")
@@ -52,7 +51,6 @@ struct ContextCreationTests {
         )(store.database)
         #expect(clamped.updatedAt >= before)
         #expect(clamped.updatedAt <= Date.now)
-        await store.shutdown()
     }
 
     @Test("concurrent creations of one context let exactly one through")
@@ -81,7 +79,6 @@ struct ContextCreationTests {
                 .count()
             #expect(count == 1)
         }
-        await store.shutdown()
     }
 
     @Test("requiring a context this node does not have names it")
@@ -94,7 +91,6 @@ struct ContextCreationTests {
         } catch KeepTalkingClientError.missingContext(let missing) {
             #expect(missing == contextID)
         }
-        await store.shutdown()
     }
 
     @Test("a secret is never stored for a context the client was not given")
@@ -117,7 +113,6 @@ struct ContextCreationTests {
                 #expect(missing == contextID)
             }
             #expect(try await KeepTalkingNodesActuator.loadGroupChatSecret(for: contextID)(kt) == nil)
-            await store.shutdown()
         }
     }
 }

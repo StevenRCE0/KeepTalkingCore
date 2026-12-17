@@ -4,11 +4,11 @@ import Foundation
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation
     private static func ownedDeviceState(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         for recipientNodeID: UUID
     ) async throws -> KeepTalkingOwnedDeviceState {
         let database = kt.database
-        let selfNodeID = kt.config.node
+        let selfNodeID = kt.node
         let node = try await getCurrentNodeInstance()(kt)
         let revision = KeepTalkingNodeStatus.nextRevision()
 
@@ -141,12 +141,12 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func mergeOwnedDeviceState(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext & KeepTalkingBlobContext,
         _ state: KeepTalkingOwnedDeviceState,
         from senderNodeID: UUID
     ) async throws {
         let database = kt.database
-        let selfNodeID = kt.config.node
+        let selfNodeID = kt.node
         guard state.node.id == senderNodeID, senderNodeID != selfNodeID else { return }
 
         try await mergeDiscoveredNode(state.node, sealed: true)(kt)
@@ -210,13 +210,13 @@ extension KeepTalkingNodesActuator {
 
     @KeepTalkingOperation
     private static func applyOwnedDeviceCommand(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingActionContext,
         _ command: KeepTalkingOwnedDeviceCommand
     ) async throws {
         let database = kt.database
         func requireHosted(_ actionID: UUID) async throws {
             guard let action = try await KeepTalkingAction.find(actionID, on: database),
-                action.$node.id == kt.config.node
+                action.$node.id == kt.node
             else {
                 throw KeepTalkingClientError.actionNotHostedLocally(actionID)
             }

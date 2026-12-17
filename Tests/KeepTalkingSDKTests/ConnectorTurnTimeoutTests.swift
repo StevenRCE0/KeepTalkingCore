@@ -130,7 +130,6 @@ struct ConnectorTurnTimeoutTests {
                 _ = try await task.value
             }
             client.disconnect()
-            await store.shutdown()
         }
     }
 }

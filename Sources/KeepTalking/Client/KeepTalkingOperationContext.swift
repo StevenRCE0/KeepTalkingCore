@@ -30,6 +30,9 @@ public protocol KeepTalkingActionContext: KeepTalkingOperationContext {}
 extension KeepTalkingActionContext {
     public var runtime: KeepTalkingActionRuntime { identity.runtime }
     public var actionRuns: KeepTalkingActionRunPool { identity.actionRuns }
+    var mappingChanges: KeepTalkingSignal<Void> { identity.mappingChanges }
+    var grantCommits: KeepTalkingSignal<[KeepTalkingGrantCommit]> { identity.grantCommits }
+    var localNodeChanges: KeepTalkingSignal<String> { identity.localNodeChanges }
     var agentCoordinator: AgentCoordinator { runtime.agentCoordinator }
     var actionCallCoordinator: ActionCallStateCoordinator { runtime.actionCallCoordinator }
     var mcpManager: MCPManager { runtime.mcpManager }

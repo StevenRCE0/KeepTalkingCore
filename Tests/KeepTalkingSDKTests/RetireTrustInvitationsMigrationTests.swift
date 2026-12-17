@@ -40,6 +40,5 @@ struct RetireTrustInvitationsMigrationTests {
         #expect(
             try await sql.raw("SELECT name FROM sqlite_master WHERE name = 'kt_trust_invitations'").first() == nil
         )
-        await store.shutdown()
     }
 }

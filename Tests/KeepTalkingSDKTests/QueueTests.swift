@@ -64,7 +64,6 @@ struct QueueTests {
         }
         #expect(winners == 1)
         #expect(fixture.identity.queues.ai.current.map(\.state) == [.running])
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("the signal holds each change by the time the operation returns, oldest row first")
@@ -83,7 +82,6 @@ struct QueueTests {
         #expect(queue.current.map(\.id) == [ids[0], ids[2]])
         #expect(
             try await KeepTalkingQueueActuator.finish(ids[1])(fixture.identity) == nil)
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("rows a stopped process left running are waiting again")
@@ -95,7 +93,6 @@ struct QueueTests {
         try await KeepTalkingQueueActuator.recover(
             from: [.running])(fixture.identity)
         #expect(fixture.identity.queues.ai.current.map(\.state) == [.queued])
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("a conversation sends only its own unsent messages")
@@ -117,7 +114,6 @@ struct QueueTests {
         #expect(try await unsent(fixture) == [fixture.messages[0].id])
         second.disconnect()
         await second.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("drains running at once send a message once")
@@ -139,7 +135,6 @@ struct QueueTests {
         #expect(try await unsent(fixture).isEmpty)
         client.disconnect()
         await client.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
     }
 
     /// Refuses the first message, and has the room become ready while that's
@@ -186,7 +181,6 @@ struct QueueTests {
         #expect(try await unsent(fixture).isEmpty)
         client.disconnect()
         await client.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("a drain that fails just as the room becomes ready starts over, with no client open")
@@ -204,7 +198,6 @@ struct QueueTests {
         conversations.close()
         try await Task.sleep(for: .milliseconds(100))
         #expect(try await unsent(fixture).isEmpty)
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("a new message goes out after an older unsent one")
@@ -228,7 +221,6 @@ struct QueueTests {
         #expect(try await unsent(fixture).isEmpty)
         client.disconnect()
         await client.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("a room that stays shut is tried once, not over and over")
@@ -250,6 +242,5 @@ struct QueueTests {
         #expect(attempts.withLockedValue { $0 } == 1)
         #expect(try await unsent(fixture) == [fixture.messages[0].id])
         conversations.close()
-        await fixture.identity.localStore.shutdown()
     }
 }

@@ -30,6 +30,5 @@ struct FindOrCreateTests {
             #expect(rows.count == 1)
             #expect(rows.first.map { Date().timeIntervalSince($0.lastSeenAt) < 60 } == true)
         }
-        await store.shutdown()
     }
 }

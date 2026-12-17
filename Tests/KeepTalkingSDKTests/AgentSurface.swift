@@ -86,7 +86,6 @@ final class AgentSurface {
         // The client's init-time reap may still be querying; the store cannot
         // serve it after shutdown.
         await client.awaitStartupWork()
-        await store.shutdown()
     }
 
     // MARK: - Mounting actions

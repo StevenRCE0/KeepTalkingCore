@@ -4,7 +4,7 @@ import Foundation
 extension KeepTalkingActionsActuator {
     @KeepTalkingOperation
     private static func mergeNodeActions(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         _ actions: [KeepTalkingAdvertisedAction]
     ) async throws {
         let advertisedActions = deduplicatedAndSortedActions(actions)
@@ -22,7 +22,7 @@ extension KeepTalkingActionsActuator {
                     .filter(\.$id, .equal, actionID)
                     .first()
             } catch {
-                let log = kt.onLog
+                let log = kt.runtime.onLog
                 log?(
                     "[node-status] persisted action row unreadable action=\(actionID.uuidString.lowercased()) error=\(error.localizedDescription); sweeping undecodable rows"
                 )
@@ -62,7 +62,7 @@ extension KeepTalkingActionsActuator {
                 continue
             }
 
-            let isLocallyHosted = persistedAction.$node.id == kt.config.node
+            let isLocallyHosted = persistedAction.$node.id == kt.node
 
             let fallbackDescription = Self.fallbackDescription(for: incomingAction)
             let advertisedDescriptor = Self.advertisedDescriptor(for: incomingAction)
@@ -108,15 +108,15 @@ extension KeepTalkingActionsActuator {
 
             try await persistedAction.save(on: kt.database)
 
-            if persistedAction.$node.id == kt.config.node,
+            if persistedAction.$node.id == kt.node,
                 case .mcpBundle = persistedAction.payload
             {
                 try await kt.mcpManager.refreshMCPAction(persistedAction)
-            } else if persistedAction.$node.id == kt.config.node,
+            } else if persistedAction.$node.id == kt.node,
                 case .skill = persistedAction.payload
             {
                 try await kt.skillManager.refreshSkillAction(persistedAction)
-            } else if persistedAction.$node.id == kt.config.node,
+            } else if persistedAction.$node.id == kt.node,
                 case .primitive = persistedAction.payload
             {
                 try await kt.primitiveActionManager.refreshPrimitiveAction(persistedAction)

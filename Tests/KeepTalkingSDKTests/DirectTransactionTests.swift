@@ -42,7 +42,6 @@ struct DirectTransactionTests {
             try await KeepTalkingDirectTransactionActuator
             .unappliedDirectTransactions()(store.database)
         #expect(unapplied.isEmpty)
-        await store.shutdown()
     }
 
     @Test("merge adopts only strictly newer versions, leaves them unapplied, and is idempotent")
@@ -91,7 +90,6 @@ struct DirectTransactionTests {
             try await KeepTalkingDirectTransactionActuator
             .unappliedDirectTransactions()(store.database)
         #expect(unapplied == [membership, newer])
-        await store.shutdown()
     }
 
     @Test("one batch carrying a subject twice keeps the newer row")
@@ -115,7 +113,6 @@ struct DirectTransactionTests {
         #expect(adopted == [high])
         let rows = try await KeepTalkingDirectTransactionActuator.directTransactions()(store.database)
         #expect(rows == [high])
-        await store.shutdown()
     }
 
     @Test("marking applied only lands on the version that was applied")
@@ -146,7 +143,6 @@ struct DirectTransactionTests {
             try await KeepTalkingDirectTransactionActuator
             .unappliedDirectTransactions()(store.database)
         #expect(unapplied.isEmpty)
-        await store.shutdown()
     }
 
     @Test("an edit made after receiving a row from a fast clock still wins")
@@ -167,7 +163,6 @@ struct DirectTransactionTests {
             by: mac
         )(store.database)
         #expect(edit.version > ahead.version)
-        await store.shutdown()
     }
 
     @Test("creating, renaming and leaving a conversation each make the change and record its row")
@@ -201,7 +196,6 @@ struct DirectTransactionTests {
             try await KeepTalkingDirectTransactionActuator
             .unappliedDirectTransactions()(store.database)
         #expect(unapplied.isEmpty)
-        await store.shutdown()
     }
 
     @Test("an owned join lands only while membership is true, named by the synced row")
@@ -253,7 +247,6 @@ struct DirectTransactionTests {
             try await KeepTalkingDirectTransactionActuator
             .unappliedDirectTransactions()(store.database)
         #expect(unapplied.isEmpty)
-        await store.shutdown()
     }
 
     private func line(in contextID: UUID) -> KeepTalkingVoiceTranscriptLine {
@@ -285,7 +278,6 @@ struct DirectTransactionTests {
         try await KeepTalkingContextActuator.recordContextLeave(mine, by: mac)(store.database)
         try await KeepTalkingContextActuator.applyContextLeave(theirs)(store.database)
         #expect(try await transcriptContexts(store) == [kept])
-        await store.shutdown()
     }
 
     @Test("transcript lines of conversations deleted earlier are swept, the rest stay")
@@ -298,7 +290,6 @@ struct DirectTransactionTests {
 
         try await DeleteOrphanTranscriptLinesMigration().prepare(on: store.database)
         #expect(try await transcriptContexts(store) == [kept])
-        await store.shutdown()
     }
 
     @Test("retiring the interim table carries each old leave into a leave row, unless the conversation is held again")
@@ -333,6 +324,5 @@ struct DirectTransactionTests {
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kt_left_contexts'"
         ).first()
         #expect(table == nil)
-        await store.shutdown()
     }
 }

@@ -44,7 +44,6 @@ struct NodeRelationFirstOrCreateTests {
             #expect(Set(ids.compactMap { $0 }).count == 1)
             #expect(try await count(from: a, to: b, on: store.database) == 1)
         }
-        await store.shutdown()
     }
 
     @Test("concurrent firstOrCreates of the self relation leave a single owner row")
@@ -67,7 +66,6 @@ struct NodeRelationFirstOrCreateTests {
             #expect(rows.count == 1)
             #expect(rows.first?.relationship == .owner)
         }
-        await store.shutdown()
     }
 
     @Test("a pair that already holds several rows answers with the strongest, every time")
@@ -90,7 +88,6 @@ struct NodeRelationFirstOrCreateTests {
             #expect(strongest?.id == ensured.id)
         }
         #expect(try await count(from: a, to: b, on: store.database) == 3)
-        await store.shutdown()
     }
 
     @Test("an acceptance filter creates alongside rows it does not accept, once")
@@ -112,7 +109,6 @@ struct NodeRelationFirstOrCreateTests {
         )
         #expect(again.id == created.id)
         #expect(try await count(from: a, to: b, on: store.database) == 2)
-        await store.shutdown()
     }
 
     @Test("firstOrCreate runs inside a caller's transaction without opening another")
@@ -126,6 +122,5 @@ struct NodeRelationFirstOrCreateTests {
         }
         #expect(id != nil)
         #expect(try await count(from: a, to: b, on: store.database) == 1)
-        await store.shutdown()
     }
 }

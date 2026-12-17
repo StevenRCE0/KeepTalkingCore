@@ -11,6 +11,10 @@ public final class KeepTalkingIdentity: Sendable {
     public let blobStore: KeepTalkingBlobStore
     public let queues: KeepTalkingQueues
     public let actionRuns = KeepTalkingActionRunPool()
+    public let grantCommits = KeepTalkingSignal<[KeepTalkingGrantCommit]>()
+    public let mappingChanges = KeepTalkingSignal<Void>()
+    /// Why this device's shared state changed, for whoever tells others.
+    public let localNodeChanges = KeepTalkingSignal<String>()
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
 
     let syncSummaries = KeepTalkingSyncSummaryCache()

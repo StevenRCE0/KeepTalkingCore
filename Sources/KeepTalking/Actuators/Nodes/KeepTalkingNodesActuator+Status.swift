@@ -42,7 +42,7 @@ extension KeepTalkingNodesActuator {
     static func qualifiedNodeStatuses(
         _ kt: any KeepTalkingReceivingContext,
         in context: KeepTalkingContext,
-        from nodes: [KeepTalkingNode]?
+        from nodes: Set<UUID>?
     ) async throws -> [UUID: KeepTalkingNodeStatus] {
         let selfNode = try await requireNode(kt.config.node)(kt)
 
@@ -51,12 +51,7 @@ extension KeepTalkingNodesActuator {
         )
         outgoingRelations = outgoingRelations.filter(\.relationship.isTrustedOrOwner)
 
-        let scopedNodeIDs = Set((nodes ?? []).compactMap(\.id))
-        if !scopedNodeIDs.isEmpty {
-            outgoingRelations = outgoingRelations.filter { outgoingRelation in
-                scopedNodeIDs.contains(outgoingRelation.$to.id)
-            }
-        }
+        if let nodes { outgoingRelations = outgoingRelations.filter { nodes.contains($0.$to.id) } }
 
         let ownedNodeIDs = Set(outgoingRelations.filter { $0.relationship == .owner }.map(\.$to.id))
         let recipientNodeIDs = Set(outgoingRelations.map(\.$to.id))
@@ -77,16 +72,16 @@ extension KeepTalkingNodesActuator {
     }
 
     @KeepTalkingOperation
-    private static func getCurrentNodeInstance(_ kt: any KeepTalkingReceivingContext) async throws -> KeepTalkingNode {
+    private static func getCurrentNodeInstance(_ kt: any KeepTalkingOperationContext) async throws -> KeepTalkingNode {
         try await KeepTalkingNode.findOrCreate(
-            kt.config.node,
+            kt.node,
             on: kt.database
         )
     }
 
     @KeepTalkingOperation
     private static func requireNode(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         _ nodeID: UUID
     ) async throws -> KeepTalkingNode {
         guard let node = try await KeepTalkingNode.find(nodeID, on: kt.database) else {
@@ -118,11 +113,11 @@ extension KeepTalkingNodesActuator {
     /// who it says: a plain node record could carry anyone's id.
     @KeepTalkingOperation
     private static func mergeDiscoveredNode(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingOperationContext,
         _ incoming: KeepTalkingNode,
         sealed: Bool = false
     ) async throws {
-        guard let incomingNodeID = incoming.id, incomingNodeID != kt.config.node else {
+        guard let incomingNodeID = incoming.id, incomingNodeID != kt.node else {
             return
         }
 
@@ -153,7 +148,7 @@ extension KeepTalkingNodesActuator {
 
     /// The user's global alias look for each action, by action.
     static func ownActionAppearances(
-        _ kt: any KeepTalkingReceivingContext
+        _ kt: any KeepTalkingOperationContext
     ) async throws -> [UUID: KeepTalkingMappingAppearance] {
         let rows = try await KeepTalkingMapping.query(on: kt.database)
             .filter(\.$kind, .equal, .alias)
@@ -171,7 +166,7 @@ extension KeepTalkingNodesActuator {
     }
 
     static func advertisedAction(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         from action: KeepTalkingAction,
         appearance: KeepTalkingMappingAppearance? = nil,
         recipient: KeepTalkingNode? = nil,
@@ -203,7 +198,7 @@ extension KeepTalkingNodesActuator {
     }
 
     static func advertisedAction(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         from action: KeepTalkingAction,
         appearance: KeepTalkingMappingAppearance?,
         grantScope: KeepTalkingActionScope?,
@@ -320,7 +315,7 @@ extension KeepTalkingNodesActuator {
     }
 
     private static func pluginSessionAvailability(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext,
         _ bundle: KeepTalkingPluginBundle
     ) async -> KeepTalkingAdvertisedActionAvailability {
         #if os(macOS)
@@ -331,24 +326,29 @@ extension KeepTalkingNodesActuator {
         #endif
     }
 
+    /// Something about this device that others see has changed. Its owner's
+    /// devices hear it directly, everyone else through the followed
+    /// conversations.
+    @KeepTalkingOperation(.public)
+    private static func announceLocalNodeState(_ kt: any KeepTalkingActionContext, reason: String) {
+        kt.runtime.direct?.localStateChanged()
+        kt.localNodeChanges.send(reason)
+    }
+
+    /// Tells `nodes`, or everyone online here, about this device.
     @KeepTalkingOperation(.public)
     private static func broadcastLocalNodeState(
         _ kt: any KeepTalkingReceivingContext,
-        reason: String
+        reason: String,
+        to nodes: Set<UUID>? = nil
     ) async {
-        kt.runtime.direct?.localStateChanged()
         do {
-            let currentContext = try await KeepTalkingContextActuator.requireContext(
-                kt.config.contextID
-            )(kt.database)
-
+            let context = try await KeepTalkingContextActuator.requireContext(kt.contextID)(kt.database)
             try await announceCurrentNode()(kt)
-            try await broadcastCurrentNodeStatus(in: currentContext)(kt)
+            try await broadcastCurrentNodeStatus(in: context, to: nodes)(kt)
             kt.debug("node state broadcast complete reason=\(reason)")
         } catch {
-            kt.debug(
-                "node state broadcast failed reason=\(reason) error=\(error.localizedDescription)"
-            )
+            kt.debug("node state broadcast failed reason=\(reason) error=\(error.localizedDescription)")
         }
     }
 

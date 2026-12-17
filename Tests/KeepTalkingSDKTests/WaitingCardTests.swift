@@ -59,7 +59,6 @@ struct WaitingCardTests {
         #expect(try await state(of: awaited, on: fixture.identity) == .pending)
         #expect(try await state(of: stale, on: fixture.identity) == .cancelled)
         await client.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
     }
 
     /// What the waiting turn hears when the card's time is up.
@@ -81,7 +80,6 @@ struct WaitingCardTests {
         let answer = try await waiting.value.state
         let stored = try await state(of: card, on: fixture.identity)
         await client.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
         return (answer, stored)
     }
 
@@ -120,7 +118,6 @@ struct WaitingCardTests {
         #expect(await !KeepTalkingOrchestrationActuator.settleCard(client, id, as: .cancelled))
         #expect(try await state(of: card, on: fixture.identity) == .fulfilled)
         await client.awaitStartupWork()
-        await fixture.identity.localStore.shutdown()
     }
 
     @Test("a card something else closed still ends its turn")

@@ -145,7 +145,6 @@ extension ThreadSemanticDocumentTests {
         #expect(text.contains("inside one"))
         #expect(text.contains("inside two"))
         #expect(!text.contains("outside"))
-        await store.shutdown()
     }
 
     @Test("a thread past the budget keeps its newest rows across pages")
@@ -181,6 +180,5 @@ extension ThreadSemanticDocumentTests {
         }
         #expect(kept == kept.sorted())
         #expect(kept.count > 1)
-        await store.shutdown()
     }
 }

@@ -30,6 +30,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
     private let openClient: @Sendable (UUID) async throws -> Void
     private let state = NIOLockedValueBox(State())
     private let periodicSync = NIOLockedValueBox<Task<Void, Never>?>(nil)
+    private let localNodeChanges = NIOLockedValueBox<KeepTalkingSignalSubscription?>(nil)
 
     private static let syncInterval: Duration = .seconds(5 * 60)
 
@@ -55,6 +56,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
     private struct State {
         var rooms: [UUID: Room] = [:]
         var isClosed = false
+        var isAnnouncing = false
     }
 
     /// `openClient` connects a client to a conversation that needs one.
@@ -68,6 +70,8 @@ public final class KeepTalkingFollowedConversations: Sendable {
         upstream = transport
         makeConfig = config
         self.openClient = openClient
+        let subscription = identity.localNodeChanges.observe { [weak self] in self?.announceLocalNode($0) }
+        localNodeChanges.withLockedValue { $0 = subscription }
     }
 
     /// For the clients of these conversations.
@@ -93,6 +97,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
     /// Leaves every room, for good.
     public func close() {
         periodicSync.withLockedValue { $0?.cancel() }
+        localNodeChanges.withLockedValue { $0?.cancel() }
         let contextIDs = state.withLockedValue { state in
             state.isClosed = true
             return Array(state.rooms.keys)
@@ -283,6 +288,30 @@ public final class KeepTalkingFollowedConversations: Sendable {
                 signals.log.send(
                     "[client \(contextID.uuidString.prefix(8))] not opened for \(envelope.kind.rawValue): \(error.localizedDescription)"
                 )
+            }
+        }
+    }
+
+    /// Tells every conversation somebody is online in. Whoever comes online
+    /// later is greeted then.
+    private func announceLocalNode(_ reason: String) {
+        let isFirst = state.withLockedValue { state in
+            defer { state.isAnnouncing = true }
+            return !state.isAnnouncing
+        }
+        guard isFirst else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(300))
+            let backgrounds = state.withLockedValue { state in
+                state.isAnnouncing = false
+                return state.rooms.values
+                    .filter { !$0.presence.online.subtracting([identity.node]).isEmpty }
+                    .map(\.background)
+            }
+            for background in backgrounds {
+                await withKeepTalkingClient(background, lane: .background) { kt in
+                    await KeepTalkingNodesActuator.broadcastLocalNodeState(reason: reason)(kt)
+                }
             }
         }
     }

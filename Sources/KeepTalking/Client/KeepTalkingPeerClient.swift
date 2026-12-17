@@ -38,7 +38,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     }
 
     typealias Host = KeepTalkingIrohDirectHost
-    public typealias Executor = @Sendable (_ contextID: UUID?) async -> KeepTalkingClient?
+    public typealias Executor = @Sendable (_ contextID: UUID) async -> KeepTalkingClient?
 
     static let noContext = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 
@@ -52,6 +52,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     private let transport: KeepTalkingTransport
     private let configuration: Host.Configuration
     private let executor: Executor
+    let wakeService: KeepTalkingWakeService?
     let state = NIOLockedValueBox(State())
     private let recentLines = NIOLockedValueBox<[String]>([])
     let transactionDigestResults = KeepTalkingSyncResponseRegistry<KeepTalkingDirectTransactionDigestResult>()
@@ -81,12 +82,14 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         identity: KeepTalkingIdentity,
         transport: KeepTalkingTransport,
         configuration: Host.Configuration,
+        wakeService: KeepTalkingWakeService? = nil,
         executor: @escaping Executor
     ) {
         self.identity = identity
         self.transport = transport
         self.configuration = configuration
         runtime = identity.runtime
+        self.wakeService = wakeService
         self.executor = executor
     }
 
@@ -94,12 +97,14 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         identity: KeepTalkingIdentity,
         transport: KeepTalkingTransport,
         relayURL: String?,
+        wakeService: KeepTalkingWakeService?,
         executor: @escaping Executor
     ) {
         self.init(
             identity: identity,
             transport: transport,
             configuration: .init(relayURL: relayURL),
+            wakeService: wakeService,
             executor: executor
         )
     }
@@ -386,32 +391,15 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
 
     // MARK: - Actions
 
-    func deviceClient() async -> KeepTalkingClient? {
-        await executor(nil)
-    }
-
+    /// Nil for a conversation this device doesn't hold.
     func executor(for contextID: UUID) async -> KeepTalkingClient? {
-        guard contextID != Self.noContext else { return await executor(nil) }
         guard (try? await KeepTalkingContext.find(contextID, on: localStore.database)) != nil else { return nil }
 
         return await executor(contextID)
     }
 
     private func answerCatalog(_ request: KeepTalkingActionCatalogRequest) async -> KeepTalkingActionCatalogResult {
-        guard let client = await executor(for: request.contextID) else {
-            return KeepTalkingActionCatalogResult(
-                requestID: request.id,
-                contextID: request.contextID,
-                callerNodeID: request.callerNodeID,
-                targetNodeID: request.targetNodeID,
-                isError: true,
-                errorMessage: KeepTalkingPeerClientError.noExecutor.localizedDescription
-            )
-        }
-
-        return await withKeepTalkingClient(client) { kt in
-            await KeepTalkingActionsActuator.answerDirectActionCatalogRequest(request)(kt)
-        }
+        await KeepTalkingActionsActuator.answerDirectActionCatalogRequest(request)(identity)
     }
 
     private func runIncomingCall(_ request: KeepTalkingActionCallRequest, from nodeID: UUID) async {

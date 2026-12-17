@@ -142,9 +142,7 @@ struct BlobClaimTests {
         do {
             try await body(localStore.database, KeepTalkingBlobStore(baseURL: baseURL))
         } catch {
-            await localStore.shutdown()
             throw error
         }
-        await localStore.shutdown()
     }
 }

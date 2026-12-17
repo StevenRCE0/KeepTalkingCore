@@ -27,7 +27,6 @@ struct IDProjectionTests {
 
         #expect(Set(projected) == Set(ids))
         #expect(projected.count == ids.count)
-        await store.shutdown()
     }
 
     @Test("an empty table projects nothing rather than failing")
@@ -36,7 +35,6 @@ struct IDProjectionTests {
         let projected = try await KeepTalkingMessagingActuator.allIDs(
             of: KeepTalkingNode.self)(store.database)
         #expect(projected.isEmpty)
-        await store.shutdown()
     }
 
     @Test("the projection agrees with a full load")
@@ -52,7 +50,6 @@ struct IDProjectionTests {
 
         // Same answer, without decoding the rows to get it.
         #expect(Set(projected) == Set(loaded))
-        await store.shutdown()
     }
 
     @Test("it is generic over models, not just nodes")
@@ -65,7 +62,6 @@ struct IDProjectionTests {
             of: KeepTalkingContext.self)(store.database)
 
         #expect(projected == [contextID])
-        await store.shutdown()
     }
 
     @Test("knownNodeIDs sees the nodes this client can resolve against")
@@ -91,6 +87,5 @@ struct IDProjectionTests {
         #expect(
             UUIDFriendlyName.resolve(peerID.friendlyNameToken, among: known)
                 == .resolved(peerID))
-        await store.shutdown()
     }
 }

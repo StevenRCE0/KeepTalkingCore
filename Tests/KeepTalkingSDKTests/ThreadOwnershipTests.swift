@@ -31,7 +31,6 @@ struct ThreadOwnershipTests {
                 try await KeepTalkingMessagingActuator.owningThread(for: messages[5].id!, in: contextID)(kt)?.id
                     == main.id)
             #expect(try await KeepTalkingMessagingActuator.owningThread(for: UUID(), in: contextID)(kt) == nil)
-            await store.shutdown()
         }
     }
 
@@ -43,7 +42,6 @@ struct ThreadOwnershipTests {
             #expect(
                 try await KeepTalkingMessagingActuator.setChitterChatter(
                     messageID: messages[0].id!, in: contextID, marked: true)(kt) == false)
-            await store.shutdown()
         }
     }
 
@@ -68,7 +66,6 @@ struct ThreadOwnershipTests {
             await changes.waitForCount(3)
 
             #expect(changes.snapshot == [contextID, contextID, contextID])
-            await store.shutdown()
         }
     }
 

@@ -11,7 +11,6 @@ struct ActivityReportingDatabaseTests {
         let store = try await KeepTalkingInMemoryStore.make()
         #expect(store.database is any SQLDatabase)
         #expect(store.database is ActivityReportingDatabase)
-        await store.shutdown()
     }
 
     @Test("a row fetched, deleted and saved again keeps every column")
@@ -39,7 +38,6 @@ struct ActivityReportingDatabaseTests {
         let restored = try #require(try await KeepTalkingContext.find(id, on: database))
         #expect(restored.updatedAt == updatedAt)
         #expect(restored.consumedMarks == [mark])
-        await store.shutdown()
     }
 
     @Test("a transaction with several queries flips activity exactly twice")
@@ -55,7 +53,6 @@ struct ActivityReportingDatabaseTests {
 
         #expect(activity.flips.snapshot == [true, false])
         #expect(!activity.isBusy)
-        await store.shutdown()
     }
 
     @Test("raw SQL through the wrapper is counted")
@@ -68,7 +65,6 @@ struct ActivityReportingDatabaseTests {
         #expect(rows.count == 1)
         #expect(activity.flips.snapshot == [true, false])
         #expect(!activity.isBusy)
-        await store.shutdown()
     }
 
     /// The store's database re-wrapped over a private gate and counter, so

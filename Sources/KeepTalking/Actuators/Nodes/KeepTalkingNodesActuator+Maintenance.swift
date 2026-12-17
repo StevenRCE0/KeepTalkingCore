@@ -102,7 +102,8 @@ extension KeepTalkingNodesActuator {
             }
         }
         await broadcastLocalNodeState(
-            reason: "online " + nodes.map { String($0.uuidString.prefix(8)) }.sorted().joined(separator: ",")
+            reason: "online " + nodes.map { String($0.uuidString.prefix(8)) }.sorted().joined(separator: ","),
+            to: nodes
         )(kt)
     }
 

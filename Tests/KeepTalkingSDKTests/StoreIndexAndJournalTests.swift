@@ -17,7 +17,6 @@ struct StoreIndexAndJournalTests {
                 .map { try $0.decode(column: "name", as: String.self) }
             #expect(names.contains(index.name), "\(index.name) missing on \(index.table)")
         }
-        await store.shutdown()
     }
 
     @Test("a context range count is answered from the covering index")
@@ -37,7 +36,6 @@ struct StoreIndexAndJournalTests {
         .joined(separator: "\n")
 
         #expect(plan.contains("USING COVERING INDEX kt_context_messages_context_timestamp_id"), Comment(rawValue: plan))
-        await store.shutdown()
     }
 
     @Test("a keyed page and a thread count seek the index to their cuts")
@@ -67,7 +65,6 @@ struct StoreIndexAndJournalTests {
                 Comment(rawValue: plan))
             #expect(!plan.contains("TEMP B-TREE"), Comment(rawValue: plan))
         }
-        await store.shutdown()
     }
 
     @Test("a file store switches to WAL once and stays there when reopened")
@@ -98,6 +95,5 @@ struct StoreIndexAndJournalTests {
 
         let store = try await KeepTalkingModelStore.make(databaseURL: url, journal: .unchanged)
         #expect(try await store.journalMode() == "delete")
-        await store.shutdown()
     }
 }

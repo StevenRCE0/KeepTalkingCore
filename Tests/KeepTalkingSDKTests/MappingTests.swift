@@ -204,7 +204,6 @@ struct MappingTests {
             )(client.localStore.database).first?.appearance == appearance
         )
 
-        await localStore.shutdown()
     }
 
     @Test("actions use the existing mapping tag model")

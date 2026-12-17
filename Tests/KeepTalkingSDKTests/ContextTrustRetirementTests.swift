@@ -146,7 +146,6 @@ struct ContextTrustRetirementTests {
         #expect(expected.contains { $0.2.contains(true) } && expected.contains { $0.2.contains(false) })
         let waiting = Set(try await KeepTalkingPeerIntent.query(on: database).all().map(\.nodeID))
         #expect(waiting == Set(expected.filter { $0.3 == .seen }.compactMap(\.0.id)))
-        await fixture.store.shutdown()
     }
 
     @Test("a grant staged for a seen node starts working in its context once the node is trusted")
@@ -174,7 +173,6 @@ struct ContextTrustRetirementTests {
         relation.relationship = .trusted
         try await relation.save(on: fixture.store.database)
         #expect(try await fixture.access(guest, action) == [false, true, false])
-        await fixture.store.shutdown()
     }
 
     @Test("removing a node from one context keeps its grants in the others")
@@ -213,7 +211,6 @@ struct ContextTrustRetirementTests {
         #expect(try await fixture.access(guest, everywhere) == [false, true, true])
         #expect(try await fixture.access(guest, listed) == [false, true, false])
         #expect(try await fixture.access(guest, only) == [false, false, false])
-        await fixture.store.shutdown()
     }
 
     @Test("a peer learns whether a grant covers every context or only the one the status came from")
@@ -280,7 +277,6 @@ struct ContextTrustRetirementTests {
         )(host.store.database)
         try await deliver()
         #expect(try await reaches(everywhere) == [false])
-        await host.store.shutdown()
         await received.shutdown()
     }
 }

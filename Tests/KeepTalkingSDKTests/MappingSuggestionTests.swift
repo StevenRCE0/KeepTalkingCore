@@ -307,10 +307,8 @@ struct MappingSuggestionTests {
         do {
             try await body(localStore.database, KeepTalkingBlobStore(baseURL: baseURL))
         } catch {
-            await localStore.shutdown()
             throw error
         }
-        await localStore.shutdown()
     }
 
     private func makeNode(on database: any Database) async throws -> UUID {

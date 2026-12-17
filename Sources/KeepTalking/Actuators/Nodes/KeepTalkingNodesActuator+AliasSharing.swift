@@ -61,33 +61,44 @@ extension KeepTalkingNodesActuator {
     ) async throws {
         var alias = alias
         alias.contextID = kt.config.contextID
-        try await receiveSharedAlias(kt, alias, from: nodeID)
+        if try await receiveSharedAlias(kt, alias, from: nodeID) { await requestAvatar(of: alias)(kt) }
     }
 
     @KeepTalkingOperation
-    private static func receiveGlobalAlias(
+    private static func requestAvatar(
         _ kt: any KeepTalkingReceivingContext,
+        of alias: KeepTalkingSharedAlias
+    ) async {
+        guard let blobIDs = alias.appearance?.blobIDs, !blobIDs.isEmpty else { return }
+        await KeepTalkingTransferActuator.requestBlobsIfMissing(blobIDs, in: kt.config.contextID)(kt)
+    }
+
+    /// False when it changed nothing.
+    @discardableResult
+    @KeepTalkingOperation
+    private static func receiveGlobalAlias(
+        _ kt: any KeepTalkingActionContext & KeepTalkingBlobContext,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
-    ) async throws {
+    ) async throws -> Bool {
         let trusted = try await KeepTalkingNodeRelation.query(on: kt.database)
-            .filter(\.$from.$id == kt.config.node)
+            .filter(\.$from.$id == kt.node)
             .filter(\.$to.$id == nodeID)
             .all()
             .contains { $0.relationship.isTrustedOrOwner }
-        guard trusted else { return }
+        guard trusted else { return false }
         var alias = alias
         alias.contextID = nil
-        try await receiveSharedAlias(kt, alias, from: nodeID)
+        return try await receiveSharedAlias(kt, alias, from: nodeID)
     }
 
     private static func receiveSharedAlias(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingActionContext & KeepTalkingBlobContext,
         _ alias: KeepTalkingSharedAlias,
         from nodeID: UUID
-    ) async throws {
+    ) async throws -> Bool {
         let database = kt.database
-        guard nodeID != kt.config.node else { return }
+        guard nodeID != kt.node else { return false }
         try await KeepTalkingNode.findOrCreate(nodeID, on: database)
         if let contextID = alias.contextID {
             _ = try await KeepTalkingContextActuator.requireContext(contextID)(database)
@@ -98,14 +109,9 @@ extension KeepTalkingNodesActuator {
                 from: nodeID,
                 blobStore: kt.blobStore
             )(database)
-        else { return }
-        kt.signals.mappingChanges.send(())
-        if let blobIDs = alias.appearance?.blobIDs, !blobIDs.isEmpty {
-            await KeepTalkingTransferActuator.requestBlobsIfMissing(
-                blobIDs,
-                in: kt.config.contextID
-            )(kt)
-        }
+        else { return false }
+        kt.mappingChanges.send(())
+        return true
     }
 
     /// The avatars of suggestions kept here — shared in this context, or
