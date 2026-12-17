@@ -75,7 +75,7 @@ extension KeepTalkingOrchestrationActuator {
             state: state
         )
         try? await message.save(on: kt.database)
-        await KeepTalkingExecutionQueueActuator.follow(card: message)(kt)
+        kt.actionRuns.follow(message)
         kt.signals.envelopes.send(message)
         if tellRoom { try? KeepTalkingTransferActuator.sendEnvelope(message)(kt) }
     }
@@ -384,7 +384,7 @@ extension KeepTalkingOrchestrationActuator {
             agentTurnID: agentTurnID
         )
         try await continuationMessage.save(on: kt.database)
-        await KeepTalkingExecutionQueueActuator.follow(card: continuationMessage)(kt)
+        kt.actionRuns.follow(continuationMessage)
         let continuationID = try continuationMessage.requireID()
         try KeepTalkingTransferActuator.sendEnvelope(continuationMessage)(kt)
         Task {

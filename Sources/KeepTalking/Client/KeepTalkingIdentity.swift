@@ -10,6 +10,7 @@ public final class KeepTalkingIdentity: Sendable {
     public let keychain: any KeepTalkingKeychainStore
     public let blobStore: KeepTalkingBlobStore
     public let queues: KeepTalkingQueues
+    public let actionRuns = KeepTalkingActionRunPool()
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
 
     let syncSummaries = KeepTalkingSyncSummaryCache()

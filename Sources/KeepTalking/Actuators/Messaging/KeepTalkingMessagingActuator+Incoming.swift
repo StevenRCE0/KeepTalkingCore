@@ -59,7 +59,7 @@ extension KeepTalkingMessagingActuator {
         )(kt.database)
         for message in messages {
             guard case .agentTurnContinuation(_, _, _, _, _, .pending) = message.type else { continue }
-            await KeepTalkingExecutionQueueActuator.follow(card: message)(kt)
+            kt.actionRuns.follow(message)
         }
         return applied
     }

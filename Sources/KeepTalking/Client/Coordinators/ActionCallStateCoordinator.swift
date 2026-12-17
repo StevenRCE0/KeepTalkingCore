@@ -23,6 +23,7 @@ final class ActionCallStateCoordinator: Sendable {
         var pendingResults: [UUID: CheckedContinuation<KeepTalkingActionCallResult, Error>] = [:]
         var receivedResults = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
         var inFlightIncoming: [UUID: Task<KeepTalkingActionCallResult, Never>] = [:]
+        var inFlightLocal: [UUID: Task<KeepTalkingActionCallResult, Never>] = [:]
         var completedIncoming = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
         var incomingCallers: [UUID: UUID] = [:]
         var cancelledBeforeArrival = BoundedMap<UUID, UUID>(capacity: 256)
@@ -211,8 +212,29 @@ final class ActionCallStateCoordinator: Sendable {
     }
 
     /// The host's own stop: no caller to check.
-    func stopIncoming(requestID: UUID) {
-        state.withLockedValue { $0.inFlightIncoming[requestID] }?.cancel()
+    func stop(requestID: UUID) {
+        state.withLockedValue { $0.inFlightIncoming[requestID] ?? $0.inFlightLocal[requestID] }?.cancel()
+    }
+
+    /// Runs a call of this device's own agent where `stop` can reach it without
+    /// stopping the agent.
+    func runLocal(
+        _ request: KeepTalkingActionCallRequest,
+        operation: @escaping @Sendable () async -> KeepTalkingActionCallResult
+    ) async -> KeepTalkingActionCallResult {
+        let task = state.withLockedValue { state in
+            let task = Task { await operation() }
+            state.inFlightLocal[request.id] = task
+            return task
+        }
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        _ = state.withLockedValue { $0.inFlightLocal.removeValue(forKey: request.id) }
+        let wasStopped = result.isError && task.isCancelled && !Task.isCancelled
+        return wasStopped ? KeepTalkingActionsActuator.actionCallCancelledResult(request) : result
     }
 
     // MARK: - Incoming approval

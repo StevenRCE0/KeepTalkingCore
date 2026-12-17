@@ -295,13 +295,16 @@ never appears here; its outcome is reported through
 
 What is waiting or running belongs to the identity, not to a client, and lives in the
 database. ``KeepTalkingQueues`` on ``KeepTalkingIdentity/queues`` has a state signal per
-table, republished after every change:
+table, republished after every change. The AI queue has a ``KeepTalkingAgentRunSnapshot``
+per prompt.
 
-- the AI queue — ``KeepTalkingAgentRunSnapshot`` per prompt;
-- the execution queue — a ``KeepTalkingExecutionQueueEntry/Snapshot`` per action call this
-  device runs or waits for, kept for ``KeepTalkingExecutionQueueActuator/keepsEnded`` after
-  it ends. ``KeepTalkingPeerSignals/ownedDeviceExecutions`` has the same for the user's other
-  devices.
+## Action runs
+
+The action calls in use aren't a queue and never reach the database.
+``KeepTalkingActionRunPool`` on ``KeepTalkingIdentity/actionRuns`` holds a
+``KeepTalkingActionRun`` per call this device runs or waits for, until
+``KeepTalkingActionRunPool/keepsEnded`` after it ends.
+``KeepTalkingPeerSignals/ownedDeviceActionRuns`` has the same for the user's other devices.
 
 ## Conversations without a client
 
@@ -389,7 +392,8 @@ handed the same sink at init, so nothing has to be forwarded by hand.
 
 - ``KeepTalkingQueues``
 - ``KeepTalkingAgentRunSnapshot``
-- ``KeepTalkingExecutionQueueEntry``
+- ``KeepTalkingActionRunPool``
+- ``KeepTalkingActionRun``
 
 ### Threads, mappings, and notes
 

@@ -52,10 +52,11 @@ extension KeepTalkingActionsActuator {
         for request: KeepTalkingActionCallRequest,
         operation: () async throws -> KeepTalkingActionCallResult
     ) async rethrows -> KeepTalkingActionCallResult {
+        kt.actionRuns.begin(request)
+        defer { kt.actionRuns.end(request.id) }
         kt.signals.actionCallActivities.send(.init(request: request, phase: .began))
         do {
-            let result = try await KeepTalkingExecutionQueueActuator.whileExecuting(
-                kt, request, operation: operation)
+            let result = try await operation()
             kt.signals.actionCallActivities.send(
                 .init(
                     request: request,

@@ -31,6 +31,15 @@ extension KeepTalkingActionsActuator {
             result[entry.key] = entry.value.stringValue ?? entry.value.description
         }
     }
+
+    static func clipped(_ parameters: [String: String]) -> [String: String] {
+        parameters.mapValues {
+            $0.clipped(
+                toUTF8Bytes: ToolOutputBudget.contextBytes,
+                hint: "The full output went to the agent only."
+            )
+        }
+    }
 }
 
 extension KeepTalkingActionsActuator {
@@ -43,14 +52,8 @@ extension KeepTalkingActionsActuator {
         for peerNodeID: UUID?
     ) async -> Data? {
         guard !parameters.isEmpty else { return nil }
-        let clipped = parameters.mapValues {
-            $0.clipped(
-                toUTF8Bytes: ToolOutputBudget.contextBytes,
-                hint: "The full output went to the agent only."
-            )
-        }
         do {
-            let encoded = try JSONEncoder().encode(clipped)
+            let encoded = try JSONEncoder().encode(clipped(parameters))
             let envelope = try await KeepTalkingCryptoActuator.encryptAsymmetricPayload(
                 encoded,
                 recipientNodeID: peerNodeID ?? kt.config.node,

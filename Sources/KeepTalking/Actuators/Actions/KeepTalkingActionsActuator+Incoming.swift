@@ -271,12 +271,14 @@ extension KeepTalkingActionsActuator {
             kt.onLog?(
                 "[action-call/request] executing locally request=\(requestID) action=\(actionID)"
             )
-            let result = await executeActionCallRequest(
-                request,
-                context: context,
-                assistantPublisher: assistantPublisher,
-                toolHintPublisher: toolHintPublisher
-            )(kt)
+            let result = await kt.actionCallCoordinator.runLocal(request) { [kt] in
+                await executeActionCallRequest(
+                    request,
+                    context: context,
+                    assistantPublisher: assistantPublisher,
+                    toolHintPublisher: toolHintPublisher
+                )(kt)
+            }
             await runPrimitiveActionPostResultHookIfNeeded(
                 actionID: call.action,
                 call: call,

@@ -20,6 +20,12 @@ extension KeepTalkingActionsActuator {
         )
     }
 
+    /// Stops a call running on this device, whoever asked for it.
+    @KeepTalkingOperation(.public)
+    private static func stopActionRun(_ kt: any KeepTalkingActionContext, _ requestID: UUID) {
+        kt.actionCallCoordinator.stop(requestID: requestID)
+    }
+
     @KeepTalkingOperation
     private static func handleIncomingCancelRequest(
         _ kt: KeepTalkingClient,

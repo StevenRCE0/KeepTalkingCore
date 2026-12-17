@@ -70,10 +70,10 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         var ownedStates: [UUID: KeepTalkingOwnedDeviceState] = [:]
         var ownedStatePending = false
         var deviceWakeHandles: [KeepTalkingPushWakeHandle] = []
-        var executionsSubscription: KeepTalkingSignalSubscription?
-        var executionsPending = false
-        var sharedExecutions: [KeepTalkingExecutionQueueEntry.Snapshot] = []
-        var executionRevisions: [UUID: UInt64] = [:]
+        var actionRunsSubscription: KeepTalkingSignalSubscription?
+        var actionRunsPending = false
+        var sharedActionRuns: [KeepTalkingActionRun] = []
+        var actionRunRevisions: [UUID: UInt64] = [:]
         var stopped = false
     }
 
@@ -133,7 +133,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             }
             try await host.start()
             runtime.attach(self)
-            shareExecutions()
+            shareActionRuns()
             try await reloadPeers()
             await seedTransactions()
             await processUnappliedTransactions()
@@ -160,8 +160,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         waiters.forEach { $0.resume(throwing: KeepTalkingPeerClientError.stopped) }
         runtime.detach(self)
         state.withLockedValue { state in
-            defer { state.executionsSubscription = nil }
-            return state.executionsSubscription
+            defer { state.actionRunsSubscription = nil }
+            return state.actionRunsSubscription
         }?.cancel()
         runtime.actionCallCoordinator.failAllPending(error: KeepTalkingPeerClientError.stopped)
         transactionDigestResults.close(error: KeepTalkingPeerClientError.stopped)
@@ -169,7 +169,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         manageResults.close(error: KeepTalkingPeerClientError.stopped)
         approvalResults.close(error: KeepTalkingPeerClientError.stopped)
         signals.ownedDeviceStates.send([:])
-        dropExecutions(exceptFrom: [])
+        dropActionRuns(exceptFrom: [])
         events?.cancel()
         for task in work {
             task.cancel()
@@ -288,7 +288,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             case .trusted(let nodeID, let path):
                 log("\(Self.short(nodeID)) trusted via \(path.rawValue)")
                 spawn { client in
-                    client.sendExecutions(to: nodeID)
+                    client.sendActionRuns(to: nodeID)
                     await client.sendOwnedState(to: nodeID)
                     await client.syncTransactions(with: nodeID)
                     await client.processUnappliedTransactions()
@@ -376,7 +376,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             case let manage as KeepTalkingOwnedDeviceManageEnvelope:
                 spawn { await $0.receiveOwnedManage(manage, from: nodeID) }
             case let executions as KeepTalkingOwnedDeviceExecutions:
-                receiveExecutions(executions, from: nodeID)
+                receiveActionRuns(executions, from: nodeID)
             case let approval as KeepTalkingOwnedApprovalEnvelope:
                 spawn { await $0.receiveOwnedApproval(approval, from: nodeID) }
             default:
@@ -514,7 +514,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     private func publishOnline(_ host: Host) {
         let online = Set(host.snapshot().filter { $0.phase == .trusted || $0.sfuPhase == .trusted }.map(\.nodeID))
         _ = signals.onlinePeerNodeIDs.send(ifChanged: online)
-        dropExecutions(exceptFrom: online)
+        dropActionRuns(exceptFrom: online)
     }
 
     func spawn(_ operation: @escaping @Sendable (KeepTalkingPeerClient) async -> Void) {

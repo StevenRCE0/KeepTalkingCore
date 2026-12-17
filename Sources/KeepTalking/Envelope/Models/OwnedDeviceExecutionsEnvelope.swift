@@ -4,7 +4,7 @@ import Foundation
 /// devices.
 public struct KeepTalkingOwnedDeviceExecutions: Codable, Sendable, Equatable {
     public let revision: UInt64
-    public let executions: [KeepTalkingExecutionQueueEntry.Snapshot]
+    public let executions: [KeepTalkingActionRun]
 }
 
 extension KeepTalkingOwnedDeviceExecutions: KeepTalkingEnvelope {

@@ -304,7 +304,7 @@ extension KeepTalkingMessagingActuator {
                 state: newState
             )
             try? await existing.save(on: kt.database)
-            await KeepTalkingExecutionQueueActuator.follow(card: existing)(kt)
+            kt.actionRuns.follow(existing)
             kt.signals.envelopes.send(existing)
         }
     }

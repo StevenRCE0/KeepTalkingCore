@@ -103,11 +103,11 @@ public final class KeepTalkingAIQueueEntry: KeepTalkingQueueEntry, @unchecked Se
 
     /// Nil for plain messages, which wait their turn but aren't agent runs. One that failed shows, to be retried.
     public var snapshot: KeepTalkingAgentRunSnapshot? {
-        guard kind != .message || state == .failed, state != .finished, let id else { return nil }
+        guard kind != .message || state == .failed, let id else { return nil }
         let runState: KeepTalkingAgentRunSnapshot.State =
             switch state {
-                case .waiting, .waitingForApproval, .interrupted: .queued
-                case .running, .finished: .running
+                case .waiting, .interrupted: .queued
+                case .running: .running
                 case .parked: .suspended
                 case .failed: .failed(message: errorMessage ?? "")
             }

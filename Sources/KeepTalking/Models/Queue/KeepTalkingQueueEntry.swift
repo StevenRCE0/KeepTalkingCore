@@ -1,16 +1,14 @@
 import FluentKit
 import Foundation
 
-public enum KeepTalkingQueueState: String, Codable, Sendable, CaseIterable {
+public enum KeepTalkingQueueState: String, Codable, Sendable {
     case waiting
-    case waitingForApproval
     case running
     /// Started, and waiting for an answer from elsewhere.
     case parked
     /// Was running when the app stopped.
     case interrupted
     case failed
-    case finished
 }
 
 /// A row in one of the identity's queues. Only `KeepTalkingQueueActuator`
