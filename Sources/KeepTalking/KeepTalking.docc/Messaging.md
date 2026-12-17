@@ -15,15 +15,15 @@ where.
 through ``KeepTalkingConfig``. That is why "switching contexts" means building a new
 configuration with ``KeepTalkingConfig/withContextID(_:)`` and constructing a second
 client rather than reconfiguring the first — the room the client attaches to on the
-transport is derived from the context. Hosts that present several conversations at
-once keep a pool of clients keyed by context, all attached to one process-wide
-transport. See <doc:GettingStarted> for the full setup path.
+transport is derived from the context. Hosts with many conversations follow them all
+with ``KeepTalkingFollowedConversations`` and open clients only where one is needed. See
+<doc:GettingStarted> for the full setup path.
 
 ``KeepTalkingContext`` itself carries very little state: an ID, a last-activity
 `updatedAt`, and the list of mark messages this node has already consumed.
 Everything interesting is in its children. Note that sync metadata is *not* stored
-on the row — it is derived from the context's message rows on demand when a sync
-stream is built, so there is nothing to keep up to date.
+on the row — it is derived from the context's message rows, and kept in memory until
+the row's sync revision moves.
 
 `updatedAt` is a plain field rather than an auto-updating timestamp, because it is
 advanced *forward-only* by writes to those children — an incoming batch of old
@@ -60,8 +60,7 @@ usable, it just displays by identifier.
 ### Joining a context
 
 Joining is the mirror image of creating. You already know the context UUID, and what
-you need is its group secret, which reaches you out of band or through the trust
-invitation handshake. Register the context row with
+you need is its group secret, which reaches you out of band. Register the context row with
 `KeepTalkingContextActuator.createContext(contextID:named:)` — once, like any other
 context — then build a configuration for it, construct a client, install the shared
 secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect.

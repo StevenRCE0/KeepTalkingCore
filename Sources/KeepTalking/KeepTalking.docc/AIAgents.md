@@ -48,7 +48,7 @@ actor EchoConnector: AIConnector {
 }
 ```
 
-Pass an instance as the client's `aiConnector` and it drives every agent loop in the SDK. A second connector may be supplied as `actConnector` so the action-calling sub-agent targets a different provider or endpoint than the main agent; when it is omitted, the ACT role falls back to the main connector.
+Pass an instance in a run's ``KeepTalkingAgentConfiguration`` as the `main` role's connector and it drives the whole run. The `act` role may name another, so the action-calling sub-agent can target a different provider or endpoint than the main agent; when it is omitted, it is the main role.
 
 ### Capabilities and per-turn configuration
 
@@ -89,18 +89,21 @@ Coming back the other way, ``AITurnResult`` carries the assistant text, the tool
 
 ### The built-in connectors
 
-Two connectors ship with the SDK, each with a backend enum that selects an endpoint shape rather than a different code path.
+Three connectors ship with the SDK, each with a backend enum that selects an endpoint shape rather than a different code path.
 
 | Connector | Backends |
 |---|---|
 | ``OpenAIConnector`` | `.openRouter`, `.openAI`, `.custom(baseURL:)` |
 | ``AnthropicConnector`` | `.anthropic`, `.custom(baseURL:)` |
+| ``GeminiConnector`` | `.gemini`, `.custom(baseURL:)` |
 
 ``OpenAIConnector`` speaks the OpenAI Chat Completions shape. All three ``OpenAIConnectorBackend`` cases hit the same `/v1/chat/completions` endpoint and differ only in base URL and defaults — OpenRouter and OpenAI supply theirs, and `.custom(baseURL:)` takes a host root to which the connector appends the path. It reports both native tool calling and thinking support, translates user content into OpenAI's vision parts, and switches to a streaming request whenever audio output is configured, because audio only arrives over the stream.
 
 ``AnthropicConnector`` translates straight into the Anthropic Messages shape with no OpenAI intermediate hop. System messages are concatenated and hoisted into the top-level `system` field; tool results become user-role messages carrying a `tool_result` block, which is how Anthropic models them; `data:` image URLs are decoded into base64 image sources and `https://` URLs into URL sources. Reasoning effort maps onto an extended-thinking token budget, and the connector opts in only when a caller explicitly asked for reasoning. A few things are deliberately not modelled and are dropped to keep the body lean: per-message `name`, `responseFormat` (structured output is handled at the prompt level instead), and audio input, which is replaced by a text placeholder rather than silently disappearing.
 
-Both connectors accept an explicit API key or fall back to environment variables, resolve their endpoint from an argument, then the environment, then the backend default, and both expose a `listModels()` call for populating a model picker. Both also run the HTTP call in a child task so that cancelling the surrounding agent run actually tears down the request instead of leaving it streaming until timeout.
+``GeminiConnector`` translates straight into Gemini's `generateContent` shape, and, like OpenAI's, passes audio input through.
+
+All three accept an explicit API key or fall back to environment variables, and expose a `listModels()` call for populating a model picker. They also run the HTTP call in a child task so that cancelling the surrounding agent run actually tears down the request instead of leaving it streaming until timeout.
 
 ```swift
 let connector = try AnthropicConnector(backend: .anthropic)
@@ -111,7 +114,7 @@ let agent = KeepTalkingAgentConfiguration(
 
 ### Models are per run, not per client
 
-A client holds no connector and no model. Every run carries a ``KeepTalkingAgentConfiguration``: a ``KeepTalkingAgentConfiguration/Role`` (connector, model, optional ``AIModelProfile``) for the main loop and one for the ACT sub-agent — the ACT role defaults to the main one — plus the reasoning effort and response languages. A send passes it to `KeepTalkingOrchestrationActuator.enqueueAIPrompt(_:attachments:in:agent:roleName:)` or `KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(_:attachments:in:agent:roleName:sendPromptMessage:promptType:agentTurnID:onPromptMessageSent:checkpoint:onCheckpoint:)`.
+A client holds no connector and no model. Every run carries a ``KeepTalkingAgentConfiguration``: a ``KeepTalkingAgentConfiguration/Role`` (connector, model, optional ``AIModelProfile``) for the main loop and one for the ACT sub-agent — the ACT role defaults to the main one — plus the reasoning effort and response languages. The AI queue asks its ``KeepTalkingAIQueueHost`` for one when a prompt's run starts.
 
 Work the node runs on its own has no send to carry one: a peer's call into one of this node's skills, a KTPP plugin's `RequestAct`, a planner's ACT agent, a delegated task. For those the client asks the host through ``KeepTalkingClient/setAgentConfigurationProvider(_:)``, handing it a ``KeepTalkingAgentConfigurationRequest`` that names the context the work belongs to and why. The host answers with that context's choice, so per-conversation model overrides reach served work too, and returning `nil` fails the work with `aiNotConfigured`.
 
@@ -147,7 +150,7 @@ Publishing comes in two shapes. ``AIOrchestrator/AssistantPublisher`` writes ord
 
 **The ACT agent** — action-calling-turn — is reached exclusively through the `kt_run_action` tool, modelled as ``AIOrchestrator/ACTAgent``: a `canHandle` predicate and an executor. When the main model has chosen an action, it calls `kt_run_action` with the action ID and a natural-language task, plus optional input handles for files to feed in and output slots for files it wants back. The ACT agent then runs its own short loop against the selected action alone: it resolves that action's tools, calls the appropriate one with arguments derived from the task, and distils the result into a short summary. This is why the main loop stays meta-tool only — schema resolution and argument construction happen one level down, against one action, instead of flooding the primary context with every tool on every node.
 
-The ACT agent runs at `.planning` stage, uses the `actConnector` and `actModel` when configured, and publishes trace rows through the same ``AIOrchestrator/ToolHintPublisher`` the main loop uses, so each inner step folds into the parent tool-call row in the conversation and its arguments are sealed on the way in. It also aggregates the `produced_resources` its inner calls emit and passes them up, so files an action produced reach the main agent by handle rather than being lost inside prose. `KeepTalkingOrchestrationActuator.makeSkillPlannerACTAgent(contextID:)` builds the same agent bound to a context for use inside the skill planner, with a no-op publisher.
+The ACT agent runs at `.planning` stage on the configuration's `act` role, and publishes trace rows through the same ``AIOrchestrator/ToolHintPublisher`` the main loop uses, so each inner step folds into the parent tool-call row in the conversation and its arguments are sealed on the way in. It also aggregates the `produced_resources` its inner calls emit and passes them up, so files an action produced reach the main agent by handle rather than being lost inside prose. `KeepTalkingOrchestrationActuator.makeSkillPlannerACTAgent(contextID:)` builds the same agent bound to a context for use inside the skill planner, with a no-op publisher.
 
 **The audio agent**, ``AudioInterfaceAgent``, is explicitly not a standalone agent — it is a voice-to-text bridge with the main agent behind it. Its run has three phases. First it sends the user's audio to an audio-capable model with one tool available, `delegate_to_agent`, and asks it to respond briefly in speech and extract an intent; greetings and small talk are answered directly and never delegated. Second, it hands the extracted ``AudioInterfaceAgent/DelegationRequest`` to the main agent through the ``AudioInterfaceAgent/Delegate`` closure — and because audio models emit speech or a tool call but not both, a delegating turn produces no audio, so the bridge speaks a short acknowledgement concurrently with the (often slow) delegation. Third, it rephrases the answer for spoken delivery.
 
@@ -184,7 +187,7 @@ Every row appears in ``KeepTalkingAgentRunSnapshot``, published by the AI queue'
 
 | State | Meaning |
 |---|---|
-| `queued` | Waiting its turn. Its prompt is not in the conversation yet. |
+| `queued` | Waiting its turn, or waiting again after a relaunch cut its run short. |
 | `running` | Being answered. |
 | `suspended` | Waiting for an approval or another device. Its turn went to the next row. |
 | `failed(message:)` | Threw, and is kept so the user can retry or dismiss it. |
@@ -238,6 +241,8 @@ The responding side calls `KeepTalkingOrchestrationActuator.respondToAgentTurnCo
 - ``OpenAIConnectorBackend``
 - ``AnthropicConnector``
 - ``AnthropicConnectorBackend``
+- ``GeminiConnector``
+- ``GeminiConnectorBackend``
 
 ### Tools the agent is given
 
@@ -304,7 +309,9 @@ The responding side calls `KeepTalkingOrchestrationActuator.respondToAgentTurnCo
 
 ### Queueing and running turns
 
-- ``KeepTalkingOrchestrationActuator``
+- ``KeepTalkingAIQueueActuator``
+- ``KeepTalkingAIQueueHost``
+- ``KeepTalkingAIQueueEntry``
 
 ### Choosing models
 
@@ -321,5 +328,4 @@ The responding side calls `KeepTalkingOrchestrationActuator.respondToAgentTurnCo
 - ``KeepTalkingAgentRunSnapshot``
 - ``KeepTalkingAgentRunSnapshot/State``
 - ``KeepTalkingAgentTurnSuspension``
-- ``KeepTalkingAgentTurnResumption``
 - ``KeepTalkingOrchestrationActuator``

@@ -114,7 +114,7 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
                 topic: topic.topic,
                 payload: try topic.seal(packet),
                 to: envelope.targetPeerNodeID,
-                lane: envelope.kind.delivery.lane
+                lane: envelope.kind.lane
             )
         } catch KeepTalkingIrohTransportHost.HostError.frameTooLarge(let bytes, let limit) {
             throw KeepTalkingTransportError.envelopeTooLarge(kind: envelope.kind, bytes: bytes, limit: limit)
@@ -124,7 +124,7 @@ final class KeepTalkingIrohAttachment: KeepTalkingTransportAttachment, KeepTalki
         state.withLockedValue { $0.envelopesSent += 1 }
     }
 
-    func send(_ frame: Data, lane: KeepTalkingEnvelopeDelivery.Lane) throws {
+    func send(_ frame: Data, lane: KeepTalkingEnvelopeLane) throws {
         guard isAttached else { throw KeepTalkingTransportError.notAttached }
         do {
             try host.publish(.envelope, topic: topic.topic, payload: try topic.seal(frame), to: nil, lane: lane)

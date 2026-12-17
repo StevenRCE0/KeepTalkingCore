@@ -8,7 +8,7 @@ import Foundation
 ///   first: FOLLOW / UNFOLLOW / LISTEN up; ROSTER / ONLINE / OFFLINE / ERROR
 ///   down. Each carries many rooms.
 /// - **Lane streams** — unidirectional, each starting with its lane byte
-///   (`KeepTalkingEnvelopeDelivery.Lane`): PUBLISH / PUBLISH_TO up, DELIVER
+///   (`KeepTalkingEnvelopeLane`): PUBLISH / PUBLISH_TO up, DELIVER
 ///   down, on the same lane. Control and interactive are long-lived; a bulk
 ///   stream carries one frame, then ends.
 ///

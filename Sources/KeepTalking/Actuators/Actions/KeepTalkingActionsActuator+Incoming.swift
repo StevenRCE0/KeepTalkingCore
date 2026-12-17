@@ -256,18 +256,16 @@ extension KeepTalkingActionsActuator {
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil
     ) async throws -> KeepTalkingActionCallResult {
-        let deliveryNodeID = try await Self.deliveryNodeID(forRemoteOwnerNodeID: actionOwner)(kt)
-
         let request = KeepTalkingActionCallRequest(
             contextID: try context.requireID(),
             callerNodeID: kt.config.node,
-            targetNodeID: deliveryNodeID,
+            targetNodeID: actionOwner,
             call: call
         )
         let requestID = request.id.uuidString.lowercased()
         let actionID = call.action.uuidString.lowercased()
 
-        if deliveryNodeID == kt.config.node {
+        if actionOwner == kt.config.node {
             kt.onLog?(
                 "[action-call/request] executing locally request=\(requestID) action=\(actionID)"
             )

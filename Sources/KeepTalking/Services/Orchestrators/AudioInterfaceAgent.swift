@@ -171,8 +171,6 @@ public struct AudioInterfaceAgent: Sendable {
     }
 
     /// The request forwarded to the main text agent for processing.
-    /// Carries everything the app needs to enqueue an agent run via
-    /// `enqueueAIPrompt` or equivalent.
     public struct DelegationRequest: Sendable {
         public let contextID: UUID
         public let transcript: String

@@ -9,7 +9,6 @@ public enum KeepTalkingClientError: LocalizedError {
     case missingAction
     case missingMapping(UUID)
     case aiNotConfigured
-    case unknownTool(String)
     case invalidToolArguments(String)
     case actionNotHostedLocally(UUID)
     case missingActionGrant(UUID)
@@ -19,19 +18,12 @@ public enum KeepTalkingClientError: LocalizedError {
     /// Gave up waiting for a remote action-call result because the target node
     /// went offline while we were patiently waiting on it.
     case actionCallTargetOffline(requestID: UUID, targetNodeID: UUID)
-    case actionCatalogTimeout(UUID)
     case directChannelUnavailable
     case contextSyncTimeout(UUID)
     case contextSyncRemoteFailure(
         requestID: UUID,
         responder: UUID,
         message: String
-    )
-    case localExecutorRegistrationTimedOut(
-        actionID: UUID,
-        source: String,
-        actionName: String,
-        timeoutSeconds: TimeInterval
     )
     case localExecutorRegistrationFailed(
         actionID: UUID,
@@ -49,7 +41,6 @@ public enum KeepTalkingClientError: LocalizedError {
     case missingContextSecret(UUID)
     case missingContext(UUID?)
     case contextAlreadyExists(UUID)
-    case invalidTurningPoint(UUID)
     case invalidContinuationMessage
     case notAuthorized
     /// In-flight call/sync/request rejected because the client is being
@@ -77,8 +68,6 @@ public enum KeepTalkingClientError: LocalizedError {
             case .aiNotConfigured:
                 return
                     "No AI model is configured for this conversation. Choose a provider and model for the main and ACT agents."
-            case .unknownTool(let functionName):
-                return "Tool is not in the normalized action catalog: \(functionName)"
             case .invalidToolArguments(let raw):
                 return "Tool arguments are not valid JSON object: \(raw)"
             case .actionNotHostedLocally(let actionID):
@@ -97,8 +86,6 @@ public enum KeepTalkingClientError: LocalizedError {
             case .actionCallTargetOffline(let requestID, let targetNodeID):
                 return
                     "Target node \(targetNodeID.uuidString.lowercased()) went offline while waiting for action call result: \(requestID.uuidString.lowercased())"
-            case .actionCatalogTimeout(let requestID):
-                return "Timed out waiting for remote action catalog result: \(requestID)"
             case .directChannelUnavailable:
                 return "Direct peer links aren't running on this device."
             case .contextSyncTimeout(let requestID):
@@ -110,14 +97,6 @@ public enum KeepTalkingClientError: LocalizedError {
             ):
                 return
                     "Peer \(responder.uuidString.lowercased()) failed context sync request \(requestID.uuidString.lowercased()): \(message)"
-            case .localExecutorRegistrationTimedOut(
-                let actionID,
-                let source,
-                let actionName,
-                let timeoutSeconds
-            ):
-                return
-                    "Timed out registering \(source) executor '\(actionName)' (\(actionID.uuidString.lowercased())) after \(Int(timeoutSeconds))s."
             case .localExecutorRegistrationFailed(
                 let actionID,
                 let source,
@@ -146,8 +125,6 @@ public enum KeepTalkingClientError: LocalizedError {
                 return "Context not found: \(String(describing: contextID))"
             case .contextAlreadyExists(let contextID):
                 return "Context already exists: \(contextID)"
-            case .invalidTurningPoint(let messageID):
-                return "Message cannot be used as a turning point (not found or is the first message): \(messageID)"
             case .invalidContinuationMessage:
                 return "Agent turn continuation message is invalid or expired."
             case .notAuthorized:
@@ -282,10 +259,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
 
     let workspaceStore = WorkspaceStateStore()
     private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
-
-    // MARK: Agent coordination
-
-    // MARK: Action Call & Catalog coordinator
 
     // MARK: Context Sync properties
     public let sync = KeepTalkingSyncExchange()

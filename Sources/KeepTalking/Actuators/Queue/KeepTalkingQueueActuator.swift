@@ -39,7 +39,6 @@ public enum KeepTalkingQueueActuator {
                     .first()
             else { return nil }
             entry.state = state
-            if state == .running, entry.startedAt == nil { entry.startedAt = Date() }
             if state != .failed { entry.errorMessage = nil }
             change(entry)
             try await entry.save(on: db)
@@ -90,17 +89,16 @@ public enum KeepTalkingQueueActuator {
         return finished
     }
 
-    /// Moves whatever a stopped process left behind.
+    /// Whatever a stopped process left behind waits again.
     @KeepTalkingOperation
     private static func recover<Entry: KeepTalkingQueueEntry>(
         _ kt: any KeepTalkingOperationContext,
         _ type: Entry.Type,
-        from states: Set<KeepTalkingQueueState>,
-        to state: KeepTalkingQueueState
+        from states: Set<KeepTalkingQueueState>
     ) async throws {
         try await Entry.query(on: kt.database)
             .filter(Entry.stateField ~~ Array(states))
-            .set(Entry.stateField, to: state)
+            .set(Entry.stateField, to: .waiting)
             .set(Entry.updatedAtField, to: Date())
             .update()
         await Entry.signal(in: kt.queues).refresh()

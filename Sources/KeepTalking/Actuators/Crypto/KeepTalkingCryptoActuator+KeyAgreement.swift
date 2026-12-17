@@ -354,28 +354,4 @@ extension KeepTalkingCryptoActuator {
         }
         return sorted
     }
-
-    static func makeTrustedEnvelopeCryptor<Plaintext: KeepTalkingEnvelope>(
-        plaintext: @escaping @Sendable (any KeepTalkingEnvelope) -> Plaintext?,
-        encrypted: @escaping @Sendable (any KeepTalkingEnvelope) -> KeepTalkingAsymmetricCipherEnvelope?,
-        wrapPlaintext: @escaping @Sendable (Plaintext) -> any KeepTalkingEnvelope,
-        wrapEncrypted: @escaping @Sendable (KeepTalkingAsymmetricCipherEnvelope) -> any KeepTalkingEnvelope,
-        encrypt: @escaping @Sendable (Plaintext) async throws -> KeepTalkingAsymmetricCipherEnvelope,
-        decrypt: @escaping @Sendable (KeepTalkingAsymmetricCipherEnvelope) async throws -> Plaintext
-    ) -> KeepTalkingTrustedEnvelopeCryptor {
-        KeepTalkingTrustedEnvelopeCryptor(
-            encrypt: { envelope in
-                guard let payload = plaintext(envelope) else {
-                    throw KeepTalkingTrustedEnvelopeCryptorError.unsupportedEnvelope(envelope.kind)
-                }
-                return wrapEncrypted(try await encrypt(payload))
-            },
-            decrypt: { envelope in
-                guard let payload = encrypted(envelope) else {
-                    throw KeepTalkingTrustedEnvelopeCryptorError.unsupportedEnvelope(envelope.kind)
-                }
-                return wrapPlaintext(try await decrypt(payload))
-            }
-        )
-    }
 }

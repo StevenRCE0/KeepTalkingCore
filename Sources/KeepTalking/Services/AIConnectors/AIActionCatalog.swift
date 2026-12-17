@@ -177,7 +177,7 @@ extension KeepTalkingOrchestrationActuator {
         for action in grantedRemoteActions {
             guard
                 let ownerNodeID = action.$node.id,
-                try await shouldInjectActionIntoCatalog(
+                shouldInjectActionIntoCatalog(
                     kt,
                     action,
                     ownerNodeID: ownerNodeID
@@ -431,16 +431,14 @@ extension KeepTalkingOrchestrationActuator {
         _ kt: KeepTalkingClient,
         _ action: KeepTalkingAction,
         ownerNodeID: UUID
-    ) async throws -> Bool {
+    ) -> Bool {
         if ownerNodeID == kt.config.node {
             return true
         }
-        let deliveryNodeID = try await KeepTalkingActionsActuator.deliveryNodeID(
-            forRemoteOwnerNodeID: ownerNodeID
-        )(kt)
-        if kt.isNodeReachable(deliveryNodeID) {
+        if kt.isNodeReachable(ownerNodeID) {
             return true
         }
+
         return action.blockingAuthorisation == true
     }
 

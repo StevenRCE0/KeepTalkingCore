@@ -40,7 +40,7 @@ A run is observable from outside while it happens.
 ``KeepTalkingActionCallActivity`` brackets a provider-side execution with a
 `began` and an `ended` phase, carrying the request id, the context, the action,
 and both node ids; it is delivered on the client's `actionCallActivities`
-callback, and the `ended` phase fires whether the run returned or threw. The
+signal, and the `ended` phase fires whether the run returned or threw. The
 bracket wraps *action* execution only — the `stage-file` preflight and the
 cross-node cancellation request are short-circuited before it and raise no
 activity — so a host counting in-flight runs is not misled by the transport-level
@@ -69,11 +69,12 @@ same handle vocabulary the rest of the system uses.
 It answers one question: *what may this run read and write?*
 
 Each granted resource becomes an entry with a canonical handle,
-`KT_<KIND>_<HEX>`. That single token is simultaneously the identifier the agent
+`KT_<KIND>_<WORDS>`. That single token is simultaneously the identifier the agent
 references in prose and tool arguments, and the environment-variable key the
-sandboxed shell sees as `$KT_<KIND>_<HEX>` — the same string, by construction, so
-the agent's handle and the skill's variable can never drift apart. The handle
-carries the full 32-hex id, which makes it globally unique and exactly reversible.
+sandboxed shell sees as `$KT_<KIND>_<WORDS>` — the same string, by construction, so
+the agent's handle and the skill's variable can never drift apart. The words are a
+24-bit code of the id, so a handle is resolved against the resources that exist rather
+than read back into an id.
 
 The same entry array drives both emission paths.
 ``KTResourceManifest/environmentVariables()`` produces the dictionary merged into
@@ -130,8 +131,8 @@ are different files.
 
 ```swift
 let handle = KTResourceManifest.agentHandle(kind: .attachment, id: attachmentID)
-if let resolved = KTResourceManifest.resolveAgentHandle(handle) {
-    // resolved.kind == .attachment, resolved.id == attachmentID
+if case .resolved(let id) = KTResourceManifest.resolveAgentHandle(handle, among: attachmentIDs) {
+    // id == attachmentID
 }
 ```
 
@@ -162,8 +163,8 @@ reclaimed by TTL and quota instead.
 Handles also survive a hop. When a call carries `inputHandles` that resolve to
 files staged on *this* node but the action runs on another, the execution layer
 relays each one to the target ahead of the call and re-stages it there **under the
-same handle**, so the agent's `KT_OTB_<HEX>` still equals the executor's
-`$KT_OTB_<HEX>` environment key. Handles that are not local staged files — already
+same handle**, so the agent's `KT_OTB_<WORDS>` still equals the executor's
+`$KT_OTB_<WORDS>` environment key. Handles that are not local staged files — already
 target-side from an earlier stage, or context-attachment handles — are left
 untouched, `inputHandles` itself is never rewritten, and a relay failure is logged
 rather than raised. The agent only ever holds a handle; the execution layer moves
@@ -283,7 +284,7 @@ routes a file operation *through* KeepTalking, the KT-served `fs/read_text_file`
 `fs/write_text_file` are scope-gated and path-contained to the working root plus the
 bundle's additional directories — though the agent can still touch the disk directly.
 `session/request_permission` is auto-resolved against the scope by tool kind. The
-working root is also advertised as a `KT_FS_<HEX>` manifest resource, so an ACP agent
+working root is also advertised as a `KT_FS_<WORDS>` manifest resource, so an ACP agent
 sees the same handle convention a sandboxed skill does, rendered by the same code.
 
 Authentication is negotiated, not assumed. The `initialize` response is read rather
@@ -447,9 +448,8 @@ peer node may call which action, in which context, and narrowed to what
 ``KeepTalkingGrantTransaction`` accumulates grant and revoke entries keyed by
 (context, action, node), collapsing repeats so the last write for a key wins, and the
 client applies the whole set inside one database transaction — either every entry
-lands or none does. A context-scoped grant additionally stages a trust invitation
-when the target peer is not trusted yet, so granting into a context is a single call
-rather than a trust step followed by a grant step. `reverted()` returns the inverse
+lands or none does. A context-scoped grant additionally records a ``KeepTalkingPeerIntent``
+when the target peer is not trusted yet, so the grant is in place before the trust is. `reverted()` returns the inverse
 transaction, with the caveat it documents: a reverted revoke restores an
 *unrestricted* grant, because the narrowed permission the original carried is not
 recorded in the transaction. Pair it with that permission at the call site when the
@@ -529,7 +529,7 @@ rather than truncated.
 
 - ``KTResourceManifest/agentHandle(kind:id:)``
 - ``KTResourceManifest/parseAgentHandle(_:)``
-- ``KTResourceManifest/resolveAgentHandle(_:)``
+- ``KTResourceManifest/resolveAgentHandle(_:among:)``
 - ``KTResourceManifest/AgentResource``
 
 ### Binding Declared Objects to a Run

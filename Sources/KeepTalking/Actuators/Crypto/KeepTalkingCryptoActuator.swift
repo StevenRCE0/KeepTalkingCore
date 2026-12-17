@@ -20,44 +20,6 @@ public enum KeepTalkingCryptoActuator {
     }
 
     @KeepTalkingOperation
-    private static func trustedEnvelopeCryptorSource(_ kt: any KeepTalkingReceivingContext)
-        -> KeepTalkingTrustedEnvelopeCryptorSource
-    {
-        { envelope in trustedEnvelopeCryptor(kt, for: envelope) }
-    }
-
-    private static func trustedEnvelopeCryptor(
-        _ kt: any KeepTalkingReceivingContext,
-        for envelope: any KeepTalkingEnvelope
-    ) -> KeepTalkingTrustedEnvelopeCryptor? {
-        switch envelope.kind {
-            case .encryptedAgentTurnContinuationResponse:
-                return makeTrustedEnvelopeCryptor(
-                    plaintext: { $0.agentTurnContinuationResponse },
-                    encrypted: { $0.encryptedAgentTurnContinuationResponse },
-                    wrapPlaintext: { $0 },
-                    wrapEncrypted: KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.init,
-                    encrypt: { try await encryptAgentTurnContinuationResponseEnvelope($0)(kt) },
-                    decrypt: { try await decryptAgentTurnContinuationResponseEnvelope($0)(kt) }
-                )
-            default:
-                return nil
-        }
-    }
-
-    @KeepTalkingOperation
-    private static func decryptTrustedEnvelope(
-        _ kt: any KeepTalkingReceivingContext,
-        _ envelope: any KeepTalkingEnvelope
-    ) async throws -> any KeepTalkingEnvelope {
-        guard let cryptor = trustedEnvelopeCryptor(kt, for: envelope) else {
-            throw KeepTalkingTrustedEnvelopeCryptorError.missingCryptor(envelope.kind)
-        }
-
-        return try await cryptor.decrypt(envelope)
-    }
-
-    @KeepTalkingOperation
     private static func encryptActionCallRequestEnvelope(
         _ kt: any KeepTalkingReceivingContext,
         _ request: KeepTalkingActionCallRequest

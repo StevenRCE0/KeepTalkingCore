@@ -40,10 +40,10 @@ below name them in prose rather than with symbol links.
   radio serves one host at a time — and rebuilds the clients on it. Bluetooth
   permission is asked once; the answer is stored, and after a denial
   Bluetooth is only a Settings choice. On return from the background the app
-  tells the host the network may have changed, and reconnects only contexts
-  that are not connected: recovery is the transport's job.
-- **Secrets.** The app injects the SDK's own `KeepTalkingSecItemKeychainStore`
-  rather than the in-memory default, and shares it across the main app and
+  tells the host the network may have changed; recovery is the transport's
+  job.
+- **Secrets.** The app injects its own `KeepTalkingSecItemKeychainStore`
+  rather than the SDK's in-memory default, and shares it across the main app and
   its extensions through a common `keychain-access-groups` entitlement — the
   concrete answer to ``KeepTalkingKeychainStore``'s "letting each platform
   bind to its own secure enclave" promise in <doc:GettingStarted>.
@@ -55,9 +55,7 @@ below name them in prose rather than with symbol links.
   (see <doc:AIAgents>), so changing a model never rebuilds a client.
 - **Semantic storage.** ``KeepTalkingSemanticStore`` has no bundled backend,
   by design — see <doc:RuntimeIO> and <doc:Architecture>. The app's own
-  `VecturaSemanticStore` wraps VecturaKit to fill that seam, kept at the app
-  layer specifically because VecturaKit's platform floor is higher than the
-  SDK's own.
+  `SemanticThreadStore` fills that seam, on VecturaKit.
 
 ### Companion targets
 

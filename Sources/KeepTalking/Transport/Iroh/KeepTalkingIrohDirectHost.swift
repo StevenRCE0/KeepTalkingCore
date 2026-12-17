@@ -26,7 +26,7 @@ final class KeepTalkingIrohDirectAddressBook: Sendable {
 }
 
 final class KeepTalkingIrohDirectHost: @unchecked Sendable {
-    typealias Lane = KeepTalkingEnvelopeDelivery.Lane
+    typealias Lane = KeepTalkingEnvelopeLane
     typealias Frame = KeepTalkingIrohDirectFrame
     typealias Session = KeepTalkingIrohDirectSession
 

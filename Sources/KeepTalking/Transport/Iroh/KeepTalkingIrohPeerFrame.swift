@@ -3,7 +3,7 @@ import Foundation
 /// Frames on a peer link (ALPN `keeptalking/peer/2`).
 ///
 /// Every unidirectional stream starts with one byte naming its lane
-/// (`KeepTalkingEnvelopeDelivery.Lane`): control and interactive are
+/// (`KeepTalkingEnvelopeLane`): control and interactive are
 /// long-lived, one per direction; a bulk stream carries one frame and ends,
 /// so a large page or blob chunk never blocks anything. Frames on a lane are
 /// `[u32 BE length][kind][topic(32)][payload]`.
@@ -26,7 +26,7 @@ enum KeepTalkingIrohPeerFrame {
 
     static let ping = encode(kind: .ping, topic: Data(count: KeepTalkingIrohSFUFrame.topicLength), payload: Data())
 
-    typealias Lane = KeepTalkingEnvelopeDelivery.Lane
+    typealias Lane = KeepTalkingEnvelopeLane
 
     /// What a stream carries, from its first byte.
     enum StreamType: Equatable, Sendable {

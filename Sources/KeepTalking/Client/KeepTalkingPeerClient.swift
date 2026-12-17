@@ -270,7 +270,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
 
     func send(_ envelope: any KeepTalkingEnvelope, to nodeID: UUID) throws {
         let payload = try KeepTalkingEnvelopePacket.encode(envelope)
-        try requireHost().send(payload, to: nodeID, lane: envelope.kind.delivery.lane)
+        try requireHost().send(payload, to: nodeID, lane: envelope.kind.lane)
     }
 
     private func requireHost() throws -> Host {

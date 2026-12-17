@@ -4,11 +4,11 @@ Configure a node, attach it to the process's transport, and exchange a first mes
 
 ## Overview
 
-The KeepTalking SDK is built around one long-lived object per conversation: ``KeepTalkingClient``. It owns the local database, the keychain-backed secrets, and the optional AI and action-execution machinery, and it attaches to a transport the host app builds once per process. Everything else in the SDK hangs off those two.
+The KeepTalking SDK is built around one long-lived object per conversation: ``KeepTalkingClient``. It is built on a ``KeepTalkingIdentity``, which owns the local database, the keychain-backed secrets, and the action executors, and it attaches to a transport the host app builds once per process.
 
 A client is always scoped to exactly one conversation *context*. The context ID is part of ``KeepTalkingConfig``, which the client captures at construction and never mutates — the room the client joins on the transport is derived from it. Switching contexts therefore means building a new configuration with ``KeepTalkingConfig/withContextID(_:)`` and constructing a second client, not reconfiguring the first. The new client attaches to the same transport, so switching never drops a connection.
 
-The SDK requires iOS 17.5+, macOS 14.5+, or visionOS 1+, and builds with Swift 6.1+; the iOS and macOS floors are those of the vendored iroh library the transport is built on. The library product is `KeepTalkingSDK`; import that module name. The transport expects a reachable iroh relay, which also names the KeepTalking SFU. visionOS builds without a transport: clients there read and write the local store but never connect.
+The SDK requires iOS 17.5+, macOS 15+, or visionOS 1+, and builds with Swift 6.1+. The library product is `KeepTalkingSDK`; import that module name. The transport expects a reachable iroh relay, which also names the KeepTalking SFU. visionOS builds without a transport: clients there read and write the local store but never connect.
 
 ### Building a configuration
 
@@ -44,11 +44,11 @@ let transport = KeepTalkingTransport.iroh(host)
 
 A client never starts, stops, or restarts the transport; connecting attaches its context as a room, and disconnecting detaches it. That is why a client rebuilt for a settings change never drops a connection, and why any number of contexts share one SFU session and one link per peer. The host binds nothing until the first context attaches. When the process is done with networking, or when new settings replace the host, call ``KeepTalkingIrohTransportHost/shutdown()``; clients built on the old host cannot connect again and must be rebuilt on the new one.
 
-A client that never connects — a façade that only reads the store, a preview, a test with no network — takes ``KeepTalkingTransport/unavailable``, which is the initializer's default. So does every client on visionOS. Connecting such a client throws. See <doc:Transport> for how the host reaches peers.
+A client that never connects — a façade that only reads the store, a preview, a test with no network — takes ``KeepTalkingTransport/unavailable``. So does every client on visionOS. Connecting such a client throws. See <doc:Transport> for how the host reaches peers.
 
 ### Choosing a local store and a keychain
 
-Persistence is split deliberately. Ordinary model state — contexts, messages, nodes, actions, threads, mappings — lives in a Fluent/SQLite database behind ``KeepTalkingLocalStore``. Anything that must never be readable from that database — group chat secrets, node identity private keys, login credentials, HTTP MCP credentials — lives behind ``KeepTalkingKeychainStore``.
+Persistence is split deliberately. Ordinary model state — contexts, messages, nodes, actions, threads, mappings — lives in a Fluent/SQLite database behind ``KeepTalkingLocalStore``. Anything that must never be readable from that database — group chat secrets, node identity private keys, login credentials, MCP and ACP credentials — lives behind ``KeepTalkingKeychainStore``.
 
 Two local stores ship with the SDK. ``KeepTalkingModelStore`` is the SQLite-backed store; its initializer throws and takes an optional `databaseURL`, an optional `databaseFileName`, a `databaseID`, and a `logger`, all defaulted. With no arguments it targets `Application Support/KeepTalking/state.sqlite`. ``KeepTalkingInMemoryStore`` is the non-throwing in-memory equivalent, useful for tests and previews.
 
@@ -58,7 +58,7 @@ From an async context, prefer the one-step factories — ``KeepTalkingModelStore
 
 Nothing builds a store for you. `localStore` is a required parameter of the identity, precisely because constructing a store is async and a Swift default argument cannot `await`. Build the store first, then inject it.
 
-For the keychain, the client's default is ``KeepTalkingInMemoryKeychainStore`` — convenient, but it forgets every secret when the process exits, which means a context's group chat secret is regenerated on the next launch and previously encrypted traffic can no longer be decrypted. Shipping apps on Apple platforms should pass `KeepTalkingSecItemKeychainStore`, which stores items via `SecItem` and honours the consuming target's `keychain-access-groups` entitlement so an app and its extensions share one set of secrets. That type is compiled only where `Security` is importable — on Apple platforms — so on other platforms supply your own ``KeepTalkingKeychainStore`` conformance if you need durable secrets. Both stores address entries through ``KeepTalkingKeychainKey``, whose kinds are group secrets, node identity private keys, login credentials, and HTTP MCP credentials.
+For the keychain, the identity's default is ``KeepTalkingInMemoryKeychainStore`` — convenient, but it forgets every secret when the process exits, which means a context's group chat secret is regenerated on the next launch and previously encrypted traffic can no longer be decrypted. A shipping app supplies its own ``KeepTalkingKeychainStore`` conformance; on Apple platforms that is a few `SecItem` calls, with a `keychain-access-groups` entitlement when the app and its extensions share one set of secrets. Every store addresses entries through ``KeepTalkingKeychainKey``, whose kinds are group secrets, node identity private keys, login credentials, and MCP and ACP credentials.
 
 ### Instantiating the client
 
@@ -102,7 +102,7 @@ Registering local action executors is deliberately *not* part of connecting: a f
 
 `KeepTalkingContextActuator.createContext(contextID:named:)` inserts the context row and optionally gives it an alias; it runs on the store's database, so it needs no client. Use it when this node originates the conversation, then mint the group chat secret with `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` (``KeepTalkingClient/connect()`` also does this for the client's own context). A context that already exists throws `contextAlreadyExists`.
 
-Joining an existing context is the mirror image: you already know the context UUID and you need its secret, which travels out of band or through the trust-invitation handshake. Build a configuration for that context, construct a client, install the shared secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect. `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` returns the stored secret or mints one when none exists, so it is the safe read path once a context is established. Both calls require the context row and throw `missingContext` without it, so register it with `createContext(contextID:named:)` first. The secret also addresses the context's room on the transport, so installing a different secret on a client that is already connected moves it: the client detaches and attaches again under the new secret, keeping its identity, so nothing that holds the client has to rebuild it.
+Joining an existing context is the mirror image: you already know the context UUID and you need its secret, which travels out of band. Build a configuration for that context, construct a client, install the shared secret with `KeepTalkingNodesActuator.setGroupChatSecret(_:for:)`, and connect. `KeepTalkingNodesActuator.ensureGroupChatSecret(for:)` returns the stored secret or mints one when none exists, so it is the safe read path once a context is established. Both calls require the context row and throw `missingContext` without it, so register it with `createContext(contextID:named:)` first. The secret also addresses the context's room on the transport, so installing a different secret on a client that is already connected moves it: the client detaches and attaches again under the new secret, keeping its identity, so nothing that holds the client has to rebuild it.
 
 ### Sending a message
 
@@ -127,10 +127,10 @@ import Foundation
 import KeepTalkingSDK
 
 // 1. Storage. `make` constructs *and* migrates in one step — a store that has
-//    not been migrated must not be queried. The keychain store is what keeps
-//    group secrets alive across launches; the SecItem one is Apple-only.
+//    not been migrated must not be queried. The in-memory keychain forgets
+//    group secrets on exit; an app passes its own durable store.
 let store = try await KeepTalkingModelStore.make()
-let keychain = KeepTalkingSecItemKeychainStore.shared
+let keychain = KeepTalkingInMemoryKeychainStore()
 
 // 2. The transport: one per process, shared by every client. It binds
 //    nothing until the first context attaches.
@@ -177,7 +177,7 @@ try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)
 
 ## Where to go next
 
-Once messaging works, the natural next steps are enabling AI by supplying a connector or an API key, registering local actions so peers can call them, and observing the room's status with ``KeepTalkingClient/transportStatus()`` or the `lifecycle` and `transportStats` signals (see <doc:Events>). Most failures the client itself raises surface as ``KeepTalkingClientError``, whose cases name the specific problem — a missing context, an unauthorized operation, a client torn down mid-flight — rather than a generic transport error. It is not the only error type you will see: the transport, the keychain, the blob store, and the Fluent stack each throw their own, so treat `KeepTalkingClientError` as the SDK's vocabulary for client-level faults, not as an exhaustive error domain.
+Once messaging works, the natural next steps are enabling AI with ``KeepTalkingClient/setAgentConfigurationProvider(_:)``, registering local actions so peers can call them, and observing the room's status with ``KeepTalkingClient/transportStatus()`` or the `lifecycle` signal (see <doc:Events>). Most failures the client itself raises surface as ``KeepTalkingClientError``, whose cases name the specific problem — a missing context, an unauthorized operation, a client torn down mid-flight — rather than a generic transport error. It is not the only error type you will see: the transport, the keychain, the blob store, and the Fluent stack each throw their own, so treat `KeepTalkingClientError` as the SDK's vocabulary for client-level faults, not as an exhaustive error domain.
 
 ## Topics
 

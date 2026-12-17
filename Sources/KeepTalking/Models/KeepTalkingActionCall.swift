@@ -185,10 +185,7 @@ public struct KeepTalkingActionCallResult: Codable, Sendable {
 
 /// Response sent from node B back to node A when a remote user fulfils
 /// (or rejects) a suspended agent turn continuation.
-public struct KeepTalkingAgentTurnContinuationResponse: Codable, Sendable, KeepTalkingEnvelope {
-    public static var kind: KeepTalkingEnvelopeKind { .encryptedAgentTurnContinuationResponse }
-    public var targetPeerNodeID: UUID? { originNodeID }
-    public var transportContextID: UUID? { contextID }
+public struct KeepTalkingAgentTurnContinuationResponse: Codable, Sendable {
     public var continuationMessageID: UUID
     public var agentTurnID: UUID
     public var contextID: UUID

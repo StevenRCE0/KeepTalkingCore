@@ -3,7 +3,7 @@ import Foundation
 import NIOConcurrencyHelpers
 
 final class KeepTalkingIrohDirectSession: Sendable {
-    typealias Lane = KeepTalkingEnvelopeDelivery.Lane
+    typealias Lane = KeepTalkingEnvelopeLane
     typealias Frame = KeepTalkingIrohDirectFrame
 
     enum SessionError: Error, Equatable {

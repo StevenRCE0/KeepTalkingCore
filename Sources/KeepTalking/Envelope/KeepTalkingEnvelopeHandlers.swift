@@ -93,8 +93,9 @@ extension KeepTalkingTransferActuator {
     static let clientHandlers: KeepTalkingEnvelopeHandlers<KeepTalkingClient> = {
         var handlers = KeepTalkingEnvelopeHandlers<KeepTalkingClient>()
         handlers.register(KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope.self) { kt, envelope in
-            let decrypted = try await KeepTalkingCryptoActuator.decryptTrustedEnvelope(envelope)(kt)
-            guard let response = decrypted.agentTurnContinuationResponse else { return }
+            let response = try await KeepTalkingCryptoActuator.decryptAgentTurnContinuationResponseEnvelope(
+                envelope.payload
+            )(kt)
             await KeepTalkingOrchestrationActuator.handleIncomingAgentTurnContinuationResponse(response)(kt)
         }
         handlers.registerReportingApplied(KeepTalkingWorkspaceDeltaPayload.self) { kt, payload in

@@ -2,7 +2,6 @@ import FluentKit
 import Foundation
 
 extension KeepTalkingNodesActuator {
-    /// This client's scoped alias for its context, as it goes out now.
     @KeepTalkingOperation
     private static func ownScopedAlias(_ kt: any KeepTalkingReceivingContext) async throws -> KeepTalkingSharedAlias {
         try await KeepTalkingNodesActuator.outgoingScopedAlias(
@@ -23,7 +22,6 @@ extension KeepTalkingNodesActuator {
         )
     }
 
-    /// Shares the local node's aliases in this client's context as they are now.
     @KeepTalkingOperation(.public)
     private static func publishOwnAliases(_ kt: any KeepTalkingReceivingContext) async {
         do {
@@ -40,8 +38,6 @@ extension KeepTalkingNodesActuator {
         }
     }
 
-    /// Re-sends this node's status in its context, so peers pick up an edit
-    /// to what it advertises without waiting for the next heartbeat.
     @KeepTalkingOperation(.public)
     private static func republishNodeStatus(_ kt: any KeepTalkingReceivingContext) async {
         do {

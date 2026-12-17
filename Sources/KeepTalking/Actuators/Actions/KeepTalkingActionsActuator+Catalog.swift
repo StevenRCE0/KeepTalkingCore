@@ -79,14 +79,13 @@ extension KeepTalkingActionsActuator {
         queries: [KeepTalkingActionCatalogQuery],
         context: KeepTalkingContext
     ) async throws -> KeepTalkingActionCatalogResult {
-        let deliveryNodeID = try await KeepTalkingActionsActuator.deliveryNodeID(forRemoteOwnerNodeID: targetNodeID)(kt)
         let contextID = try context.requireID()
-        guard deliveryNodeID != kt.config.node else {
+        guard targetNodeID != kt.config.node else {
             return await executeActionCatalogRequest(
                 KeepTalkingActionCatalogRequest(
                     contextID: contextID,
                     callerNodeID: kt.config.node,
-                    targetNodeID: deliveryNodeID,
+                    targetNodeID: targetNodeID,
                     queries: queries
                 ),
                 context: context
@@ -94,7 +93,7 @@ extension KeepTalkingActionsActuator {
         }
 
         return try await kt.runtime.requireDirect().requestActionCatalog(
-            from: deliveryNodeID,
+            from: targetNodeID,
             queries: queries,
             contextID: contextID,
             timeout: .seconds(actionCatalogResultTimeoutSeconds)

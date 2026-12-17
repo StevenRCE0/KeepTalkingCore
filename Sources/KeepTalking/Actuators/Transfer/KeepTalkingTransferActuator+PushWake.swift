@@ -60,29 +60,19 @@ extension KeepTalkingTransferActuator {
         smallest: KeepTalkingPushWakeContextEnvelope
     )? {
         guard let preview = pushWakePreview(for: message) else { return nil }
-        let imagePreviews = pushWakeImagePreviews(for: message)
-
         var tracks: [KeepTalkingPushWakeContextPayload.Track] = []
         if !carriesAttachments {
             tracks.append(.message(message))
         }
         tracks.append(.preview(preview))
-        let payloads = tracks.flatMap { track in
-            imagePreviews.isEmpty
-                ? [KeepTalkingPushWakeContextPayload(track: track)]
-                : [
-                    KeepTalkingPushWakeContextPayload(track: track, imagePreviews: imagePreviews),
-                    KeepTalkingPushWakeContextPayload(track: track),
-                ]
-        }
 
         var sealed: [KeepTalkingPushWakeContextEnvelope] = []
-        for payload in payloads {
+        for track in tracks {
             do {
                 sealed.append(
                     try await encryptedContextWakeEnvelope(
                         contextID: contextID,
-                        sealing: payload
+                        sealing: KeepTalkingPushWakeContextPayload(track: track)
                     )(kt)
                 )
             } catch {
@@ -115,12 +105,6 @@ extension KeepTalkingTransferActuator {
             isTruncated: rawContent.count > previewText.count,
             messageID: message.id
         )
-    }
-
-    private static func pushWakeImagePreviews(
-        for message: KeepTalkingContextMessage
-    ) -> [KeepTalkingPushWakeImagePreview] {
-        []
     }
 
     @KeepTalkingOperation

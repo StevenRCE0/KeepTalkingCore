@@ -3,28 +3,28 @@ import Testing
 
 @testable import KeepTalkingSDK
 
-/// Which lane each kind rides, which may be redelivered, and how blob
-/// negotiation travels.
 struct EnvelopeDeliveryTests {
-    @Test("Every kind may be delivered twice")
-    func idempotence() {
-        for kind in [
-            KeepTalkingEnvelopeKind.message, .attachment, .contextSync, .blobTransfer, .peerInvite,
-        ] {
-            #expect(kind.delivery.isIdempotent)
-        }
-    }
-
-    @Test("Peer invites, call state and blob negotiation ride control; sync and node state ride bulk")
+    @Test("Every kind rides the lane its urgency calls for")
     func lanes() {
-        for kind in [KeepTalkingEnvelopeKind.peerInvite, .voiceCallStarted, .blobTransfer, .requestAck] {
-            #expect(kind.delivery.lane == .control)
+        for kind in [
+            KeepTalkingEnvelopeKind.voiceCallStarted, .voiceCallEnded, .requestAck, .blobTransfer, .workspaceStage,
+            .workspaceViewport, .workspaceCatalog, .workspaceResources, .peerInvite, .oneTimeBlob,
+        ] {
+            #expect(kind.lane == .control, "\(kind)")
         }
-        for kind in [KeepTalkingEnvelopeKind.message, .attachment, .actionCallRequest, .voiceCallTranscriptLine] {
-            #expect(kind.delivery.lane == .interactive)
+        for kind in [
+            KeepTalkingEnvelopeKind.message, .attachment, .voiceCallTranscriptLine, .actionCallRequest,
+            .actionCallResult, .actionCatalogRequest, .actionCatalogResult, .encryptedAgentTurnContinuationResponse,
+            .workspaceDelta, .ownedContextJoinRequest, .ownedContextJoinBundle, .directTransactionSync,
+            .ownedDeviceManage, .ownedDeviceApproval, .ownedDeviceExecutions,
+        ] {
+            #expect(kind.lane == .interactive, "\(kind)")
         }
-        for kind in [KeepTalkingEnvelopeKind.contextSync, .nodeStatus, .encryptedNodeStatus, .node] {
-            #expect(kind.delivery.lane == .bulk)
+        for kind in [
+            KeepTalkingEnvelopeKind.node, .nodeStatus, .ownedDeviceState, .encryptedNodeStatus, .contextSync,
+            .oneTimeBlobChunk, .blobChunk,
+        ] {
+            #expect(kind.lane == .bulk, "\(kind)")
         }
     }
 
@@ -69,7 +69,7 @@ struct EnvelopeDeliveryTests {
         ).envelope
         #expect(decoded as? KeepTalkingBlobChunkEnvelope == chunk)
         #expect(chunk.targetPeerNodeID == puller)
-        #expect(chunk.kind.delivery.lane == .bulk)
+        #expect(chunk.kind.lane == .bulk)
         #expect(chunk.kind.directPeerGate == nil)
     }
 
@@ -85,8 +85,8 @@ struct EnvelopeDeliveryTests {
         }
         #expect(try roundTrip(pull) as? KeepTalkingOneTimeBlobEnvelope == pull)
         #expect(try roundTrip(chunk) as? KeepTalkingOneTimeBlobChunk == chunk)
-        #expect(pull.kind.delivery.lane == .control)
-        #expect(chunk.kind.delivery.lane == .bulk)
+        #expect(pull.kind.lane == .control)
+        #expect(chunk.kind.lane == .bulk)
         #expect(pull.kind.directPeerGate == .anyTrusted)
         #expect(chunk.kind.directPeerGate == .anyTrusted)
     }

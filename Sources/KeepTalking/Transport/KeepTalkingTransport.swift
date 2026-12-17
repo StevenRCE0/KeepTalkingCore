@@ -274,6 +274,6 @@ enum KeepTalkingTransportPairEvent: Sendable {
 
 protocol KeepTalkingTransportPairAttachment: AnyObject, Sendable {
     func detach()
-    func send(_ frame: Data, lane: KeepTalkingEnvelopeDelivery.Lane) throws
+    func send(_ frame: Data, lane: KeepTalkingEnvelopeLane) throws
     func status() -> KeepTalkingTransportStatus
 }

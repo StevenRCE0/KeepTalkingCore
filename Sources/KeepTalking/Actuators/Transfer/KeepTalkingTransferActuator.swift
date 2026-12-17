@@ -11,19 +11,6 @@ public enum KeepTalkingTransferActuator {
         try kt.send(envelope)
     }
 
-    /// Encrypts `envelope` for its recipient, then sends it.
-    @KeepTalkingOperation
-    private static func sendTrustedEnvelope(
-        _ kt: any KeepTalkingReceivingContext,
-        _ envelope: any KeepTalkingEnvelope,
-        cryptorSource: @escaping KeepTalkingTrustedEnvelopeCryptorSource
-    ) async throws {
-        guard let cryptor = try await cryptorSource(envelope) else {
-            throw KeepTalkingTrustedEnvelopeCryptorError.missingCryptor(envelope.kind)
-        }
-        try sendEnvelope(try await cryptor.encrypt(envelope))(kt)
-    }
-
     @KeepTalkingOperation
     private static func handleTransportEnvelope(
         _ kt: KeepTalkingClient,

@@ -69,9 +69,6 @@ public final class KeepTalkingAIQueueEntry: KeepTalkingQueueEntry, @unchecked Se
     @Field(key: "created_at")
     public var createdAt: Date
 
-    @OptionalField(key: "started_at")
-    public var startedAt: Date?
-
     @Field(key: "updated_at")
     public var updatedAt: Date
 
@@ -106,7 +103,7 @@ public final class KeepTalkingAIQueueEntry: KeepTalkingQueueEntry, @unchecked Se
         guard kind != .message || state == .failed, let id else { return nil }
         let runState: KeepTalkingAgentRunSnapshot.State =
             switch state {
-                case .waiting, .interrupted: .queued
+                case .waiting: .queued
                 case .running: .running
                 case .parked: .suspended
                 case .failed: .failed(message: errorMessage ?? "")
@@ -136,5 +133,37 @@ public final class KeepTalkingAIQueueEntry: KeepTalkingQueueEntry, @unchecked Se
         in queues: KeepTalkingQueues
     ) -> KeepTalkingStoredStateSignal<[KeepTalkingAgentRunSnapshot]> {
         queues.ai
+    }
+}
+
+public struct KeepTalkingAgentRunSnapshot: Sendable, Identifiable, Equatable {
+    public enum State: Sendable, Equatable {
+        case queued
+        case running
+        case suspended
+        case failed(message: String)
+    }
+
+    public let id: UUID
+    public let contextID: UUID
+    public let promptPreview: String
+    public let createdAt: Date
+    public let state: State
+    public let agentTurnID: UUID
+
+    public init(
+        id: UUID,
+        contextID: UUID,
+        promptPreview: String,
+        createdAt: Date,
+        state: State,
+        agentTurnID: UUID
+    ) {
+        self.id = id
+        self.contextID = contextID
+        self.promptPreview = promptPreview
+        self.createdAt = createdAt
+        self.state = state
+        self.agentTurnID = agentTurnID
     }
 }

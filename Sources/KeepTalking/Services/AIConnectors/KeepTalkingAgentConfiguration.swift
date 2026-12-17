@@ -5,13 +5,6 @@ import Foundation
 /// Everything an agent run needs to know about the models behind it: which
 /// connector and model drive the main loop and the ACT sub-agent, what those
 /// models can do, and the per-turn knobs the host chose.
-///
-/// The client holds none of this. A run started by a send carries its
-/// configuration in (`enqueueAIPrompt(_:…agent:)`); work the node serves on
-/// its own — a peer's delegated action, a KTPP `host.act.request`, a planner's
-/// ACT agent, a delegated task — asks the host for one through
-/// `KeepTalkingClient.setAgentConfigurationProvider(_:)` at the moment it
-/// runs. Switching models therefore never touches the transport.
 public struct KeepTalkingAgentConfiguration: Sendable {
     /// One agent role: a connector, the model it should target, and — when
     /// the host knows it — what that model can do.

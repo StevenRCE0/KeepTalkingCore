@@ -329,23 +329,24 @@ struct ActionCallActivityTests {
     func reservedActionsAreExcluded() async throws {
         let nodeID = UUID()
         let contextID = UUID()
+        let store = try await KeepTalkingInMemoryStore.make()
+        try await KeepTalkingContext(id: contextID).save(on: store.database)
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: contextID, node: nodeID),
-            identity: KeepTalkingIdentity(node: nodeID, localStore: try await KeepTalkingInMemoryStore.make()),
+            identity: KeepTalkingIdentity(node: nodeID, localStore: store),
             transport: .unavailable
         )
         let recorder = ActionCallActivityRecorder()
         client.actionCallActivities.observe { recorder.record($0) }
 
         await withKeepTalkingClient(client) { kt in
-            _ = await KeepTalkingActionsActuator.executeActionCallRequest(
+            try? await KeepTalkingActionsActuator.handleIncomingActionCallRequest(
                 KeepTalkingActionCallRequest(
                     contextID: contextID,
-                    callerNodeID: nodeID,
+                    callerNodeID: UUID(),
                     targetNodeID: nodeID,
                     call: KeepTalkingActionCall(action: KeepTalkingActionsActuator.cancelActionID)
-                ),
-                context: nil
+                )
             )(kt)
             #if os(macOS)
             _ = await KeepTalkingActionsActuator.executeActionCallRequest(

@@ -6,8 +6,6 @@ public enum KeepTalkingQueueState: String, Codable, Sendable {
     case running
     /// Started, and waiting for an answer from elsewhere.
     case parked
-    /// Was running when the app stopped.
-    case interrupted
     case failed
 }
 
@@ -17,7 +15,6 @@ public protocol KeepTalkingQueueEntry: Model, Sendable where IDValue == UUID {
     associatedtype Snapshot: Sendable, Equatable, Identifiable where Snapshot.ID == UUID
 
     var state: KeepTalkingQueueState { get set }
-    var startedAt: Date? { get set }
     var errorMessage: String? { get set }
     var updatedAt: Date { get set }
     var snapshot: Snapshot? { get }

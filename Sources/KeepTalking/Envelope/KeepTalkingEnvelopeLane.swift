@@ -1,28 +1,11 @@
-import Foundation
-
-/// How a transport carries an envelope kind, whatever the route.
-///
-/// Each lane is its own ordered QUIC stream on every route, so traffic on one
-/// lane never waits behind another: a context-sync page can't hold up a chat
-/// message, and neither holds up an ack or a voice heartbeat.
-public struct KeepTalkingEnvelopeDelivery: Sendable, Hashable {
-    public enum Lane: UInt8, Sendable, CaseIterable {
-        /// Small and urgent: trust, voice call state, acks, blob negotiation.
-        case control = 0x01
-        /// What a person or an agent waits on: messages, attachment records,
-        /// transcript lines, action calls and their results.
-        case interactive = 0x02
-        /// Background bulk: context sync and node state. Each envelope rides
-        /// its own stream, so a large page never blocks another.
-        case bulk = 0x03
-    }
-
-    public let lane: Lane
-    public let isIdempotent: Bool
+public enum KeepTalkingEnvelopeLane: UInt8, Sendable, CaseIterable {
+    case control = 0x01
+    case interactive = 0x02
+    case bulk = 0x03
 }
 
 extension KeepTalkingEnvelopeKind {
-    public var delivery: KeepTalkingEnvelopeDelivery {
+    public var lane: KeepTalkingEnvelopeLane {
         switch self {
             case .voiceCallStarted,
                 .voiceCallEnded,
@@ -34,7 +17,7 @@ extension KeepTalkingEnvelopeKind {
                 .workspaceResources,
                 .peerInvite,
                 .oneTimeBlob:
-                return .init(lane: .control, isIdempotent: true)
+                return .control
             case .message,
                 .attachment,
                 .voiceCallTranscriptLine,
@@ -50,7 +33,7 @@ extension KeepTalkingEnvelopeKind {
                 .ownedDeviceManage,
                 .ownedDeviceApproval,
                 .ownedDeviceExecutions:
-                return .init(lane: .interactive, isIdempotent: true)
+                return .interactive
             case .node,
                 .nodeStatus,
                 .ownedDeviceState,
@@ -58,7 +41,7 @@ extension KeepTalkingEnvelopeKind {
                 .contextSync,
                 .oneTimeBlobChunk,
                 .blobChunk:
-                return .init(lane: .bulk, isIdempotent: true)
+                return .bulk
         }
     }
 }

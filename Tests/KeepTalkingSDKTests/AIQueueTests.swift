@@ -1,6 +1,7 @@
 import FluentKit
 import Foundation
 import NIOConcurrencyHelpers
+import Observation
 import Testing
 
 @testable import KeepTalkingSDK
@@ -61,11 +62,18 @@ struct AIQueueTests {
 
         var runs: [KeepTalkingAgentRunSnapshot] { identity.queues.ai.current }
 
-        func start() async {
+        func start(
+            waitUntilActive: @escaping @Sendable () async -> Void = {},
+            beforeConnect: @escaping @Sendable () async throws -> Void = {}
+        ) async {
             await KeepTalkingAIQueueActuator.startQueues(
                 KeepTalkingAIQueueHost(
-                    waitUntilActive: {},
-                    client: { [clients] in try #require(clients[$0]) },
+                    waitUntilActive: waitUntilActive,
+                    client: { [clients] in
+                        try await beforeConnect()
+
+                        return try #require(clients[$0])
+                    },
                     configuration: { [model] _, _, _ in
                         KeepTalkingAgentConfiguration(main: .init(connector: model, model: "test"))
                     },
@@ -86,7 +94,9 @@ struct AIQueueTests {
         }
 
         func shutdown() async {
-            while !(await identity.queues.aiRunner.isIdle) { try? await Task.sleep(for: .milliseconds(5)) }
+            await KeepTalkingAIQueueActuator.pauseQueues()(identity)
+            for await runs in identity.queues.ai.signal.values
+            where !runs.contains(where: { $0.state == .running || $0.state == .suspended }) { break }
             for client in clients.values { await client.awaitStartupWork() }
             await identity.localStore.shutdown()
         }
@@ -152,6 +162,56 @@ struct AIQueueTests {
         await fixture.shutdown()
     }
 
+    @Test("a cancel that lands while the row is being claimed stops the run")
+    func cancelDuringClaim() async throws {
+        let fixture = try await Fixture()
+        let entry = KeepTalkingAIQueueEntry(contextID: fixture.contexts[0], kind: .prompt, text: "ask first")
+        let id = try entry.requireID()
+        await fixture.start(waitUntilActive: { [identity = fixture.identity] in
+            withObservationTracking {
+                _ = identity.queues.ai.current
+            } onChange: {
+                Task { await KeepTalkingAIQueueActuator.cancel(id)(identity) }
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+        })
+        await fixture.model.release("first")
+        await fixture.model.release("second")
+        for await _ in try await KeepTalkingAIQueueActuator.enqueueAndFollow(entry)(fixture.identity) {}
+        try await fixture.ask("second")
+        #expect(try await eventually { try await fixture.count("done second") == 1 })
+        #expect(await fixture.model.started == ["second"])
+        #expect(try await fixture.count("ask first") == 0)
+        #expect(try await eventually { fixture.runs.isEmpty })
+        await fixture.shutdown()
+    }
+
+    @Test("a run whose connect was superseded goes on with the next one")
+    func supersededConnect() async throws {
+        let fixture = try await Fixture()
+        let isFirst = NIOLockedValueBox(true)
+        await fixture.start(beforeConnect: {
+            let isSuperseded = isFirst.withLockedValue { first in
+                defer { first = false }
+
+                return first
+            }
+            if isSuperseded { throw CancellationError() }
+        })
+        await fixture.model.release("first")
+        let events = try await KeepTalkingAIQueueActuator.enqueueAndFollow(
+            KeepTalkingAIQueueEntry(contextID: fixture.contexts[0], kind: .prompt, text: "ask first")
+        )(fixture.identity)
+        var answers: [String] = []
+        for await event in events {
+            if case .finished(let result) = event { answers.append(try result.get()) }
+        }
+        #expect(answers == ["done first"])
+        #expect(try await fixture.count("ask first") == 1)
+        #expect(fixture.runs.isEmpty)
+        await fixture.shutdown()
+    }
+
     @Test("a paused run continues later without sending its prompt again")
     func pauseAndContinue() async throws {
         let fixture = try await Fixture()
@@ -160,7 +220,7 @@ struct AIQueueTests {
         #expect(try await eventually { await fixture.model.started == ["first"] })
         await KeepTalkingAIQueueActuator.pauseQueues()(fixture.identity)
         #expect(try await eventually { fixture.runs.map(\.state) == [.queued] })
-        #expect(try await KeepTalkingAIQueueEntry.query(on: fixture.identity.database).first()?.state == .interrupted)
+        #expect(try await KeepTalkingAIQueueEntry.query(on: fixture.identity.database).first()?.state == .waiting)
 
         await fixture.model.release("first")
         await fixture.start()
@@ -215,6 +275,10 @@ struct AIQueueTests {
         #expect(try await fixture.count("ask hello") == 0)
         await fixture.model.release("first")
         #expect(try await eventually { try await fixture.count("ask hello") == 1 })
+        #expect(
+            try await eventually {
+                try await KeepTalkingAIQueueEntry.query(on: fixture.identity.database).count() == 0
+            })
         await fixture.shutdown()
     }
 

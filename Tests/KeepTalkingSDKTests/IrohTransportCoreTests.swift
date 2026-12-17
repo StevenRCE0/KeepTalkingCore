@@ -501,7 +501,7 @@ struct IrohRoomStatusTests {
 struct IrohPeerStreamTests {
     @Test("A stream's first byte names its lane")
     func preambles() {
-        for lane in KeepTalkingEnvelopeDelivery.Lane.allCases {
+        for lane in KeepTalkingEnvelopeLane.allCases {
             let type = KeepTalkingIrohPeerFrame.StreamType.lane(lane)
             #expect(KeepTalkingIrohPeerFrame.StreamType(preamble: type.preamble) == type)
         }

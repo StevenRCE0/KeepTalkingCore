@@ -133,9 +133,6 @@ public enum KeepTalkingSyncActuator {
                 )
             )
 
-            // Attachment recovery is no longer nested here — it's a first-class
-            // ContextMaintenance task (`recoverAttachments`).
-
             guard kt.sync.isOpen(generation) else {
                 throw KeepTalkingClientError.clientDisconnected
             }

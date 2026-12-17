@@ -4,9 +4,8 @@ The push surface a host application observes: the signals on ``KeepTalkingClient
 
 ## Overview
 
-A host does not poll ``KeepTalkingClient``. The client owns the transport, the local
-database, the agent coordinator, and the executors, and it reports everything that
-happens through **signals** — multicast values a host subscribes to with
+A host does not poll ``KeepTalkingClient``. Everything that happens in the client's
+conversation is reported through **signals** — multicast values a host subscribes to with
 ``KeepTalkingObservable/observe(_:)`` or iterates with ``KeepTalkingObservable/values``.
 Subscribe early (before ``KeepTalkingClient/connect()`` for anything transport-related)
 and treat the signals as the only supported way to learn that something changed.
@@ -28,8 +27,7 @@ Two primitives carry everything:
   SwiftUI body that reads `current` re-renders when it changes, with no subscription
   and no mirror property in a view model.
 
-Handlers that *return a decision* — ``KeepTalkingClient/setActionApprovalHandler(_:)``,
-``KeepTalkingClient/setActionCreationHandler(_:)``,
+Handlers that *return a decision* — ``KeepTalkingClient/setActionCreationHandler(_:)``,
 the MCP and ACP auth handlers, ``KeepTalkingClient/setSemanticSearchCallback(_:)`` — are
 request/response seams, not events, and remain closures.
 
@@ -156,11 +154,14 @@ Emitting is internal to the package; a host never sends. An operation reaches th
 through its scope, `kt.signals`:
 
 ```swift
-extension KeepTalkingNodesActuator {
+extension KeepTalkingMessagingActuator {
     @KeepTalkingOperation(.public)
-    private static func updateSideNote(_ kt: any KeepTalkingReceivingContext, in contextID: UUID, …) async throws {
-        try await kt.localStore.write(…)            // do the work first
+    private static func upsertSideNote(
+        _ kt: any KeepTalkingReceivingContext, key: String, value: String, in contextID: UUID
+    ) async throws -> KeepTalkingSideNoteDTO {
+        let note = try await writeSideNote(…)       // do the work first
         kt.signals.sideNoteChanges.send(contextID)  // then tell the world
+        return note
     }
 }
 ```
@@ -171,11 +172,9 @@ own locks, and no handler will ever re-enter it. State signals add a dedupe vari
 
 ### Adding a signal
 
-One stored member on ``KeepTalkingClientSignals`` with a doc comment; nothing else to
-wire, because the client's subscript forwards any key path on the box:
+One stored member on ``KeepTalkingClientSignals``; nothing else to wire, because the client's subscript forwards any key path on the box:
 
 ```swift
-/// A context's pinned summary was regenerated. Carries the context.
 public let summaryRefreshes = KeepTalkingSignal<UUID>()
 ```
 
@@ -198,8 +197,6 @@ final class SummaryEngine {
 self.summaryEngine = SummaryEngine(refreshes: signals.summaryRefreshes)
 ```
 
-That is exactly how the connection is wired.
-
 ### Testing
 
 Signals deliver asynchronously, so a test records and waits for a count rather than
@@ -212,7 +209,7 @@ func sideNotePing() async throws {
     let pings = SignalRecorder<UUID>()
     client.sideNoteChanges.observe { pings.record($0) }
 
-    try await KeepTalkingNodesActuator.updateSideNote(in: contextID, …)(client)
+    try await KeepTalkingMessagingActuator.upsertSideNote(key: "venue", value: "Room 4", in: contextID)(client)
 
     await pings.waitForCount(1)
     #expect(pings.snapshot == [contextID])
@@ -317,8 +314,8 @@ while a conversation has no client. Bind it once with the handlers you bind to c
 ## Threads, mappings, and notes
 
 **Invalidation pings** carry little. ``KeepTalkingClientSignals/mappingChanges`` says "that
-table moved" and expects the host to re-read — sent by thread re-naming and by the instance
-`setAppearance`; ``KeepTalkingClientSignals/threadChanges``
+table moved" and expects the host to re-read — sent when threading names a thread and when a
+member shares an alias; ``KeepTalkingClientSignals/threadChanges``
 names the context whose threads changed, so a host re-reads that context's thread rows
 and boundaries and nothing else. The SDK does not diff Fluent models across a
 concurrency domain.
@@ -337,7 +334,7 @@ source of truth.
   committed grant mutation, after the database work returned, one commit per peer
   whose access changed. Never emits when the mutation throws.
 - ``KeepTalkingClientSignals/peerInvites`` — a member of this context invited this
-  node to connect directly; accept it with ``KeepTalkingPeerClient/acceptInvite(_:scope:in:)``.
+  node to connect directly; accept it with ``KeepTalkingPeerClient/acceptInvite(_:in:)``.
 
 ## Transport and peers
 
@@ -358,11 +355,11 @@ source of truth.
 
 ### log
 
-``KeepTalkingClientSignals/log`` carries the diagnostic lines every layer of the SDK writes,
+``KeepTalkingClientSignals/log`` carries the diagnostic lines of the client's conversation,
 from the transport threads to the agent loops — thousands per second during a
 reconnect storm. It is an event signal, so subscribe before ``KeepTalkingClient/connect()``
-or early transport traces are lost. The transport and the skill and MCP managers are
-handed the same sink at init, so nothing has to be forwarded by hand.
+or early transport traces are lost. The skill and MCP managers serve every conversation, so
+they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
 
 ## Topics
 

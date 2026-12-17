@@ -99,7 +99,7 @@ struct DirectHostTests {
 
     private static func received(
         _ node: UUID,
-        _ lane: KeepTalkingEnvelopeDelivery.Lane,
+        _ lane: KeepTalkingEnvelopeLane,
         _ payload: Data,
         via path: Host.Path
     ) -> (Host.Event) -> Bool {

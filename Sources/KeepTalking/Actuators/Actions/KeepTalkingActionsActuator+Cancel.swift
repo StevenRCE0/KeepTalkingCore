@@ -3,7 +3,6 @@ import MCP
 
 extension KeepTalkingActionsActuator {
     static let cancelActionID = UUID(uuidString: "00000000-0000-0000-0000-000000434E4C")!
-    static let cancelledBeforeArrivalCacheLimit = 256
 
     static func actionCallCancelledResult(
         _ request: KeepTalkingActionCallRequest

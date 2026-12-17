@@ -60,7 +60,7 @@ struct WaitingCardTests {
         let coordinator = client.agentCoordinator
         let awaitedID = try awaited.requireID()
         let waiting = Task {
-            try await coordinator.awaitContinuation(continuationID: awaitedID, agentTurnID: UUID())
+            try await coordinator.awaitContinuation(continuationID: awaitedID)
         }
         while !(await coordinator.isWaiting(on: awaitedID)) { await Task.yield() }
 
@@ -86,7 +86,7 @@ struct WaitingCardTests {
         let client = try client(fixture, 0)
         let id = try card.requireID()
         let coordinator = client.agentCoordinator
-        let waiting = Task { try await coordinator.awaitContinuation(continuationID: id, agentTurnID: turn) }
+        let waiting = Task { try await coordinator.awaitContinuation(continuationID: id) }
         while !(await coordinator.isWaiting(on: id)) { await Task.yield() }
         await KeepTalkingOrchestrationActuator.expireContinuation(
             client, continuationID: id, agentTurnID: turn, contextID: client.contextID, targetNodeID: UUID(),

@@ -205,7 +205,7 @@ final class FakePairAttachment: KeepTalkingTransportPairAttachment, @unchecked S
         detached.withLockedValue { $0 = true }
     }
 
-    func send(_ frame: Data, lane: KeepTalkingEnvelopeDelivery.Lane) throws {
+    func send(_ frame: Data, lane: KeepTalkingEnvelopeLane) throws {
         guard !isDetached else { throw KeepTalkingTransportError.notAttached }
         sfu?.publish(frame, from: self)
     }

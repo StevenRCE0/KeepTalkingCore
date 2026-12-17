@@ -10,35 +10,15 @@ public enum KeepTalkingActionsActuator {
     static let actionCallAckRetryLimit = 2
 
     @KeepTalkingOperation(.public)
-    private static func deliveryNodeID(
-        _ kt: any KeepTalkingReceivingContext,
-        forRemoteOwnerNodeID ownerNodeID: UUID
-    ) async throws -> UUID {
-        ownerNodeID
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func deliveryNodeID(
-        _ kt: any KeepTalkingReceivingContext,
-        for action: KeepTalkingAction
-    ) async throws -> UUID? {
-        guard let ownerNodeID = action.$node.id else {
-            return nil
-        }
-
-        return try await Self.deliveryNodeID(forRemoteOwnerNodeID: ownerNodeID)(kt)
-    }
-
-    @KeepTalkingOperation(.public)
     private static func isActionReachable(
         _ kt: any KeepTalkingReceivingContext,
         _ action: KeepTalkingAction
     ) async -> Bool {
-        guard let deliveryNodeID = try? await Self.deliveryNodeID(for: action)(kt) else {
+        guard let ownerNodeID = action.$node.id else {
             return false
         }
 
-        return kt.isNodeReachable(deliveryNodeID)
+        return kt.isNodeReachable(ownerNodeID)
     }
 
     /// Live MCP runtime health for a locally-owned action.
@@ -70,13 +50,6 @@ public enum KeepTalkingActionsActuator {
             return await KeepTalkingTransferActuator.handleStageFilePreflight(request)(kt)
         }
         #endif
-        if request.call.action == cancelActionID {
-            if let onAcknowledgement {
-                await onAcknowledgement(.accepted, "Cancellation received.")
-            }
-
-            return handleIncomingCancelRequest(request)(kt)
-        }
 
         return await withActionCallActivity(kt, for: request) {
             await performActionCallRequest(

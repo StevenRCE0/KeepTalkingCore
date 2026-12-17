@@ -15,7 +15,7 @@ in a single step.
 
 Provisioning is explicitly narrower than identity. Minting a node's keypair
 and establishing PassKV trust relations happen separately, through the normal
-node-identity and trust-invitation paths — a bundle configures a node that
+node-identity and peer-invite paths — a bundle configures a node that
 already exists (or that the host creates alongside applying it); it never
 mints or authorizes one. Keep that boundary in mind when reading the bundle's
 fields: everything in it is settings, never key material.
@@ -29,7 +29,7 @@ fields: everything in it is settings, never key material.
 AI (``KeepTalkingProvisionBundle/providers``,
 ``KeepTalkingProvisionBundle/roleAssignments``,
 ``KeepTalkingProvisionBundle/webSearch``), and preferences (wake keyword,
-response languages, connection limits, attachment sync lookback, analytics
+response languages, attachment sync lookback, analytics
 opt-in). Every field is optional at the *bundle* level, and that `nil` carries
 meaning: it means "this profile does not configure this field," not "clear
 it." A bundle is a diff to apply on top of whatever the node already has, not

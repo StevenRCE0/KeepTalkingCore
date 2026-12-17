@@ -19,7 +19,6 @@ struct CreateAIQueueMigration: AsyncMigration {
             .field("checkpoint", .data)
             .field("error_message", .string)
             .field("created_at", .datetime, .required)
-            .field("started_at", .datetime)
             .field("updated_at", .datetime, .required)
             .create()
     }

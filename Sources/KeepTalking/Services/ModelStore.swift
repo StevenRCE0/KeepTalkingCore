@@ -279,7 +279,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             RetireContextTrustMigration(),
             AddOutboxQueueStateMigration(),
             CreateAIQueueMigration(),
-            RetireExecutionQueueMigration(),
+            RetireQueueInterimMigration(),
             AddContextSyncRevisionMigration(),
             to: databaseID
         )

@@ -109,8 +109,7 @@ extension KeepTalkingContextMessage {
         ///                   of the call. This row replicates to every member of the context, but a
         ///                   command line or a file path is the caller's and the executor's business
         ///                   alone — so the hint stays legible to everyone while the arguments open
-        ///                   only for those two. Seal with `KeepTalkingClient.sealCallParameters`,
-        ///                   read with `openSealedCallParameters` (nil for anyone else).
+        ///                   only for those two.
         case intermediate(
             hint: String,
             targetNodeID: UUID? = nil,

@@ -84,7 +84,7 @@ struct QueueTests {
         entry.state = .running
         try await KeepTalkingQueueActuator.enqueue(entry)(fixture.identity)
         try await KeepTalkingQueueActuator.recover(
-            KeepTalkingOutboxEntry.self, from: [.running], to: .waiting)(fixture.identity)
+            KeepTalkingOutboxEntry.self, from: [.running])(fixture.identity)
         #expect(fixture.identity.queues.outbox.current.map(\.state) == [.waiting])
         await fixture.identity.localStore.shutdown()
     }

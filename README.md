@@ -11,20 +11,18 @@ Swift package providing the core engine for KeepTalking — a distributed AI con
 
 ## Platforms
 
-iOS 17.5+, macOS 14.5+, visionOS 1+ — swift-tools-version 6.1, built with the Swift 6.3.2 toolchain (`.swift-version`). The iOS and macOS floors are those of the vendored iroh library; visionOS builds without a transport.
+iOS 17.5+, macOS 15+, visionOS 1+ — swift-tools-version 6.1, built with the toolchain in `.swift-version`. The iOS floor is the vendored iroh library's, the macOS one gRPC Swift 2's; visionOS builds without a transport.
 
 ## Architecture
 
 ```
 Sources/KeepTalking/
-├── Client.swift                    # KeepTalkingClient — main SDK entry point
-├── FluentManager.swift             # Fluent database handle + connection lifecycle
-├── ClientControllers/              # 35 files, one `extension KeepTalkingClient` per concern:
-│                                   #   messaging, pagination, threads, workspaces, mappings,
-│                                   #   nodes/aliases, action call/cancel/catalog, sealed params,
-│                                   #   agent-turn continuation, context & transcript sync,
-│                                   #   maintenance, trust, blobs/OTB, outbox, push wake,
-│                                   #   staged files, side notes, semantic memory, voice, AI
+├── Client/                         # KeepTalkingClient, the identity every conversation shares, followed
+│                                   #   conversations, the peer client, the action runtime and run pool, queues
+├── Actuators/                      # Operations, one enum per area: context, messaging, nodes, actions,
+│                                   #   orchestration, queue, sync, transfer, voice, workspace, crypto, direct
+├── Database/                       # Fluent handle + admission lanes
+├── Signals/                        # The signal box a client publishes through
 ├── Models/                         # Fluent models + the value types that travel with them
 │   ├── KeepTalkingContextMessage   # Raw conversation history rows
 │   ├── KeepTalkingThread           # Conversation segment — live tail, or frozen at a turning point
@@ -33,13 +31,14 @@ Sources/KeepTalking/
 │   ├── KeepTalkingAction           # Distributed function call + grants/ACLs
 │   ├── KeepTalkingMapping          # Alias/tag mappings onto node/context/thread/action
 │   ├── KeepTalkingSideNote         # Replicated per-context notes (counter+writer versioned)
-│   └── KeepTalkingOutboxEntry      # "Existence is retry" send ledger
+│   └── Queue/                      # Rows of the AI queue and the outbox
 ├── Services/
 │   ├── AIConnectors/               # LLM provider abstraction layer
 │   │   ├── AIConnector.swift       # Protocol — completeTurn(messages:tools:...)
 │   │   ├── AIMessage.swift         # KT-native message IR (multimodal)
 │   │   ├── OpenAIConnector.swift   # OpenRouter + OpenAI + custom endpoints
 │   │   ├── AnthropicConnector.swift # Anthropic Messages API
+│   │   ├── GeminiConnector.swift   # Gemini generateContent API
 │   │   ├── MetaTools/              # Agent-facing built-in tools (attachments, JS eval, semantic search)
 │   │   ├── *WebSearchTool.swift    # OpenAI + OpenRouter provider-native web search
 │   │   └── *WebSearchBackend.swift # Standalone backend protocol + Exa implementation
@@ -64,7 +63,7 @@ Sources/KeepTalking/
 │   │   ├── MCPStdioTransportLaunching.swift # MCP stdio launcher protocol + handle
 │   │   ├── MCPCredentialStore.swift # Keychain-only HTTP MCP headers + OAuth client secret
 │   │   ├── JSRuntime.swift         # JS evaluation seam — engine injected by the host (setJSRuntime)
-│   │   ├── KTResourceManifest.swift # Per-run I/O manifest — KT_<KIND>_<H8> handles, env + prompt block
+│   │   ├── KTResourceManifest.swift # Per-run I/O manifest — KT_<KIND>_<WORDS> handles, env + prompt block
 │   │   ├── KTCallBinding.swift     # Path-free device-side projection of one declared object
 │   │   ├── FilesystemActionManager.swift # Filesystem actions + OTB transfer bridge
 │   │   ├── SemanticRetrievalActionManager.swift # Retrieval-backed actions
@@ -100,10 +99,9 @@ Sources/KeepTalking/
 │       └── KeepTalkingIrohBluetooth*.swift # Process-wide Bluetooth radio + identity reader
 ├── Envelope/                       # Wire contract: kinds, lanes, kind-tagged packet coding, typed dispatch
 │   ├── Models/                     # Per-kind envelope payload conformances
-│   ├── Controllers/                # Inbound handlers (messaging, node, sync, action call/catalog, blobs)
 │   └── Helpers/                    # Advertised actions, node & relation status
 ├── Migrations/                     # SQLite schema (Fluent)
-├── Cryptos/                        # Keychain, node identity, frame ciphers, trust handshake
+├── Cryptos/                        # Keychain, node identity, frame ciphers, peer invites
 ├── Helpers/                        # Shared utilities (UUIDv7, MIME, patient wait, provisioning)
 └── KeepTalking.docc/               # DocC catalog — `swift package generate-documentation`
 ```
@@ -155,17 +153,18 @@ Built-in connectors:
 |---|---|
 | `OpenAIConnector` | `.openRouter`, `.openAI`, `.custom(baseURL:)` |
 | `AnthropicConnector` | `.anthropic`, `.custom(baseURL:)` |
+| `GeminiConnector` | `.gemini`, `.custom(baseURL:)` |
 
 The message IR (`AIMessage`, `AIToolCall`, `AIToolChoice`) is multimodal: an `AIMessage.Content` is either plain text or a list of `AIMessage.Part` values — `.text`, `.imageURL` (`data:` URLs allowed, which is how attachments are inlined for vision models), and `.inputAudio(data:format:)`. `AIMessage` additionally carries `audioReference` so a multi-turn audio conversation can cite a prior audio output by ID instead of re-sending bytes. `AIMessage.Content.text` is a lossy plain-text projection for providers that only accept a string body; callers needing vision must handle `.parts` explicitly. Connectors map what their provider supports and drop the rest deliberately rather than silently — `AnthropicConnector`, for example, substitutes a text placeholder for audio input and does not emit `responseFormat` or per-message `name`. `AITurnResult` surfaces optional reasoning (`thinking`) and audio output in addition to the assistant text and tool calls.
 
 ## Runtime I/O Model
 
-Per-run action and skill I/O is centralized under `Services/IO`; the cross-node staging *call flow* that wraps a remote call sits alongside it in `ClientControllers` (`KeepTalkingClient+StagedFileController`, `KeepTalkingClient+OneTimeBlobController`). All of these types are **internal** — the public surface a host sees is `KTResourceManifest`, the `KeepTalkingActionCall*` models, and the `actionCallActivities` signal.
+Per-run action and skill I/O is centralized under `Services/IO`; the cross-node staging *call flow* that wraps a remote call sits in `Actuators/Transfer`. All of these types are **internal** — the public surface a host sees is `KTResourceManifest`, the `KeepTalkingActionCall*` models, and the `actionCallActivities` signal.
 
 - The internal `KeepTalkingIOManager` owns the per-run contract: staging inputs, binding an action's declared objects to concrete input paths and workspace-backed output slots (`KTCallBinding`), resolving the sandbox policy with the run's granted directories (`KT_ATTACHMENTS` read-only, `KT_WORKSPACE` read-write), building `KTResourceManifest` from the *already-granted* candidates, harvesting whatever landed in the output slots, delivering the produced resources, and tearing the run's scratch state down. Binding, policy resolution, manifest construction and output harvesting are macOS-only (`#if os(macOS)`); produced-resource delivery and staged-resource lookup are cross-platform.
 - `KeepTalkingStagingIOManager` is the IO manager's staging runtime. It materialises the context's *ready* blob attachments into a scratch directory (hard-linking from the blob store, falling back to a copy), resolves the call's staged OTB input handles into that same directory, tracks which scratch directories the run owns, and removes exactly those on cleanup. Underneath it, `KeepTalkingStagingIOStore` is a TTL- and quota-bounded actor holding files peers preflighted onto this node, keyed by opaque handle — caller-scoped, refused before decryption when over quota, and split into consume-on-use input relays versus produced outputs that survive consumption so an output can be re-fed as a later call's input.
 - `KeepTalkingIOManager+Transcript` owns AI-facing presentation: tool-result messages, native attachment/user-message injection, context-resource readouts, voice transcript readouts, staged-file readouts, and produced-resource transcript injection. Oversized resources are skipped rather than truncated and unreadable ones are logged and skipped; neither aborts the turn.
-- `KTResourceManifest` (the one public type here) is the per-run description handed to the executing agent — a sandboxed skill shell or an ACP agent alike; MCP tool calls deliberately get none, since a stdio server is launched once with a static environment and reused. Each granted resource becomes an entry with a canonical `KT_<KIND>_<HEX>` handle, and the same entry array drives both `environmentVariables()` and `promptBlock()`, so the handle the agent cites and the `$KT_…` variable the shell sees can never drift apart. It describes what the run may read and write; it accepts only already-granted candidates and is not the place to stage files or fetch attachments.
+- `KTResourceManifest` (the one public type here) is the per-run description handed to the executing agent — a sandboxed skill shell or an ACP agent alike; MCP tool calls deliberately get none, since a stdio server is launched once with a static environment and reused. Each granted resource becomes an entry with a canonical `KT_<KIND>_<WORDS>` handle, and the same entry array drives both `environmentVariables()` and `promptBlock()`, so the handle the agent cites and the `$KT_…` variable the shell sees can never drift apart. It describes what the run may read and write; it accepts only already-granted candidates and is not the place to stage files or fetch attachments.
 
 The intended rule is simple: resources are emitted and collected through the IO runtime. Models should receive available run resources through the turn context/presentation path, not discover OTBs by calling extra retrieval tools. If this pipeline exposes a bug, fix the bug in this model rather than adding another client-side staging or attachment shim.
 
@@ -187,10 +186,10 @@ let client = KeepTalkingClient(config: config, identity: identity, transport: .i
 | Routes | `keeptalking/sfu/3` (one session, one `FOLLOW` for every room; the SFU fans each publish out, `PUBLISH_TO` for one member) and `keeptalking/peer/2` links (relay first, direct when hole punching works; the lower id dials). `KeepTalkingIrohDeliveryPolicy.automatic(sfuAtMembers: 4)` puts small rooms on the mesh, larger ones on the SFU. Bluetooth (`off` / `whenNetworkFails` / `always`) carries the mesh offline; voice never rides it. |
 | Membership | Only from presence sealed with the context secret, via the SFU or the hello every link opens with. The SFU roster is discovery, not membership. |
 | Presence | Online means the SFU lists the member now or a link reaches it. Nothing is announced on a timer. |
-| Lanes | `KeepTalkingEnvelopeKind.delivery` gives each kind a lane and an idempotence claim: `control` (trust, call state, acks, blob negotiation), `interactive` (messages, attachments, transcript lines, action traffic), `bulk` (context sync, node state; a stream per envelope). Each lane is its own QUIC stream on every route. |
+| Lanes | `KeepTalkingEnvelopeKind.lane` gives each kind its lane: `control` (peer invites, call state, acks, blob negotiation), `interactive` (messages, attachments, transcript lines, action traffic), `bulk` (context sync, node state; a stream per envelope). Each lane is its own QUIC stream on every route. |
 | Sending | Never waits on a connection: on the mesh every member has a 16 MiB queue per lane, drained by whichever link carries it. Throws only with no route, not connected, or over the 1 MiB frame ceiling (the outbox drops that row; nothing fragments). |
 | Status | `KeepTalkingTransportStatus`: `connecting` / `ready` / `degraded` / `offline` + a display path (`sfu` / `direct` / `relay` / `bluetooth`). `client.transportStatus()`, the `lifecycle` signal, `KeepTalkingFollowedConversations.statuses`. |
-| Dedup | None at transport. Every kind but the trust request is idempotent; duplicates are absorbed at persistence by row id. Node status carries `issuedAtMs`; receivers keep the newest. |
+| Dedup | None at transport; duplicates are absorbed at persistence by row id. Node status carries a `revision`; receivers keep the newest. |
 | Blobs | Pull-only: `wanted` → `offer` → `pull` from one holder → a blob stream per transfer, point to point, resumable from an offset, digest-checked. One-time blobs are snapshotted into a holder outbox and pulled as soon as the request/result carrying the ref arrives. |
 | Voice | Datagrams only, to members in the call (`LISTEN`); sender and target ride inside the call's seal. No modes, ICE or SDP. |
 
@@ -198,7 +197,7 @@ let client = KeepTalkingClient(config: config, identity: identity, transport: .i
 
 ## SDK Usage
 
-`KeepTalkingClient` is the single long-lived entry point. It is built on a `KeepTalkingIdentity`, which holds the store, keys, blobs and executors every conversation of one node shares. Neither initializer throws or is async; build the store first, then inject it.
+`KeepTalkingClient` drives one conversation. It is built on a `KeepTalkingIdentity`, which holds the store, keys, blobs and executors every conversation of one node shares. Neither initializer throws or is async; build the store first, then inject it.
 
 ```swift
 import Foundation
@@ -217,19 +216,17 @@ let config = KeepTalkingConfig(
 )
 
 // 4. Client. The default keychain is in-memory and forgets every secret on exit;
-//    Apple-platform hosts should pass the SecItem-backed store.
-let identity = KeepTalkingIdentity(
-    node: config.node,
-    localStore: store,
-    keychain: KeepTalkingSecItemKeychainStore.shared
-)
+//    an app passes its own `KeepTalkingKeychainStore`.
+let identity = KeepTalkingIdentity(node: config.node, localStore: store)
 let client = KeepTalkingClient(config: config, identity: identity, transport: .iroh(host))
 client.log.observe { line in print(line) }
 
-// 5. Create the context (mints its secret), attach its room, and send.
-let context = try await client.createContext(named: "First context")
+// 5. Create the context, attach its room (which mints its secret), and send.
+let context = try await KeepTalkingContextActuator.createContext(
+    contextID: config.contextID, named: "First context"
+)(store.database)
 try await client.connect()
-try await client.send("Hello from my first node.", in: context)
+try await KeepTalkingMessagingActuator.send("Hello from my first node.", in: context)(client)
 
 // 6. Tear down: detach, stop the transport, then drain the store.
 client.disconnect()
@@ -237,14 +234,13 @@ await host.shutdown()
 await store.shutdown()
 ```
 
-`KeepTalkingSecItemKeychainStore` is Apple-only (`#if canImport(Security)`); on Linux and Windows supply your own `KeepTalkingKeychainStore`, or accept the in-memory default and its consequences.
-
-To join a context this node did not create, install the out-of-band secret instead of calling `createContext`:
+To join a context this node did not create, install the out-of-band secret before connecting:
 
 ```swift
-try await client.setGroupChatSecret(sharedSecret, for: config.contextID)
+try await KeepTalkingContextActuator.createContext(contextID: config.contextID)(store.database)
+try await KeepTalkingNodesActuator.setGroupChatSecret(sharedSecret, for: config.contextID)(client)
 try await client.connect()
-try await client.send("Joining in.", in: config.contextID)
+try await KeepTalkingMessagingActuator.send("Joining in.", in: config.contextID)(client)
 ```
 
 ## Build
@@ -290,7 +286,7 @@ swift run KeepTalking --skill add-directory doc-summarizer ~/.codex/skills/doc-s
 swift run KeepTalking --skill list
 ```
 
-**Flags:** `--relay <url>`, `--sfu-id <hex>` (default: looked up at `<relay>/kt/sfu`), `--node <uuid>` (alias `--id`), `--context <uuid>`, `--db-path <sqlite-file>`, `--message <text>` (one-shot send, then exit), `--openai-api-key <key>`, `--openai-endpoint <url>`, `--model <id>`, `--act-model <id>`, `--mcp …`, `--skill …`, `--help`.
+**Flags:** `--relay <url>`, `--sfu-id <hex>` (default: looked up at `<relay>/kt/sfu`), `--node <uuid>` (alias `--id`), `--context <uuid>`, `--db-path <sqlite-file>`, `--message <text>` (one-shot send, then exit), `--ai <prompt>` (one-shot agent run, then exit), `--profile <name>`, `--provider <openrouter|openai|anthropic|custom>`, `--api-key <key>`, `--endpoint <url>`, `--model <id>`, `--act-model <id>`, `--effort <level>`, `--mcp …`, `--skill …`, `--help`.
 
 **Environment variables:**
 ```bash
@@ -299,9 +295,11 @@ export KT_SFU_ID="…"                                     # optional SFU endpoi
 export KT_NODE="2B2F4C53-13E7-4A0A-A1FB-FA460279EEA9"    # default: random UUID
 export KT_CONTEXT="11111111-2222-3333-4444-555555555555" # default: all-zero UUID
 export KT_DB_PATH="$HOME/Library/Application Support/KeepTalking/custom.sqlite"
-export OPENAI_API_KEY="..."             # enables /ai
-export KT_OPENAI_ENDPOINT="..."         # or OPENAI_ENDPOINT / OPENAI_BASE_URL
-export KT_MODEL="..."                   # node-wide main agent model, required for /ai
+export KT_PROFILE="..."                 # saved provider profile, see `KeepTalking profile`
+export OPENROUTER_API_KEY="..."         # or OPENAI_API_KEY / ANTHROPIC_API_KEY, by --provider
+export KT_OPENAI_ENDPOINT="..."         # OpenAI-compatible endpoint
+export KT_MODEL="..."                   # node-wide main agent model
+export KT_ACT_MODEL="..."               # node-wide ACT model, default: the main model
 swift run KeepTalking
 ```
 
@@ -309,8 +307,6 @@ swift run KeepTalking
 
 - `/new` — create and join a new context; prints the invite `/join` line and the base64 key
 - `/join <context-uuid>` — join an existing context (prompts on stdin for the encryption key)
-- `/trust <node-uuid> [all|context|<context-uuid>]` — mark a node as trusted (default `all`)
-- `/lure <node-uuid> <pubkey>` — record a node→pubkey trust entry
 - `/actions list` · `/actions grant <node-id> <action-id> [context|all]`
 - `/mcp list` · `/mcp remove <action-id>` · `/mcp add http …` · `/mcp add stdio …`
 - `/skill list` · `/skill remove <action-id>` · `/skill add directory <name> <path> [description]`

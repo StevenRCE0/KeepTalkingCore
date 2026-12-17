@@ -219,9 +219,9 @@ extension KeepTalkingOrchestrationActuator {
             state: state
         )
 
-        try await KeepTalkingTransferActuator.sendTrustedEnvelope(
-            response,
-            cryptorSource: KeepTalkingCryptoActuator.trustedEnvelopeCryptorSource()(kt)
+        let sealed = try await KeepTalkingCryptoActuator.encryptAgentTurnContinuationResponseEnvelope(response)(kt)
+        try KeepTalkingTransferActuator.sendEnvelope(
+            KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope(sealed)
         )(kt)
     }
 
@@ -420,10 +420,7 @@ extension KeepTalkingOrchestrationActuator {
         }
         defer { expiryTimer.cancel() }
 
-        let response = try await kt.agentCoordinator.awaitContinuation(
-            continuationID: continuationID,
-            agentTurnID: agentTurnID
-        )
+        let response = try await kt.agentCoordinator.awaitContinuation(continuationID: continuationID)
 
         await kt.queues.aiRunner.resume(agentTurnID: agentTurnID, in: kt)
 

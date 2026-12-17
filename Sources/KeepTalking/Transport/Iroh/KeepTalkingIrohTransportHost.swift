@@ -36,7 +36,7 @@ import Logging
 ///   The SFU roster is only discovery.
 /// - **Delivery** — per room, the SFU or the mesh (`DeliveryPolicy`); on the
 ///   SFU, broadcasts fan out and directed frames go to one member
-///   (PUBLISH_TO). Every frame rides a lane (`KeepTalkingEnvelopeDelivery`):
+///   (PUBLISH_TO). Every frame rides a lane (`KeepTalkingEnvelopeLane`):
 ///   control and interactive are long-lived ordered streams, bulk frames get
 ///   a stream each, so no lane waits behind another. On the mesh every known
 ///   member has a byte-bounded queue per lane, drained by whichever of its
@@ -96,7 +96,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     public typealias DeliveryPolicy = KeepTalkingIrohDeliveryPolicy
     public typealias Route = KeepTalkingIrohRoute
     typealias FrameKind = KeepTalkingIrohPeerFrame.Kind
-    typealias Lane = KeepTalkingEnvelopeDelivery.Lane
+    typealias Lane = KeepTalkingEnvelopeLane
     typealias Instant = SuspendingClock.Instant
 
     enum HostError: LocalizedError {

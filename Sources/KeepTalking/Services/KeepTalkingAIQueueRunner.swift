@@ -52,9 +52,6 @@ actor KeepTalkingAIQueueRunner {
     private var turns: [UUID: UUID] = [:]
     private var runs: [UUID: Run] = [:]
     private var observers: [UUID: [AsyncStream<KeepTalkingAIQueueEvent>.Continuation]] = [:]
-    private var working = 0
-
-    var isIdle: Bool { working == 0 }
 
     func start(_ host: KeepTalkingAIQueueHost, in kt: any KeepTalkingOperationContext) async {
         self.host = host
@@ -62,9 +59,9 @@ actor KeepTalkingAIQueueRunner {
         if !hasRecovered {
             hasRecovered = true
             try? await KeepTalkingQueueActuator.recover(
-                KeepTalkingAIQueueEntry.self, from: [.running, .parked], to: .interrupted)(kt)
+                KeepTalkingAIQueueEntry.self, from: [.running, .parked])(kt)
             try? await KeepTalkingQueueActuator.recover(
-                KeepTalkingOutboxEntry.self, from: [.running], to: .waiting)(kt)
+                KeepTalkingOutboxEntry.self, from: [.running])(kt)
         }
         await startWaiting(in: kt)
     }
@@ -85,58 +82,63 @@ actor KeepTalkingAIQueueRunner {
         guard host != nil, !isPaused else { return }
         let rows =
             (try? await KeepTalkingAIQueueEntry.query(on: kt.database)
-                .filter(\.$state ~~ [.waiting, .interrupted])
+                .filter(\.$state == .waiting)
                 .sort(\.$createdAt, .ascending)
                 .all()) ?? []
         for row in rows {
-            guard let id = row.id, turns[row.$context.id] == nil else { continue }
+            guard let id = row.id, runs[id] == nil, turns[row.$context.id] == nil else { continue }
             turns[row.$context.id] = id
-            working += 1
-            Task {
-                await begin(id, in: row.$context.id, kt)
-                working -= 1
-            }
+            Task { await begin(id, row, kt) }
         }
     }
 
-    private func begin(_ id: UUID, in contextID: UUID, _ kt: any KeepTalkingOperationContext) async {
+    private func begin(
+        _ id: UUID, _ row: KeepTalkingAIQueueEntry, _ kt: any KeepTalkingOperationContext
+    ) async {
+        let contextID = row.$context.id
         await host?.waitUntilActive()
-        guard let host, !isPaused,
-            let entry = try? await KeepTalkingQueueActuator.move(
-                id, of: KeepTalkingAIQueueEntry.self, from: [.waiting, .interrupted], to: .running
-            )(kt)
-        else {
+        guard let host, !isPaused else {
             await endTurn(of: id, in: contextID, kt)
+
             return
         }
-        let task = Task { try await Self.execute(entry, host: host, kt) }
-        runs[id] = Run(contextID: contextID, agentTurnID: entry.agentTurnID, task: task)
-        // A pause can land while the row was being claimed.
-        if isPaused { task.cancel() }
-        let result = await task.result
-        await settle(id, result, kt)
+        // The claim is part of the run, so a pause or a cancel during it finds the run.
+        let task = Task {
+            guard
+                let entry = try? await KeepTalkingQueueActuator.move(
+                    id, of: KeepTalkingAIQueueEntry.self, from: [.waiting], to: .running)(kt)
+            else { throw CancellationError() }
+            try Task.checkCancellation()
+
+            return try await Self.execute(entry, host: host, kt)
+        }
+        runs[id] = Run(contextID: contextID, agentTurnID: row.agentTurnID, task: task)
+        await settle(id, await task.result, kt)
         await host.messagesChanged(contextID)
     }
 
     private func settle(_ id: UUID, _ result: Result<String, any Error>, _ kt: any KeepTalkingOperationContext) async {
         guard let run = runs.removeValue(forKey: id) else { return }
+        let holdsTurn = turns[run.contextID] == id
+        var runsAgain = false
         switch result {
             case .success:
                 await finish(id, kt)
-            case .failure(is CancellationError) where isPaused && !run.isCancelledByPerson:
-                _ = try? await KeepTalkingQueueActuator.move(
-                    id, of: KeepTalkingAIQueueEntry.self, from: [.running, .parked], to: .interrupted)(kt)
-            case .failure(is CancellationError):
+            case .failure where run.isCancelledByPerson:
                 await finish(id, kt)
+            case .failure(is CancellationError):
+                let row = try? await KeepTalkingQueueActuator.move(
+                    id, of: KeepTalkingAIQueueEntry.self, from: [.waiting, .running, .parked], to: .waiting)(kt)
+                runsAgain = row != nil && !isPaused
             case .failure(let error):
                 let message = error.localizedDescription
                 _ = try? await KeepTalkingQueueActuator.move(
                     id, of: KeepTalkingAIQueueEntry.self, from: [.running, .parked], to: .failed
                 ) { $0.errorMessage = message }(kt)
         }
-        publish(.finished(result), for: id)
-        for observer in observers.removeValue(forKey: id) ?? [] { observer.finish() }
-        await endTurn(of: id, in: run.contextID, kt)
+        if !runsAgain { publishFinished(result, for: id) }
+        if holdsTurn { turns[run.contextID] = nil }
+        await startWaiting(in: kt)
     }
 
     private func finish(_ id: UUID, _ kt: any KeepTalkingOperationContext) async {
@@ -160,8 +162,7 @@ actor KeepTalkingAIQueueRunner {
             return
         }
         await finish(id, kt)
-        publish(.finished(.failure(CancellationError())), for: id)
-        for observer in observers.removeValue(forKey: id) ?? [] { observer.finish() }
+        publishFinished(.failure(CancellationError()), for: id)
         await startWaiting(in: kt)
     }
 
@@ -188,6 +189,11 @@ actor KeepTalkingAIQueueRunner {
 
     private func publish(_ event: KeepTalkingAIQueueEvent, for id: UUID) {
         for observer in observers[id] ?? [] { observer.yield(event) }
+    }
+
+    private func publishFinished(_ result: Result<String, any Error>, for id: UUID) {
+        publish(.finished(result), for: id)
+        for observer in observers.removeValue(forKey: id) ?? [] { observer.finish() }
     }
 
     // MARK: - Running a row

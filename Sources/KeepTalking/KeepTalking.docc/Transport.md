@@ -184,8 +184,8 @@ blob chunks included, goes through the SFU.
 
 ### Lanes
 
-Every envelope kind declares how it travels through ``KeepTalkingEnvelopeKind/delivery``:
-a ``KeepTalkingEnvelopeDelivery`` naming its lane and whether it is idempotent.
+Every envelope kind names the ``KeepTalkingEnvelopeLane`` it travels on, through
+``KeepTalkingEnvelopeKind/lane``.
 
 | Lane | Carries |
 |---|---|
@@ -202,11 +202,6 @@ The cost is ordering across lanes and between bulk envelopes, which receivers ab
 status is the case that needed care: two snapshots from one sender can arrive out of
 order, so each carries ``KeepTalkingNodeStatus/revision``, strictly increasing per sender
 process, and a receiver keeps only the newest per sender and context.
-
-``KeepTalkingEnvelopeDelivery/isIdempotent`` states whether a kind is safe to deliver more
-than once — after a resync, or over a second route. Every kind is except the trust
-request: a second one mints a fresh ephemeral key and strands the handshake, so it must be
-sent exactly once.
 
 ### Sending
 
@@ -230,7 +225,7 @@ that fit is the publisher's job, which is what context-sync paging and
 
 There is no transport-level sequence number and no dedup table. Duplicate delivery is
 absorbed at persistence, keyed on row ID. The outward publish is suppressed alongside the
-row: an async handler registered through ``KeepTalkingEnvelopeAsyncHandlers`` can report
+row: a handler registered through `KeepTalkingEnvelopeHandlers` can report
 whether the envelope actually changed anything locally, so a redelivered copy does not
 become a second user-facing notification.
 
@@ -238,8 +233,8 @@ become a second user-facing notification.
 
 ``KeepTalkingEnvelope`` is the protocol every wire payload conforms to. A conformer
 declares its static ``KeepTalkingEnvelopeKind`` and, optionally, a target peer and a
-transport context ID; its lane and idempotence are derived from the kind rather than
-restated per payload.
+transport context ID; its lane is derived from the kind rather than restated per
+payload.
 
 Serialisation is centralised in ``KeepTalkingEnvelopePacket``, a two-key container of `kind`
 and `payload` whose coding is a single exhaustive switch in both directions. Because the
@@ -369,9 +364,10 @@ because failing it would stop the tail flowing too.
 The same algorithm runs over a different table for voice transcript lines, per session,
 while a call is live; ``KeepTalkingContextSyncSnapshot`` and
 ``KeepTalkingVoiceTranscriptSyncSnapshot`` are the two streams it operates on. Side notes
-have no request of their own: the summary result carries the peer's whole set when the
-digests disagree, and a local edit is pushed to the context as a fire-and-forget
-``KeepTalkingContextSyncSideNotesPush``. Both merge by key and version. What each member
+and message deletions are reconciled as whole sets: the summary result carries the first
+page of the peer's set when the digests disagree, and the rest is asked for page by page. A
+local edit is pushed to the context as a fire-and-forget
+``KeepTalkingContextSyncSideNotesPush``. Notes merge by key and version. What each member
 calls itself here — its scoped alias, or an empty one when it shares none — rides both
 halves of every summary exchange and goes out as a ``KeepTalkingContextSyncAliasPush`` when
 it changes; its global alias rides ``KeepTalkingNodeStatus/alias`` instead, so only members
@@ -381,7 +377,7 @@ runs as its own maintenance pass rather than nested inside the reconcile: missin
 through blob negotiation (below). Sync envelopes ride the bulk lane, each on a stream of its
 own, so a long reconcile never delays the conversation it is repairing.
 
-A reconcile is single-flighted per peer, so the connect edge and the heartbeat cannot run two
+A reconcile is single-flighted per peer, so an arrival and the periodic sync cannot run two
 against the same peer at once. Progress is reported as a stream of
 ``KeepTalkingContextSyncEvent`` values through ``KeepTalkingClientSignals/contextSyncEvents``: one
 `started`, a `messagesApplied` carrying the ids each persisted page produced, and then
@@ -428,9 +424,9 @@ identities, so a file is reachable from any identity holding a record for it.
 ``KeepTalkingBlobReferenceIndex`` answers "which blobs is this database still referencing?"
 against one `Database` handle at a time, so a caller can open each identity, collect, and
 release rather than holding every store open at once. Within one database a blob record
-lives while something owns it — a context attachment, or the avatar in a live mapping's
-appearance, written through `KeepTalkingTransferActuator.storeBlob` outside any context — and
-`pruneStrayBlobs` asks both before deleting. Availability changes, including
+lives while something claims it — a context attachment, the avatar in a live mapping's
+appearance, or a workspace's stages and resources — and `pruneStrayBlobs` deletes only what
+nothing claims. Availability changes, including
 visible receive-progress steps, are reported through
 ``KeepTalkingClientSignals/blobAvailabilityChanges``.
 
@@ -495,10 +491,11 @@ A link carries only what needs no conversation:
 - action calls, their acknowledgements and results, and cancellations;
 - action catalog requests;
 - one-time blob pulls and chunks;
-- an owner's direct transactions and conversation joins, between its own devices.
+- between one owner's own devices: direct transactions, conversation joins, what each device
+  knows and is running, changes one makes on another, and approvals.
 
 ``KeepTalkingEnvelopeKind/directPeerGate`` names who may send each kind: any trusted peer
-for calls, catalogs and one-time blobs, owner devices alone for transactions and joins.
+for calls, catalogs and one-time blobs, owner devices alone for the rest.
 Any other kind arriving on a link is refused, and so is a call, acknowledgement or result
 whose caller or target doesn't match the peer at the other end.
 
@@ -538,8 +535,8 @@ asks again from its first missing chunk, and gives up after ten seconds without 
 
 - ``KeepTalkingEnvelope``
 - ``KeepTalkingEnvelopeKind``
-- ``KeepTalkingEnvelopeKind/delivery``
-- ``KeepTalkingEnvelopeDelivery``
+- ``KeepTalkingEnvelopeKind/lane``
+- ``KeepTalkingEnvelopeLane``
 - ``KeepTalkingEnvelopePacket``
 - ``KeepTalkingNodeStatus``
 
