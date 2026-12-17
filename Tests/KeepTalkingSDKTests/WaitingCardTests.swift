@@ -46,31 +46,18 @@ struct WaitingCardTests {
         let database = fixture.identity.database
         let elsewhere = card(in: fixture.contexts[0], from: fixture.identity.node, turn: UUID())
         let awaited = card(in: fixture.contexts[1], from: fixture.identity.node, turn: UUID())
-        let running = card(in: fixture.contexts[1], from: fixture.identity.node, turn: UUID())
         let stale = card(in: fixture.contexts[1], from: fixture.identity.node, turn: UUID())
-        for card in [elsewhere, awaited, running, stale] { try await card.create(on: database) }
-
-        let entry = KeepTalkingAIQueueEntry(
-            contextID: try fixture.contexts[1].requireID(), kind: .prompt, text: "ask")
-        entry.agentTurnID = try #require(running.agentTurnID)
-        entry.state = .parked
-        try await entry.create(on: database)
+        for card in [elsewhere, awaited, stale] { try await card.create(on: database) }
 
         let client = try client(fixture, 1)
         let coordinator = client.agentCoordinator
         let awaitedID = try awaited.requireID()
-        let waiting = Task {
-            try await coordinator.awaitContinuation(continuationID: awaitedID)
-        }
-        while !(await coordinator.isWaiting(on: awaitedID)) { await Task.yield() }
+        await coordinator.expect(awaitedID)
 
         await KeepTalkingOrchestrationActuator.reconcileStaleContinuations()(client)
         #expect(try await state(of: elsewhere, on: fixture.identity) == .pending)
         #expect(try await state(of: awaited, on: fixture.identity) == .pending)
-        #expect(try await state(of: running, on: fixture.identity) == .pending)
         #expect(try await state(of: stale, on: fixture.identity) == .cancelled)
-        waiting.cancel()
-        _ = try? await waiting.value
         await client.awaitStartupWork()
         await fixture.identity.localStore.shutdown()
     }
@@ -86,7 +73,7 @@ struct WaitingCardTests {
         let client = try client(fixture, 0)
         let id = try card.requireID()
         let coordinator = client.agentCoordinator
-        let waiting = Task { try await coordinator.awaitContinuation(continuationID: id) }
+        let waiting = Task { try await coordinator.awaitContinuation(id) }
         while !(await coordinator.isWaiting(on: id)) { await Task.yield() }
         await KeepTalkingOrchestrationActuator.expireContinuation(
             client, continuationID: id, agentTurnID: turn, contextID: client.contextID, targetNodeID: UUID(),
@@ -103,6 +90,37 @@ struct WaitingCardTests {
         let outcome = try await expire(.pending)
         #expect(outcome.answer == .cancelled)
         #expect(outcome.card == .cancelled)
+    }
+
+    @Test("an answer that comes before the turn waits is kept, and one nobody expects is dropped")
+    func earlyAnswer() async throws {
+        let coordinator = AgentCoordinator()
+        let card = UUID()
+        func answer(_ state: CardState) -> KeepTalkingAgentTurnContinuationResponse {
+            .init(
+                continuationMessageID: card, agentTurnID: UUID(), contextID: UUID(), responderNodeID: UUID(),
+                originNodeID: UUID(), state: state, encryptedPayload: Data())
+        }
+        await coordinator.deliverContinuationResponse(answer(.rejected))
+        #expect(await !coordinator.isWaiting(on: card))
+        await coordinator.expect(card)
+        await coordinator.deliverContinuationResponse(answer(.fulfilled))
+        #expect(try await coordinator.awaitContinuation(card).state == .fulfilled)
+        #expect(await !coordinator.isWaiting(on: card))
+    }
+
+    @Test("a card changes state once, whoever is first")
+    func firstAnswerWins() async throws {
+        let fixture = try await QueueTests.fixture()
+        let card = card(in: fixture.contexts[0], from: fixture.identity.node, turn: UUID())
+        try await card.create(on: fixture.identity.database)
+        let client = try client(fixture, 0)
+        let id = try card.requireID()
+        #expect(await KeepTalkingOrchestrationActuator.settleCard(client, id, as: .fulfilled))
+        #expect(await !KeepTalkingOrchestrationActuator.settleCard(client, id, as: .cancelled))
+        #expect(try await state(of: card, on: fixture.identity) == .fulfilled)
+        await client.awaitStartupWork()
+        await fixture.identity.localStore.shutdown()
     }
 
     @Test("a card something else closed still ends its turn")

@@ -33,59 +33,68 @@ struct QueueTests {
             identity: KeepTalkingIdentity(node: node, localStore: store), contexts: contexts, messages: messages)
     }
 
-    private func entry(_ fixture: Fixture, _ index: Int = 0) throws -> KeepTalkingOutboxEntry {
-        try KeepTalkingOutboxEntry(contextMessage: fixture.messages[index], context: fixture.contexts[index])
+    private func prompt(_ fixture: Fixture, _ index: Int = 0) throws -> KeepTalkingAIQueueEntry {
+        KeepTalkingAIQueueEntry(contextID: try fixture.contexts[index].requireID(), kind: .prompt, text: "ask")
+    }
+
+    private func leaveUnsent(_ fixture: Fixture, _ index: Int = 0) async throws {
+        try await KeepTalkingOutboxEntry(contextMessage: fixture.messages[index], context: fixture.contexts[index])
+            .create(on: fixture.identity.database)
+    }
+
+    private func unsent(_ fixture: Fixture) async throws -> [UUID?] {
+        try await KeepTalkingOutboxEntry.query(on: fixture.identity.database).all().map(\.$contextMessage.id)
     }
 
     @Test("many runners reach for one row and one gets it")
     func oneWinner() async throws {
         let fixture = try await Self.fixture()
-        let entry = try entry(fixture)
+        let entry = try prompt(fixture)
         let id = try entry.requireID()
         try await KeepTalkingQueueActuator.enqueue(entry)(fixture.identity)
         let winners = try await withThrowingTaskGroup(of: Bool.self) { group in
             for _ in 0..<20 {
                 group.addTask {
                     try await KeepTalkingQueueActuator.move(
-                        id, of: KeepTalkingOutboxEntry.self, from: [.waiting], to: .running
+                        id, from: [.waiting], to: .running
                     )(fixture.identity) != nil
                 }
             }
             return try await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
         #expect(winners == 1)
-        #expect(fixture.identity.queues.outbox.current.map(\.state) == [.running])
+        #expect(fixture.identity.queues.ai.current.map(\.state) == [.running])
         await fixture.identity.localStore.shutdown()
     }
 
     @Test("the signal holds each change by the time the operation returns, oldest row first")
     func signalFollowsTheTable() async throws {
         let fixture = try await Self.fixture(contexts: 3)
-        let outbox = fixture.identity.queues.outbox
-        #expect(outbox.current.isEmpty)
+        let queue = fixture.identity.queues.ai
+        #expect(queue.current.isEmpty)
         var ids: [UUID] = []
         for index in 0..<3 {
-            let entry = try entry(fixture, index)
+            let entry = try prompt(fixture, index)
             ids.append(try entry.requireID())
             try await KeepTalkingQueueActuator.enqueue(entry)(fixture.identity)
-            #expect(outbox.current.map(\.id) == ids)
+            #expect(queue.current.map(\.id) == ids)
         }
-        try await KeepTalkingQueueActuator.finish(ids[1], of: KeepTalkingOutboxEntry.self)(fixture.identity)
-        #expect(outbox.current.map(\.id) == [ids[0], ids[2]])
+        try await KeepTalkingQueueActuator.finish(ids[1])(fixture.identity)
+        #expect(queue.current.map(\.id) == [ids[0], ids[2]])
         #expect(
-            try await KeepTalkingQueueActuator.finish(ids[1], of: KeepTalkingOutboxEntry.self)(fixture.identity) == nil)
+            try await KeepTalkingQueueActuator.finish(ids[1])(fixture.identity) == nil)
         await fixture.identity.localStore.shutdown()
     }
 
     @Test("rows a stopped process left running are waiting again")
     func recoversRunningRows() async throws {
         let fixture = try await Self.fixture()
-        let entry = try entry(fixture)
+        let entry = try prompt(fixture)
         entry.state = .running
         try await KeepTalkingQueueActuator.enqueue(entry)(fixture.identity)
         try await KeepTalkingQueueActuator.recover(
-            KeepTalkingOutboxEntry.self, from: [.running])(fixture.identity)
-        #expect(fixture.identity.queues.outbox.current.map(\.state) == [.waiting])
+            from: [.running])(fixture.identity)
+        #expect(fixture.identity.queues.ai.current.map(\.state) == [.queued])
         await fixture.identity.localStore.shutdown()
     }
 
@@ -93,7 +102,7 @@ struct QueueTests {
     func outboxStaysInItsConversation() async throws {
         let fixture = try await Self.fixture(contexts: 2)
         for index in 0..<2 {
-            try await KeepTalkingQueueActuator.enqueue(entry(fixture, index))(fixture.identity)
+            try await leaveUnsent(fixture, index)
         }
         let multiplexer = FakeMultiplexer()
         let second = KeepTalkingClient(
@@ -105,7 +114,7 @@ struct QueueTests {
         await KeepTalkingMessagingActuator.drainOutbox()(second)
         let sent = multiplexer.current?.envelopes.compactMap { ($0 as? KeepTalkingContextMessage)?.id } ?? []
         #expect(sent == [fixture.messages[1].id])
-        #expect(fixture.identity.queues.outbox.current.map(\.messageID) == [fixture.messages[0].id])
+        #expect(try await unsent(fixture) == [fixture.messages[0].id])
         second.disconnect()
         await second.awaitStartupWork()
         await fixture.identity.localStore.shutdown()
@@ -114,7 +123,7 @@ struct QueueTests {
     @Test("drains running at once send a message once")
     func concurrentDrainsSendOnce() async throws {
         let fixture = try await Self.fixture()
-        try await KeepTalkingQueueActuator.enqueue(entry(fixture))(fixture.identity)
+        try await leaveUnsent(fixture)
         let multiplexer = FakeMultiplexer()
         let client = KeepTalkingClient(
             config: KeepTalkingConfig(contextID: try fixture.contexts[0].requireID(), node: fixture.identity.node),
@@ -127,7 +136,7 @@ struct QueueTests {
         }
         let sent = multiplexer.current?.envelopes.compactMap { ($0 as? KeepTalkingContextMessage)?.id } ?? []
         #expect(sent == [fixture.messages[0].id])
-        #expect(fixture.identity.queues.outbox.current.isEmpty)
+        #expect(try await unsent(fixture).isEmpty)
         client.disconnect()
         await client.awaitStartupWork()
         await fixture.identity.localStore.shutdown()
@@ -172,11 +181,9 @@ struct QueueTests {
         await client.awaitStartupWork()
         multiplexer.current?.beforeSend = Self.readyDuringFirstSend()
         let message = fixture.messages[0]
-        await KeepTalkingMessagingActuator.sendThroughOutbox(message, in: fixture.contexts[0]) {
-            try client.send(message)
-        }(client)
+        try await KeepTalkingMessagingActuator.sendThroughOutbox(message, in: fixture.contexts[0])(client)
         #expect(await isSent(message, over: multiplexer))
-        #expect(fixture.identity.queues.outbox.current.isEmpty)
+        #expect(try await unsent(fixture).isEmpty)
         client.disconnect()
         await client.awaitStartupWork()
         await fixture.identity.localStore.shutdown()
@@ -185,7 +192,7 @@ struct QueueTests {
     @Test("a drain that fails just as the room becomes ready starts over, with no client open")
     func refusedDrainIsRetried() async throws {
         let fixture = try await Self.fixture()
-        try await KeepTalkingQueueActuator.enqueue(entry(fixture))(fixture.identity)
+        try await leaveUnsent(fixture)
         let multiplexer = FakeMultiplexer()
         multiplexer.beforeSend = Self.readyDuringFirstSend()
         let conversations = KeepTalkingFollowedConversations(
@@ -196,14 +203,38 @@ struct QueueTests {
         #expect(await isSent(fixture.messages[0], over: multiplexer))
         conversations.close()
         try await Task.sleep(for: .milliseconds(100))
-        #expect(fixture.identity.queues.outbox.current.isEmpty)
+        #expect(try await unsent(fixture).isEmpty)
+        await fixture.identity.localStore.shutdown()
+    }
+
+    @Test("a new message goes out after an older unsent one")
+    func sendsOldestFirst() async throws {
+        let fixture = try await Self.fixture()
+        let multiplexer = FakeMultiplexer()
+        let client = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: try fixture.contexts[0].requireID(), node: fixture.identity.node),
+            identity: fixture.identity,
+            transport: multiplexer.transport
+        )
+        try await client.connect()
+        await client.awaitStartupWork()
+        try await leaveUnsent(fixture)
+        let newer = KeepTalkingContextMessage(
+            context: fixture.contexts[0], sender: .node(node: fixture.identity.node), content: "newer")
+        try await newer.create(on: fixture.identity.database)
+        try await KeepTalkingMessagingActuator.sendThroughOutbox(newer, in: fixture.contexts[0])(client)
+        let sent = multiplexer.current?.envelopes.compactMap { ($0 as? KeepTalkingContextMessage)?.id } ?? []
+        #expect(sent == [fixture.messages[0].id, newer.id])
+        #expect(try await unsent(fixture).isEmpty)
+        client.disconnect()
+        await client.awaitStartupWork()
         await fixture.identity.localStore.shutdown()
     }
 
     @Test("a room that stays shut is tried once, not over and over")
     func shutRoomIsLeftAlone() async throws {
         let fixture = try await Self.fixture()
-        try await KeepTalkingQueueActuator.enqueue(entry(fixture))(fixture.identity)
+        try await leaveUnsent(fixture)
         let attempts = NIOLockedValueBox(0)
         let multiplexer = FakeMultiplexer()
         multiplexer.beforeSend = { _ in
@@ -217,7 +248,7 @@ struct QueueTests {
         try await conversations.follow([fixture.contexts[0].requireID()])
         try await Task.sleep(for: .milliseconds(500))
         #expect(attempts.withLockedValue { $0 } == 1)
-        #expect(fixture.identity.queues.outbox.current.map(\.state) == [.waiting])
+        #expect(try await unsent(fixture) == [fixture.messages[0].id])
         conversations.close()
         await fixture.identity.localStore.shutdown()
     }

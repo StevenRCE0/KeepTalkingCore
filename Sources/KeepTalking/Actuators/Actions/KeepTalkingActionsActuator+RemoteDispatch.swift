@@ -141,7 +141,7 @@ extension KeepTalkingActionsActuator {
             if acknowledgement != nil {
                 return
             }
-            if cachedReceivedActionCallResult(kt, for: request.id) != nil {
+            if kt.actionCallCoordinator.cachedReceivedResult(for: request.id) != nil {
                 kt.onLog?(
                     "[action-call/ack] missing request=\(requestID) action=\(actionID) but result already arrived"
                 )
@@ -168,7 +168,7 @@ extension KeepTalkingActionsActuator {
         requestID: UUID,
         timeoutSeconds: TimeInterval
     ) async throws -> KeepTalkingRequestAck? {
-        if let acknowledgement = consumeReceivedActionCallAcknowledgement(kt, for: requestID) {
+        if let acknowledgement = kt.actionCallCoordinator.consumeReceivedAcknowledgement(for: requestID) {
             return acknowledgement
         }
 
@@ -189,9 +189,7 @@ extension KeepTalkingActionsActuator {
                         }
                     },
                     onCancel: { [weak client = kt] in
-                        guard let client else { return }
-
-                        cancelPendingActionCallAcknowledgement(client, requestID: requestID)
+                        client?.actionCallCoordinator.cancelPendingAcknowledgement(requestID: requestID)
                     }
                 )
             }
@@ -215,7 +213,7 @@ extension KeepTalkingActionsActuator {
         requestID: UUID,
         targetNodeID: UUID
     ) async throws -> KeepTalkingActionCallResult {
-        if let cachedResult = consumeReceivedActionCallResult(kt, for: requestID) {
+        if let cachedResult = kt.actionCallCoordinator.consumeReceivedResult(for: requestID) {
             return cachedResult
         }
 
@@ -252,24 +250,6 @@ extension KeepTalkingActionsActuator {
         }
     }
 
-    @KeepTalkingOperation
-    private static func resolvePendingActionCall(
-        _ kt: KeepTalkingClient,
-        _ result: KeepTalkingActionCallResult
-    ) -> Bool {
-
-        return kt.actionCallCoordinator.resolveResult(result)
-    }
-
-    @KeepTalkingOperation
-    private static func resolvePendingActionCallAcknowledgement(
-        _ kt: KeepTalkingClient,
-        _ acknowledgement: KeepTalkingRequestAck
-    ) -> Bool {
-
-        return kt.actionCallCoordinator.resolveAcknowledgement(acknowledgement)
-    }
-
     private static func shouldUseWakeAssistedDelivery(
         _ kt: KeepTalkingClient,
         for actionID: UUID,
@@ -286,51 +266,6 @@ extension KeepTalkingActionsActuator {
         if case .filesystem = action.payload { return false }
 
         return action.blockingAuthorisation == true
-    }
-
-    @KeepTalkingOperation
-    private static func failPendingActionCall(
-        _ kt: KeepTalkingClient,
-        requestID: UUID,
-        error: Error
-    ) {
-        kt.actionCallCoordinator.failCall(requestID: requestID, error: error)
-    }
-
-    @KeepTalkingOperation
-    private static func failAllPendingActionCalls(
-        _ kt: KeepTalkingClient,
-        error: Error
-    ) {
-        kt.actionCallCoordinator.failAllPending(error: error)
-    }
-
-    private static func consumeReceivedActionCallAcknowledgement(
-        _ kt: KeepTalkingClient,
-        for requestID: UUID
-    ) -> KeepTalkingRequestAck? {
-        kt.actionCallCoordinator.consumeReceivedAcknowledgement(for: requestID)
-    }
-
-    private static func cancelPendingActionCallAcknowledgement(
-        _ kt: KeepTalkingClient,
-        requestID: UUID
-    ) {
-        kt.actionCallCoordinator.cancelPendingAcknowledgement(requestID: requestID)
-    }
-
-    private static func consumeReceivedActionCallResult(
-        _ kt: KeepTalkingClient,
-        for requestID: UUID
-    ) -> KeepTalkingActionCallResult? {
-        kt.actionCallCoordinator.consumeReceivedResult(for: requestID)
-    }
-
-    private static func cachedReceivedActionCallResult(
-        _ kt: KeepTalkingClient,
-        for requestID: UUID
-    ) -> KeepTalkingActionCallResult? {
-        kt.actionCallCoordinator.cachedReceivedResult(for: requestID)
     }
 
     static func acknowledgementLogMessageSuffix(_ message: String?) -> String {

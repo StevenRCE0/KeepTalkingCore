@@ -149,21 +149,15 @@ extension KeepTalkingPeerClient {
         return await withKeepTalkingClient(client) { kt in
             switch request {
                 case .answer(let card, _, let approve):
-                    let state = await KeepTalkingActionsActuator.hostCardState(card)(kt)
-                    guard state == .pending else {
+                    do {
+                        try await KeepTalkingActionsActuator.answerApprovalCard(
+                            card, approve: approve, decidedBy: nodeID)(kt)
+                    } catch {
                         return .init(
-                            request: id, state: state, parameters: nil,
-                            error: KeepTalkingClientError.invalidContinuationMessage.localizedDescription)
+                            request: id, state: await KeepTalkingActionsActuator.hostCardState(card)(kt),
+                            parameters: nil, error: error.localizedDescription)
                     }
                     self.log("\(Self.short(nodeID)) \(approve ? "approved" : "denied") card \(Self.short(card))")
-                    self.spawn { _ in
-                        do {
-                            try await KeepTalkingActionsActuator.answerApprovalCard(
-                                card, approve: approve, decidedBy: nodeID)(kt)
-                        } catch {
-                            self.log("answer for card \(Self.short(card)) failed: \(error.localizedDescription)")
-                        }
-                    }
                     return .init(request: id, state: approve ? .fulfilled : .rejected, parameters: nil, error: nil)
                 case .details(let card, _):
                     let state = await KeepTalkingActionsActuator.hostCardState(card)(kt)

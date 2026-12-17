@@ -59,9 +59,7 @@ actor KeepTalkingAIQueueRunner {
         if !hasRecovered {
             hasRecovered = true
             try? await KeepTalkingQueueActuator.recover(
-                KeepTalkingAIQueueEntry.self, from: [.running, .parked])(kt)
-            try? await KeepTalkingQueueActuator.recover(
-                KeepTalkingOutboxEntry.self, from: [.running])(kt)
+                from: [.running, .parked])(kt)
         }
         await startWaiting(in: kt)
     }
@@ -106,7 +104,7 @@ actor KeepTalkingAIQueueRunner {
         let task = Task {
             guard
                 let entry = try? await KeepTalkingQueueActuator.move(
-                    id, of: KeepTalkingAIQueueEntry.self, from: [.waiting], to: .running)(kt)
+                    id, from: [.waiting], to: .running)(kt)
             else { throw CancellationError() }
             try Task.checkCancellation()
 
@@ -128,12 +126,12 @@ actor KeepTalkingAIQueueRunner {
                 await finish(id, kt)
             case .failure(is CancellationError):
                 let row = try? await KeepTalkingQueueActuator.move(
-                    id, of: KeepTalkingAIQueueEntry.self, from: [.waiting, .running, .parked], to: .waiting)(kt)
+                    id, from: [.waiting, .running, .parked], to: .waiting)(kt)
                 runsAgain = row != nil && !isPaused
             case .failure(let error):
                 let message = error.localizedDescription
                 _ = try? await KeepTalkingQueueActuator.move(
-                    id, of: KeepTalkingAIQueueEntry.self, from: [.running, .parked], to: .failed
+                    id, from: [.running, .parked], to: .failed
                 ) { $0.errorMessage = message }(kt)
         }
         if !runsAgain { publishFinished(result, for: id) }
@@ -143,7 +141,7 @@ actor KeepTalkingAIQueueRunner {
 
     private func finish(_ id: UUID, _ kt: any KeepTalkingOperationContext) async {
         guard
-            let entry = try? await KeepTalkingQueueActuator.finish(id, of: KeepTalkingAIQueueEntry.self)(kt)
+            let entry = try? await KeepTalkingQueueActuator.finish(id)(kt)
         else { return }
         for attachment in entry.attachments { try? FileManager.default.removeItem(atPath: attachment.path) }
     }
@@ -168,7 +166,7 @@ actor KeepTalkingAIQueueRunner {
 
     func retry(_ id: UUID, in kt: any KeepTalkingOperationContext) async {
         _ = try? await KeepTalkingQueueActuator.move(
-            id, of: KeepTalkingAIQueueEntry.self, from: [.failed], to: .waiting)(kt)
+            id, from: [.failed], to: .waiting)(kt)
         await startWaiting(in: kt)
     }
 
@@ -176,7 +174,7 @@ actor KeepTalkingAIQueueRunner {
     func park(_ suspension: KeepTalkingAgentTurnSuspension, in kt: any KeepTalkingOperationContext) async {
         guard let (id, run) = runs.first(where: { $0.value.agentTurnID == suspension.agentTurnID }) else { return }
         _ = try? await KeepTalkingQueueActuator.move(
-            id, of: KeepTalkingAIQueueEntry.self, from: [.running], to: .parked)(kt)
+            id, from: [.running], to: .parked)(kt)
         publish(.parked(suspension), for: id)
         await endTurn(of: id, in: run.contextID, kt)
     }
@@ -184,7 +182,7 @@ actor KeepTalkingAIQueueRunner {
     func resume(agentTurnID: UUID, in kt: any KeepTalkingOperationContext) async {
         guard let id = runs.first(where: { $0.value.agentTurnID == agentTurnID })?.key else { return }
         _ = try? await KeepTalkingQueueActuator.move(
-            id, of: KeepTalkingAIQueueEntry.self, from: [.parked], to: .running)(kt)
+            id, from: [.parked], to: .running)(kt)
     }
 
     private func publish(_ event: KeepTalkingAIQueueEvent, for id: UUID) {
@@ -222,7 +220,7 @@ actor KeepTalkingAIQueueRunner {
             promptType: entry.kind == .transcriptPrompt ? .transcript(source: .realtime) : .message,
             agentTurnID: entry.agentTurnID,
             onPromptMessageSent: {
-                try? await KeepTalkingQueueActuator.update(id, of: KeepTalkingAIQueueEntry.self) {
+                try? await KeepTalkingQueueActuator.update(id) {
                     $0.promptSent = true
                 }(kt)
                 await host.messagesChanged(contextID)
@@ -230,7 +228,7 @@ actor KeepTalkingAIQueueRunner {
             checkpoint: entry.checkpoint.flatMap { try? JSONDecoder().decode(AIAgentCheckpoint.self, from: $0) },
             onCheckpoint: { checkpoint in
                 let data = try JSONEncoder().encode(checkpoint)
-                try await KeepTalkingQueueActuator.update(id, of: KeepTalkingAIQueueEntry.self) {
+                try await KeepTalkingQueueActuator.update(id) {
                     $0.checkpoint = data
                 }(kt)
             }

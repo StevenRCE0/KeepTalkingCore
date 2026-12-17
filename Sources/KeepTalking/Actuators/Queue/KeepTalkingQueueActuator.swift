@@ -1,41 +1,40 @@
 import FluentKit
 import Foundation
 
-/// Every change to a queue row: one transaction, then a refresh of the
+/// Every change to an AI queue row: one transaction, then a refresh of the
 /// queue's signal.
 public enum KeepTalkingQueueActuator {
     @KeepTalkingOperation
-    private static func enqueue<Entry: KeepTalkingQueueEntry>(
+    private static func enqueue(
         _ kt: any KeepTalkingOperationContext,
-        _ entry: Entry
+        _ entry: KeepTalkingAIQueueEntry
     ) async throws {
         try await entry.create(on: kt.database)
-        await Entry.signal(in: kt.queues).refresh()
+        await kt.queues.ai.refresh()
     }
 
     /// Moves the row to `state` if it's still in one of `states`, and returns
     /// it; nil when something else moved it first.
     @discardableResult
     @KeepTalkingOperation
-    private static func move<Entry: KeepTalkingQueueEntry>(
+    private static func move(
         _ kt: any KeepTalkingOperationContext,
         _ id: UUID,
-        of type: Entry.Type,
         from states: Set<KeepTalkingQueueState>,
         to state: KeepTalkingQueueState,
-        change: @escaping @Sendable (Entry) -> Void = { _ in }
-    ) async throws -> Entry? {
-        let moved = try await kt.database.transaction { db -> Entry? in
+        change: @escaping @Sendable (KeepTalkingAIQueueEntry) -> Void = { _ in }
+    ) async throws -> KeepTalkingAIQueueEntry? {
+        let moved = try await kt.database.transaction { db -> KeepTalkingAIQueueEntry? in
             // Write first: a transaction that reads before it writes can be
             // refused when another one commits in between.
-            try await Entry.query(on: db)
-                .filter(\._$id == id)
-                .set(Entry.updatedAtField, to: Date())
+            try await KeepTalkingAIQueueEntry.query(on: db)
+                .filter(\.$id == id)
+                .set(\.$updatedAt, to: Date())
                 .update()
             guard
-                let entry = try await Entry.query(on: db)
-                    .filter(\._$id == id)
-                    .filter(Entry.stateField ~~ Array(states))
+                let entry = try await KeepTalkingAIQueueEntry.query(on: db)
+                    .filter(\.$id == id)
+                    .filter(\.$state ~~ Array(states))
                     .first()
             else { return nil }
             entry.state = state
@@ -44,63 +43,60 @@ public enum KeepTalkingQueueActuator {
             try await entry.save(on: db)
             return entry
         }
-        if moved != nil { await Entry.signal(in: kt.queues).refresh() }
+        if moved != nil { await kt.queues.ai.refresh() }
         return moved
     }
 
     /// Changes a row without moving it.
     @KeepTalkingOperation
-    private static func update<Entry: KeepTalkingQueueEntry>(
+    private static func update(
         _ kt: any KeepTalkingOperationContext,
         _ id: UUID,
-        of type: Entry.Type,
-        change: @escaping @Sendable (Entry) -> Void
+        change: @escaping @Sendable (KeepTalkingAIQueueEntry) -> Void
     ) async throws {
         try await kt.database.transaction { db in
-            try await Entry.query(on: db)
-                .filter(\._$id == id)
-                .set(Entry.updatedAtField, to: Date())
+            try await KeepTalkingAIQueueEntry.query(on: db)
+                .filter(\.$id == id)
+                .set(\.$updatedAt, to: Date())
                 .update()
-            guard let entry = try await Entry.find(id, on: db) else { return }
+            guard let entry = try await KeepTalkingAIQueueEntry.find(id, on: db) else { return }
             change(entry)
             try await entry.save(on: db)
         }
-        await Entry.signal(in: kt.queues).refresh()
+        await kt.queues.ai.refresh()
     }
 
     /// Deletes the row and returns it; nil when it's already gone.
     @discardableResult
     @KeepTalkingOperation
-    private static func finish<Entry: KeepTalkingQueueEntry>(
+    private static func finish(
         _ kt: any KeepTalkingOperationContext,
-        _ id: UUID,
-        of type: Entry.Type
-    ) async throws -> Entry? {
-        let finished = try await kt.database.transaction { db -> Entry? in
-            try await Entry.query(on: db)
-                .filter(\._$id == id)
-                .set(Entry.updatedAtField, to: Date())
+        _ id: UUID
+    ) async throws -> KeepTalkingAIQueueEntry? {
+        let finished = try await kt.database.transaction { db -> KeepTalkingAIQueueEntry? in
+            try await KeepTalkingAIQueueEntry.query(on: db)
+                .filter(\.$id == id)
+                .set(\.$updatedAt, to: Date())
                 .update()
-            guard let entry = try await Entry.find(id, on: db) else { return nil }
+            guard let entry = try await KeepTalkingAIQueueEntry.find(id, on: db) else { return nil }
             try await entry.delete(on: db)
             return entry
         }
-        if finished != nil { await Entry.signal(in: kt.queues).refresh() }
+        if finished != nil { await kt.queues.ai.refresh() }
         return finished
     }
 
     /// Whatever a stopped process left behind waits again.
     @KeepTalkingOperation
-    private static func recover<Entry: KeepTalkingQueueEntry>(
+    private static func recover(
         _ kt: any KeepTalkingOperationContext,
-        _ type: Entry.Type,
         from states: Set<KeepTalkingQueueState>
     ) async throws {
-        try await Entry.query(on: kt.database)
-            .filter(Entry.stateField ~~ Array(states))
-            .set(Entry.stateField, to: .waiting)
-            .set(Entry.updatedAtField, to: Date())
+        try await KeepTalkingAIQueueEntry.query(on: kt.database)
+            .filter(\.$state ~~ Array(states))
+            .set(\.$state, to: .waiting)
+            .set(\.$updatedAt, to: Date())
             .update()
-        await Entry.signal(in: kt.queues).refresh()
+        await kt.queues.ai.refresh()
     }
 }

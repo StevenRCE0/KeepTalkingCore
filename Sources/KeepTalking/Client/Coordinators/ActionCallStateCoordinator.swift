@@ -27,10 +27,17 @@ final class ActionCallStateCoordinator: Sendable {
         var completedIncoming = BoundedMap<UUID, KeepTalkingActionCallResult>(capacity: 32)
         var incomingCallers: [UUID: UUID] = [:]
         var cancelledBeforeArrival = BoundedMap<UUID, UUID>(capacity: 256)
-        var awaitingApproval: [UUID: [String: String]] = [:]
-        var approvalWaiters: [UUID: CheckedContinuation<Bool?, Never>] = [:]
-        var earlyApprovals: [UUID: Bool?] = [:]
-        var settledApprovals = BoundedMap<UUID, Void>(capacity: 256)
+        var approvals: [UUID: Approval] = [:]
+    }
+
+    typealias CardState = KeepTalkingContextMessage.AgentTurnContinuationState
+
+    /// Lives until the card's row holds the answer, so the row never reads as
+    /// abandoned in between.
+    struct Approval: Sendable {
+        let parameters: [String: String]
+        var answer = CardState.pending
+        var waiter: CheckedContinuation<CardState, Never>?
     }
 
     private let state = NIOLockedValueBox(State())
@@ -240,62 +247,52 @@ final class ActionCallStateCoordinator: Sendable {
     // MARK: - Incoming approval
 
     func openApproval(requestID: UUID, parameters: [String: String] = [:]) {
-        state.withLockedValue { $0.awaitingApproval[requestID] = parameters }
+        state.withLockedValue { $0.approvals[requestID] = Approval(parameters: parameters) }
     }
 
     func closeApproval(requestID: UUID) {
-        state.withLockedValue { state in
-            state.awaitingApproval[requestID] = nil
-            state.earlyApprovals[requestID] = nil
-        }
+        _ = state.withLockedValue { $0.approvals.removeValue(forKey: requestID) }
     }
 
-    func isAwaitingApproval(requestID: UUID) -> Bool {
-        state.withLockedValue { $0.awaitingApproval[requestID] != nil }
+    /// Nil when this device isn't holding a call for the card.
+    func approval(requestID: UUID) -> Approval? {
+        state.withLockedValue { $0.approvals[requestID] }
     }
 
-    func hasSettledApproval(requestID: UUID) -> Bool {
-        state.withLockedValue { $0.settledApprovals[requestID] != nil }
-    }
-
-    func approvalParameters(requestID: UUID) -> [String: String]? {
-        state.withLockedValue { $0.awaitingApproval[requestID] }
-    }
-
-    func awaitApproval(requestID: UUID, until deadline: Date) async -> Bool? {
+    func awaitApproval(requestID: UUID, until deadline: Date) async -> CardState {
         let timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
-            self?.settleApproval(requestID: requestID, approved: nil)
+            self?.settleApproval(requestID: requestID, as: .cancelled)
         }
         defer { timer.cancel() }
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let early: Bool?? = state.withLockedValue { state in
-                    if let early = state.earlyApprovals.removeValue(forKey: requestID) { return .some(early) }
-                    guard state.awaitingApproval[requestID] != nil else { return .some(nil) }
-                    state.approvalWaiters[requestID] = continuation
-                    return .none
+                let answer = state.withLockedValue { state -> CardState in
+                    let answer = state.approvals[requestID]?.answer ?? .cancelled
+                    if answer == .pending { state.approvals[requestID]?.waiter = continuation }
+                    return answer
                 }
-                if let early { continuation.resume(returning: early) }
+                if answer != .pending { continuation.resume(returning: answer) }
             }
         } onCancel: {
-            settleApproval(requestID: requestID, approved: nil)
+            settleApproval(requestID: requestID, as: .cancelled)
         }
     }
 
+    /// False when the card was already answered, or no call waits for it.
     @discardableResult
-    func settleApproval(requestID: UUID, approved: Bool?) -> Bool {
-        let outcome = state.withLockedValue { state -> (settled: Bool, waiter: CheckedContinuation<Bool?, Never>?) in
-            guard state.awaitingApproval.removeValue(forKey: requestID) != nil else { return (false, nil) }
-            state.settledApprovals.set((), forKey: requestID)
-            guard let waiter = state.approvalWaiters.removeValue(forKey: requestID) else {
-                state.earlyApprovals[requestID] = approved
-                return (true, nil)
-            }
+    func settleApproval(requestID: UUID, as answer: CardState) -> Bool {
+        let outcome = state.withLockedValue {
+            state -> (settled: Bool, waiter: CheckedContinuation<CardState, Never>?) in
+            guard var approval = state.approvals[requestID], approval.answer == .pending else { return (false, nil) }
+            let waiter = approval.waiter
+            approval.answer = answer
+            approval.waiter = nil
+            state.approvals[requestID] = approval
             return (true, waiter)
         }
-        outcome.waiter?.resume(returning: approved)
+        outcome.waiter?.resume(returning: answer)
         return outcome.settled
     }
 

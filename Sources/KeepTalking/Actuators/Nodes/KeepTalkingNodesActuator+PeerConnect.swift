@@ -64,7 +64,7 @@ extension KeepTalkingNodesActuator {
 extension KeepTalkingNodesActuator {
     @KeepTalkingOperation(.public)
     private static func sendPeerInvite(
-        _ kt: KeepTalkingClient,
+        _ kt: any KeepTalkingReceivingContext,
         _ invite: KeepTalkingPeerInvite,
         claimingSlot: UUID? = nil
     ) throws {

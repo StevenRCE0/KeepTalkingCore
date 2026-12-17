@@ -106,6 +106,7 @@ extension KeepTalkingReceivingContext {
     var syncSummaries: KeepTalkingSyncSummaryCache { identity.syncSummaries }
     var threadingGate: KeepTalkingSerialGate { identity.threadingGate }
     var messageDeletionGate: KeepTalkingSerialGate { identity.messageDeletionGate }
+    var outboxGate: KeepTalkingSerialGate { identity.outboxGate }
     var blobPulls: KeepTalkingAttachmentPulls { identity.blobPulls }
     var threadWorkspaces: KeepTalkingThreadWorkspaceManager { identity.threadWorkspaces }
     var nodeStatusWatermarks: KeepTalkingNodeStatusWatermarks { identity.nodeStatusWatermarks }

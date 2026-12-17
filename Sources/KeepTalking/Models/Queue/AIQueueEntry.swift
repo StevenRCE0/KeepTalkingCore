@@ -2,8 +2,17 @@ import AIProxy
 import FluentKit
 import Foundation
 
+public enum KeepTalkingQueueState: String, Codable, Sendable {
+    case waiting
+    case running
+    /// Started, and waiting for an answer from elsewhere.
+    case parked
+    case failed
+}
+
 /// A message or prompt this person sent, waiting its turn in its conversation.
-public final class KeepTalkingAIQueueEntry: KeepTalkingQueueEntry, @unchecked Sendable {
+/// Only `KeepTalkingQueueActuator` writes the table.
+public final class KeepTalkingAIQueueEntry: Model, @unchecked Sendable {
     public static let schema = "kt_ai_queue"
 
     public enum Kind: String, Codable, Sendable {
@@ -116,23 +125,6 @@ public final class KeepTalkingAIQueueEntry: KeepTalkingQueueEntry, @unchecked Se
             state: runState,
             agentTurnID: agentTurnID
         )
-    }
-
-    public static var stateField:
-        KeyPath<KeepTalkingAIQueueEntry, FieldProperty<KeepTalkingAIQueueEntry, KeepTalkingQueueState>>
-    {
-        \.$state
-    }
-    public static var updatedAtField: KeyPath<KeepTalkingAIQueueEntry, FieldProperty<KeepTalkingAIQueueEntry, Date>> {
-        \.$updatedAt
-    }
-    public static var createdAtField: KeyPath<KeepTalkingAIQueueEntry, FieldProperty<KeepTalkingAIQueueEntry, Date>> {
-        \.$createdAt
-    }
-    public static func signal(
-        in queues: KeepTalkingQueues
-    ) -> KeepTalkingStoredStateSignal<[KeepTalkingAgentRunSnapshot]> {
-        queues.ai
     }
 }
 

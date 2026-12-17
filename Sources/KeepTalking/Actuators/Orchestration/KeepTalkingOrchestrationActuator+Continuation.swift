@@ -44,52 +44,66 @@ extension KeepTalkingOrchestrationActuator {
         kt.onLog?(
             "[continuation] received agentTurnID=\(response.agentTurnID.uuidString.lowercased()) state=\(response.state.rawValue) responder=\(response.responderNodeID.uuidString.lowercased())"
         )
-        await updateContinuationMessageState(
-            kt,
-            continuationMessageID: response.continuationMessageID,
-            state: response.state
-        )
+        await moveCard(kt, response.continuationMessageID, from: [.pending, .fulfilled], to: response.state)
         await kt.agentCoordinator.deliverContinuationResponse(response)
     }
 
-    private static func updateContinuationMessageState(
+    typealias CardState = KeepTalkingContextMessage.AgentTurnContinuationState
+
+    /// The one way a stored card changes state. Nil when it has already left
+    /// `states`, so whoever answers first wins.
+    @discardableResult
+    static func moveCard(
+        _ kt: any KeepTalkingReceivingContext,
+        _ cardID: UUID,
+        from states: Set<CardState> = [.pending],
+        to state: CardState
+    ) async -> KeepTalkingContextMessage? {
+        let moved = try? await kt.database.transaction { db -> KeepTalkingContextMessage? in
+            // Write first: a transaction that reads before it writes can be
+            // refused when another one commits in between.
+            try await KeepTalkingContextMessage.query(on: db)
+                .filter(\.$id == cardID)
+                .set(\.$id, to: cardID)
+                .update()
+            guard
+                let card = try await KeepTalkingContextMessage.find(cardID, on: db),
+                case .agentTurnContinuation(
+                    let toolCallID, let actionID, let targetNodeID, let kind, let payload, let current
+                ) = card.type,
+                states.contains(current), current != state
+            else { return nil }
+            card.type = .agentTurnContinuation(
+                toolCallID: toolCallID,
+                actionID: actionID,
+                targetNodeID: targetNodeID,
+                kind: kind,
+                encryptedPayload: payload,
+                state: state
+            )
+            try await card.save(on: db)
+            return card
+        }
+        guard let card = moved ?? nil else { return nil }
+        kt.actionRuns.follow(card)
+        kt.signals.envelopes.send(card)
+        return card
+    }
+
+    /// Moves a card this device decides about, and tells the room.
+    @discardableResult
+    static func settleCard(
         _ kt: KeepTalkingClient,
-        continuationMessageID: UUID,
-        state: KeepTalkingContextMessage.AgentTurnContinuationState,
-        tellRoom: Bool = false
-    ) async {
-        guard
-            let message = try? await KeepTalkingContextMessage.query(on: kt.database)
-                .filter(\.$id, .equal, continuationMessageID)
-                .first(),
-            case .agentTurnContinuation(
-                let toolCallID, let actionID, let targetNodeID, let kind, let encryptedPayload, _
-            ) = message.type
-        else { return }
-        message.type = .agentTurnContinuation(
-            toolCallID: toolCallID,
-            actionID: actionID,
-            targetNodeID: targetNodeID,
-            kind: kind,
-            encryptedPayload: encryptedPayload,
-            state: state
-        )
-        try? await message.save(on: kt.database)
-        kt.actionRuns.follow(message)
-        kt.signals.envelopes.send(message)
-        if tellRoom { try? KeepTalkingTransferActuator.sendEnvelope(message)(kt) }
+        _ cardID: UUID,
+        from states: Set<CardState> = [.pending],
+        as state: CardState
+    ) async -> Bool {
+        guard let card = await moveCard(kt, cardID, from: states, to: state) else { return false }
+        KeepTalkingActionsActuator.publish(kt, card)
+        return true
     }
 
     // MARK: - Stale continuation invalidation
-
-    private static func isAgentTurnLive(_ kt: KeepTalkingClient, _ agentTurnID: UUID, card: UUID?) async -> Bool {
-        if let card, await kt.agentCoordinator.isWaiting(on: card) { return true }
-        let rows = try? await KeepTalkingAIQueueEntry.query(on: kt.database)
-            .filter(\.$agentTurnID == agentTurnID)
-            .filter(\.$state ~~ [.running, .parked])
-            .count()
-        return rows != 0
-    }
 
     @KeepTalkingOperation
     private static func cancelStaleContinuations(
@@ -105,25 +119,8 @@ extension KeepTalkingOrchestrationActuator {
             .all()
         else { return }
 
-        for message in messages {
-            guard message.$context.id == contextID else { continue }
-            guard
-                case .agentTurnContinuation(
-                    let toolCallID, let actionID, let targetNodeID, let kind,
-                    let encryptedPayload, let state
-                ) = message.type, state == .pending
-            else { continue }
-
-            message.type = .agentTurnContinuation(
-                toolCallID: toolCallID,
-                actionID: actionID,
-                targetNodeID: targetNodeID,
-                kind: kind,
-                encryptedPayload: encryptedPayload,
-                state: .cancelled
-            )
-            try? await message.save(on: kt.database)
-            try? KeepTalkingTransferActuator.sendEnvelope(message)(kt)
+        for message in messages where message.$context.id == contextID {
+            if let cardID = message.id { await settleCard(kt, cardID, as: .cancelled) }
         }
     }
 
@@ -138,38 +135,16 @@ extension KeepTalkingOrchestrationActuator {
 
         for message in messages {
             guard
-                case .agentTurnContinuation(
-                    let toolCallID, let actionID, let targetNodeID, let kind,
-                    let encryptedPayload, let state
-                ) = message.type,
-                state == .pending,
-                case .node(let senderID) = message.sender,
-                senderID == kt.config.node
+                case .agentTurnContinuation(let call, _, let targetNodeID, _, _, .pending) = message.type,
+                message.sender.nodeID == kt.config.node,
+                let cardID = message.id
             else { continue }
 
-            let isLive: Bool
-            if targetNodeID == kt.config.node {
-                isLive =
-                    UUID(uuidString: toolCallID).map {
-                        kt.actionCallCoordinator.isAwaitingApproval(requestID: $0)
-                    } ?? false
-            } else if let turnID = message.agentTurnID {
-                isLive = await isAgentTurnLive(kt, turnID, card: message.id)
-            } else {
-                continue
-            }
-            guard !isLive else { continue }
-
-            message.type = .agentTurnContinuation(
-                toolCallID: toolCallID,
-                actionID: actionID,
-                targetNodeID: targetNodeID,
-                kind: kind,
-                encryptedPayload: encryptedPayload,
-                state: .cancelled
-            )
-            try? await message.save(on: kt.database)
-            try? KeepTalkingTransferActuator.sendEnvelope(message)(kt)
+            let isLive =
+                targetNodeID == kt.config.node
+                ? UUID(uuidString: call).flatMap(kt.actionCallCoordinator.approval) != nil
+                : await kt.agentCoordinator.isWaiting(on: cardID)
+            if !isLive { await settleCard(kt, cardID, as: .cancelled) }
         }
     }
 
@@ -213,11 +188,7 @@ extension KeepTalkingOrchestrationActuator {
             "[continuation] sending response agentTurnID=\(agentTurnID.uuidString.lowercased()) state=\(state.rawValue) origin=\(originNodeID.uuidString.lowercased())"
         )
 
-        await updateContinuationMessageState(
-            kt,
-            continuationMessageID: continuationMessageID,
-            state: state
-        )
+        await settleCard(kt, continuationMessageID, from: [.pending, .fulfilled], as: state)
 
         let sealed = try await KeepTalkingCryptoActuator.encryptAgentTurnContinuationResponseEnvelope(response)(kt)
         try KeepTalkingTransferActuator.sendEnvelope(
@@ -251,12 +222,9 @@ extension KeepTalkingOrchestrationActuator {
         }
 
         // Told before the run, so the caller's time limit covers only the decision.
-        await updateContinuationMessageState(
-            kt,
-            continuationMessageID: continuationMessageID,
-            state: .fulfilled,
-            tellRoom: true
-        )
+        guard await settleCard(kt, continuationMessageID, as: .fulfilled) else {
+            throw KeepTalkingClientError.invalidContinuationMessage
+        }
 
         let cipher = KeepTalkingAsymmetricCipherEnvelope(
             senderNodeID: originNodeID,
@@ -317,14 +285,11 @@ extension KeepTalkingOrchestrationActuator {
         targetNodeID: UUID,
         hostGrace: Duration = approvedHostGrace
     ) async {
+        await settleCard(kt, continuationID, as: .cancelled)
         let message = try? await KeepTalkingContextMessage.find(continuationID, on: kt.database)
-        var state = KeepTalkingContextMessage.AgentTurnContinuationState.cancelled
+        var state = CardState.cancelled
         if case .agentTurnContinuation(_, _, _, _, _, let current) = message?.type { state = current }
 
-        if state == .pending {
-            await updateContinuationMessageState(
-                kt, continuationMessageID: continuationID, state: .cancelled, tellRoom: true)
-        }
         if state == .fulfilled {
             await waitWhileReachable(kt, targetNodeID, grace: hostGrace)
             guard !Task.isCancelled else { return }
@@ -383,10 +348,16 @@ extension KeepTalkingOrchestrationActuator {
             ),
             agentTurnID: agentTurnID
         )
-        try await continuationMessage.save(on: kt.database)
-        kt.actionRuns.follow(continuationMessage)
         let continuationID = try continuationMessage.requireID()
-        try KeepTalkingTransferActuator.sendEnvelope(continuationMessage)(kt)
+        await kt.agentCoordinator.expect(continuationID)
+        do {
+            try await continuationMessage.save(on: kt.database)
+            kt.actionRuns.follow(continuationMessage)
+            try KeepTalkingTransferActuator.sendEnvelope(continuationMessage)(kt)
+        } catch {
+            await kt.agentCoordinator.forget(continuationID)
+            throw error
+        }
         Task {
             await KeepTalkingTransferActuator.wakeHost(targetNodeID, for: continuationMessage, actionID: actionID)(kt)
         }
@@ -420,7 +391,7 @@ extension KeepTalkingOrchestrationActuator {
         }
         defer { expiryTimer.cancel() }
 
-        let response = try await kt.agentCoordinator.awaitContinuation(continuationID: continuationID)
+        let response = try await kt.agentCoordinator.awaitContinuation(continuationID)
 
         await kt.queues.aiRunner.resume(agentTurnID: agentTurnID, in: kt)
 

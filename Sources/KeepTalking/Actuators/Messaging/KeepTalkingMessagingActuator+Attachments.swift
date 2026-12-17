@@ -169,15 +169,7 @@ extension KeepTalkingMessagingActuator {
             saved.append(attachment)
         }
 
-        let outgoing = saved.compactMap(KeepTalkingContextAttachmentDTO.init)
-        await sendThroughOutbox(
-            message, in: context,
-            send: {
-                try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
-                for attachment in outgoing {
-                    try KeepTalkingTransferActuator.sendEnvelope(attachment)(kt)
-                }
-            })(kt)
+        try await sendThroughOutbox(message, in: context)(kt)
         kt.onLog?(
             "[io/summon] context=\(contextID.uuidString.prefix(8)) summoned=\(saved.count) attachment(s) on carrier message=\(parentMessageID.uuidString.prefix(8))"
         )
@@ -270,42 +262,12 @@ extension KeepTalkingMessagingActuator {
         _ kt: any KeepTalkingReceivingContext,
         _ messages: [KeepTalkingContextMessage]
     ) async {
-        let candidates = messages.compactMap {
-            msg -> (UUID, KeepTalkingContextMessage.AgentTurnContinuationState)? in
-            guard let id = msg.id,
-                case .agentTurnContinuation(_, _, _, _, _, let state) = msg.type,
+        for message in messages {
+            guard let id = message.id,
+                case .agentTurnContinuation(_, _, _, _, _, let state) = message.type,
                 state != .pending
-            else { return nil }
-            return (id, state)
-        }
-        guard !candidates.isEmpty else { return }
-
-        let candidateIDs = candidates.map(\.0)
-        let existing =
-            (try? await KeepTalkingContextMessage.query(on: kt.database)
-                .filter(\.$id ~~ candidateIDs)
-                .all()) ?? []
-
-        for existing in existing {
-            guard let id = existing.id,
-                case .agentTurnContinuation(
-                    let toolCallID, let actionID, let targetNodeID, let kind, let payload,
-                    let currentState) = existing.type,
-                currentState == .pending,
-                let newState = candidates.first(where: { $0.0 == id })?.1
             else { continue }
-
-            existing.type = .agentTurnContinuation(
-                toolCallID: toolCallID,
-                actionID: actionID,
-                targetNodeID: targetNodeID,
-                kind: kind,
-                encryptedPayload: payload,
-                state: newState
-            )
-            try? await existing.save(on: kt.database)
-            kt.actionRuns.follow(existing)
-            kt.signals.envelopes.send(existing)
+            await KeepTalkingOrchestrationActuator.moveCard(kt, id, to: state)
         }
     }
 }

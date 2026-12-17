@@ -391,9 +391,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     }
 
     func executor(for contextID: UUID) async -> KeepTalkingClient? {
-        guard contextID != Self.noContext,
-            (try? await KeepTalkingContext.find(contextID, on: localStore.database)) != nil
-        else { return await executor(nil) }
+        guard contextID != Self.noContext else { return await executor(nil) }
+        guard (try? await KeepTalkingContext.find(contextID, on: localStore.database)) != nil else { return nil }
 
         return await executor(contextID)
     }

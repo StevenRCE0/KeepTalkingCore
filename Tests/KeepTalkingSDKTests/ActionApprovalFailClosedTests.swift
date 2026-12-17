@@ -230,9 +230,8 @@ struct ActionApprovalFailClosedTests {
         let request = UUID()
         calls.openApproval(requestID: request)
         let answer = await calls.awaitApproval(requestID: request, until: Date().addingTimeInterval(0.05))
-        #expect(answer == nil)
-        #expect(!calls.isAwaitingApproval(requestID: request))
-        #expect(!calls.settleApproval(requestID: request, approved: true))
+        #expect(answer == .cancelled)
+        #expect(!calls.settleApproval(requestID: request, as: .fulfilled))
     }
 
     @Test("an answer that lands before the wait starts is kept")
@@ -240,9 +239,32 @@ struct ActionApprovalFailClosedTests {
         let calls = ActionCallStateCoordinator()
         let request = UUID()
         calls.openApproval(requestID: request)
-        #expect(calls.settleApproval(requestID: request, approved: true))
+        #expect(calls.settleApproval(requestID: request, as: .fulfilled))
         let answer = await calls.awaitApproval(requestID: request, until: Date().addingTimeInterval(5))
-        #expect(answer == true)
+        #expect(answer == .fulfilled)
+    }
+
+    @Test("a reconnect between the answer and the saved card leaves the card alone")
+    func reconnectKeepsAnsweredCard() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let client = fixture.client
+        let request = fixture.request.id
+        let card = KeepTalkingContextMessage(
+            context: fixture.context,
+            sender: .node(node: client.config.node),
+            content: "open",
+            type: .agentTurnContinuation(
+                toolCallID: request.uuidString.lowercased(), actionID: fixture.request.call.action,
+                targetNodeID: client.config.node, kind: "open", encryptedPayload: Data(), state: .pending))
+        try await card.save(on: client.localStore.database)
+        client.actionCallCoordinator.openApproval(requestID: request)
+        #expect(client.actionCallCoordinator.settleApproval(requestID: request, as: .fulfilled))
+
+        await KeepTalkingOrchestrationActuator.reconcileStaleContinuations()(client)
+        #expect(try await pendingCards(in: fixture).count == 1)
+        client.actionCallCoordinator.closeApproval(requestID: request)
+        await KeepTalkingOrchestrationActuator.reconcileStaleContinuations()(client)
+        #expect(try await pendingCards(in: fixture).isEmpty)
     }
 
     @Test("a blocking-authorisation action is denied when the context cannot be resolved")

@@ -106,7 +106,7 @@ extension KeepTalkingActionsActuator {
             return nil
         }
         if let requestID = UUID(uuidString: toolCallID),
-            let live = kt.actionCallCoordinator.approvalParameters(requestID: requestID)
+            let live = kt.actionCallCoordinator.approval(requestID: requestID)?.parameters
         {
             return live.isEmpty ? nil : live
         }

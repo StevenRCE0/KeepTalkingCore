@@ -24,6 +24,7 @@ extension KeepTalkingActionsActuator {
         context: KeepTalkingContext
     ) async -> Bool {
         let kind = continuationKind(of: action)
+        defer { kt.actionCallCoordinator.closeApproval(requestID: request.id) }
         let sealed = try? await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(request)(kt)
         let card: KeepTalkingContextMessage
         do {
@@ -47,16 +48,12 @@ extension KeepTalkingActionsActuator {
             try await card.save(on: kt.database)
             kt.actionRuns.follow(card)
         } catch {
-            kt.actionCallCoordinator.closeApproval(requestID: request.id)
             kt.onLog?(
                 "[approval] card failed request=\(request.id.uuidString.lowercased()) error=\(error.localizedDescription)"
             )
             return false
         }
-        guard let cardID = card.id, let expiry = card.approvalExpiry else {
-            kt.actionCallCoordinator.closeApproval(requestID: request.id)
-            return false
-        }
+        guard let cardID = card.id, let expiry = card.approvalExpiry else { return false }
 
         kt.signals.envelopes.send(card)
         publish(kt, card)
@@ -76,18 +73,14 @@ extension KeepTalkingActionsActuator {
         }
 
         let answer = await kt.actionCallCoordinator.awaitApproval(requestID: request.id, until: expiry)
-        await setApprovalCardState(
-            kt,
-            cardID,
-            to: answer.map { $0 ? .fulfilled : .rejected } ?? .cancelled
-        )
-        if answer == nil {
+        await KeepTalkingOrchestrationActuator.settleCard(kt, cardID, as: answer)
+        if answer == .cancelled {
             announceSettled(kt, card: cardID, in: context.id, state: .cancelled, decidedBy: nil)
         }
         kt.onLog?(
-            "[approval] card=\(cardID.uuidString.lowercased()) answer=\(answer.map { $0 ? "allow" : "deny" } ?? "expired")"
+            "[approval] card=\(cardID.uuidString.lowercased()) answer=\(answer.rawValue)"
         )
-        return answer == true
+        return answer == .fulfilled
     }
 
     @KeepTalkingOperation(.public)
@@ -118,9 +111,10 @@ extension KeepTalkingActionsActuator {
             guard let requestID = UUID(uuidString: toolCallID) else {
                 throw KeepTalkingClientError.invalidContinuationMessage
             }
-            guard calls.settleApproval(requestID: requestID, approved: approve) else {
-                if !calls.hasSettledApproval(requestID: requestID) {
-                    await setApprovalCardState(kt, cardID, to: .cancelled)
+            let answer: KeepTalkingContextMessage.AgentTurnContinuationState = approve ? .fulfilled : .rejected
+            guard calls.settleApproval(requestID: requestID, as: answer) else {
+                if calls.approval(requestID: requestID) == nil {
+                    await KeepTalkingOrchestrationActuator.settleCard(kt, cardID, as: .cancelled)
                 }
                 throw KeepTalkingClientError.invalidContinuationMessage
             }
@@ -128,19 +122,12 @@ extension KeepTalkingActionsActuator {
                 kt,
                 card: cardID,
                 in: card.$context.id,
-                state: approve ? .fulfilled : .rejected,
+                state: answer,
                 decidedBy: decidedBy ?? kt.config.node
             )
             return
         }
 
-        defer {
-            Task {
-                if let settled = try? await KeepTalkingContextMessage.find(cardID, on: kt.database) {
-                    publish(kt, settled)
-                }
-            }
-        }
         if approve {
             try await KeepTalkingOrchestrationActuator.fulfilAgentTurnContinuation(
                 continuationMessageID: cardID
@@ -156,43 +143,17 @@ extension KeepTalkingActionsActuator {
     }
 
     @KeepTalkingOperation
-    private static func setApprovalCardState(
-        _ kt: KeepTalkingClient,
-        _ cardID: UUID,
-        to state: KeepTalkingContextMessage.AgentTurnContinuationState
-    ) async {
-        guard
-            let card = try? await KeepTalkingContextMessage.find(cardID, on: kt.database),
-            case .agentTurnContinuation(
-                let toolCallID, let actionID, let targetNodeID, let kind, let payload, .pending
-            ) = card.type
-        else { return }
-
-        card.type = .agentTurnContinuation(
-            toolCallID: toolCallID,
-            actionID: actionID,
-            targetNodeID: targetNodeID,
-            kind: kind,
-            encryptedPayload: payload,
-            state: state
-        )
-        try? await card.save(on: kt.database)
-        kt.actionRuns.follow(card)
-        kt.signals.envelopes.send(card)
-        publish(kt, card)
-    }
-
-    @KeepTalkingOperation
     private static func hostCardState(
         _ kt: KeepTalkingClient,
         _ cardID: UUID
     ) async -> KeepTalkingContextMessage.AgentTurnContinuationState? {
         guard
             let card = try? await KeepTalkingContextMessage.find(cardID, on: kt.database),
-            case .agentTurnContinuation(_, _, let targetNodeID, _, _, let state) = card.type,
+            case .agentTurnContinuation(let call, _, let targetNodeID, _, _, let state) = card.type,
             targetNodeID == kt.config.node,
             card.sender.nodeID == kt.config.node
         else { return nil }
+        if let approval = UUID(uuidString: call).flatMap(kt.actionCallCoordinator.approval) { return approval.answer }
         guard state == .pending, let expiry = card.approvalExpiry, expiry <= Date() else { return state }
 
         return .cancelled
@@ -272,7 +233,7 @@ extension KeepTalkingActionsActuator {
         )
     }
 
-    private static func publish(_ kt: KeepTalkingClient, _ card: KeepTalkingContextMessage) {
+    static func publish(_ kt: KeepTalkingClient, _ card: KeepTalkingContextMessage) {
         do {
             try KeepTalkingTransferActuator.sendEnvelope(card)(kt)
         } catch {

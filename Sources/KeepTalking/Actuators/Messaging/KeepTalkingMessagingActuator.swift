@@ -208,14 +208,7 @@ public enum KeepTalkingMessagingActuator {
             for: persistedContext.requireID()
         )(kt)
 
-        await sendThroughOutbox(
-            message, in: persistedContext,
-            send: {
-                try KeepTalkingTransferActuator.sendEnvelope(message)(kt)
-                for attachment in savedAttachments.compactMap(KeepTalkingContextAttachmentDTO.init) {
-                    try KeepTalkingTransferActuator.sendEnvelope(attachment)(kt)
-                }
-            })(kt)
+        try await sendThroughOutbox(message, in: persistedContext)(kt)
         guard message.type == .message else {
             return
         }

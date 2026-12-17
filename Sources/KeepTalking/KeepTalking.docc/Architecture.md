@@ -129,7 +129,7 @@ What that last line sets in motion:
 
 2. **Ensure the secret.** The context's group chat secret is created if absent, because the transport will need it to encrypt the payload.
 
-3. **Enqueue before sending.** A ``KeepTalkingOutboxEntry`` is written *before* the transport push. From this point transport failures no longer throw: the message already exists locally, so the push is simply left to drain later. The outbox is "existence is retry" — the row carries no attempt count, and it is cleared only when a send is accepted. The one exception is an oversize envelope, which fails identically on every retry and so is dropped from the ledger rather than retried forever; the message row itself always stays, and context sync can still replicate it.
+3. **Enqueue before sending.** A `KeepTalkingOutboxEntry` is written *before* the transport push. From this point transport failures no longer throw: the message already exists locally, so the push is simply left to drain later. The outbox is "existence is retry" — the row carries no attempt count, and it is cleared only when a send is accepted. The one exception is an oversize envelope, which fails identically on every retry and so is dropped from the ledger rather than retried forever; the message row itself always stays, and context sync can still replicate it.
 
 4. **Hand to the room.** The model conforms to ``KeepTalkingEnvelope``, so it is passed directly to `sendEnvelope`, and on to the client's attachment, with no conversion step.
 
@@ -213,7 +213,7 @@ The consequence for the model is one vocabulary and one path. Handles name files
 - ``KeepTalkingAction``
 - ``KeepTalkingMapping``
 - ``KeepTalkingNodeRelation``
-- ``KeepTalkingOutboxEntry``
+- `KeepTalkingOutboxEntry`
 - ``KeepTalkingSideNote``
 - ``KeepTalkingActionScope``
 - ``KeepTalkingGrantTransaction``

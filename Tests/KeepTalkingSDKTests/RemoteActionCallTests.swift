@@ -1060,9 +1060,9 @@ struct RemoteActionCallTests {
         )
 
         try await withKeepTalkingClient(client) { kt in
-            #expect(!KeepTalkingActionsActuator.resolvePendingActionCall(result)(kt))
+            #expect(!kt.actionCallCoordinator.resolveResult(result))
 
-            // The result was cached by resolvePendingActionCall above, so this
+            // The result was cached above, so this
             // returns immediately via the cache short-circuit — the patient wait /
             // target liveness path is never entered.
             let received = try await KeepTalkingActionsActuator.waitForActionCallResult(
@@ -1105,7 +1105,7 @@ struct RemoteActionCallTests {
         )
 
         try await withKeepTalkingClient(client) { kt in
-            #expect(!KeepTalkingActionsActuator.resolvePendingActionCallAcknowledgement(acknowledgement)(kt))
+            #expect(!kt.actionCallCoordinator.resolveAcknowledgement(acknowledgement))
 
             let received = try await KeepTalkingActionsActuator.waitForActionCallAcknowledgement(
                 requestID: requestID,
