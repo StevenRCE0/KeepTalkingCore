@@ -124,10 +124,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 try container.encode(try cast(KeepTalkingDirectTransactionSyncEnvelope.self), forKey: .payload)
             case .ownedDeviceState:
                 try container.encode(try cast(KeepTalkingOwnedDeviceState.self), forKey: .payload)
-            case .ownedDeviceManage:
-                try container.encode(try cast(KeepTalkingOwnedDeviceManageEnvelope.self), forKey: .payload)
-            case .ownedDeviceApproval:
-                try container.encode(try cast(KeepTalkingOwnedApprovalEnvelope.self), forKey: .payload)
+            case .remoteAction:
+                try container.encode(try cast(KeepTalkingRemoteActionEnvelope.self), forKey: .payload)
             case .ownedDeviceExecutions:
                 try container.encode(try cast(KeepTalkingOwnedDeviceExecutions.self), forKey: .payload)
             case .peerInvite:
@@ -259,10 +257,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 return try container.decode(KeepTalkingDirectTransactionSyncEnvelope.self, forKey: .payload)
             case .ownedDeviceState:
                 return try container.decode(KeepTalkingOwnedDeviceState.self, forKey: .payload)
-            case .ownedDeviceManage:
-                return try container.decode(KeepTalkingOwnedDeviceManageEnvelope.self, forKey: .payload)
-            case .ownedDeviceApproval:
-                return try container.decode(KeepTalkingOwnedApprovalEnvelope.self, forKey: .payload)
+            case .remoteAction:
+                return try container.decode(KeepTalkingRemoteActionEnvelope.self, forKey: .payload)
             case .ownedDeviceExecutions:
                 return try container.decode(KeepTalkingOwnedDeviceExecutions.self, forKey: .payload)
             case .peerInvite:

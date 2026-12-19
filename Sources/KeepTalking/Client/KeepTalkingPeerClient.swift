@@ -11,9 +11,8 @@ public enum KeepTalkingPeerClientError: LocalizedError {
     case inviteExpired
     case noExecutor
     case notOwnedDevice(UUID)
-    case manageRefused(String)
     case hostOffline(UUID)
-    case approvalRefused(String)
+    case remoteActionRefused(String)
 
     public var errorDescription: String? {
         switch self {
@@ -24,9 +23,8 @@ public enum KeepTalkingPeerClientError: LocalizedError {
             case .inviteExpired: return "The invite has expired."
             case .noExecutor: return "No executor is ready on this device."
             case .notOwnedDevice(let id): return "\(id) isn't one of this account's devices."
-            case .manageRefused(let reason): return reason
             case .hostOffline(let id): return "\(id) can't be reached."
-            case .approvalRefused(let reason): return reason
+            case .remoteActionRefused(let reason): return reason
         }
     }
 }
@@ -57,8 +55,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     private let recentLines = NIOLockedValueBox<[String]>([])
     let transactionDigestResults = KeepTalkingSyncResponseRegistry<KeepTalkingDirectTransactionDigestResult>()
     let transactionPageResults = KeepTalkingSyncResponseRegistry<KeepTalkingDirectTransactionPageResult>()
-    let manageResults = KeepTalkingSyncResponseRegistry<KeepTalkingOwnedDeviceManageResult>()
-    let approvalResults = KeepTalkingSyncResponseRegistry<KeepTalkingOwnedApprovalResult>()
+    let remoteActionResults = KeepTalkingSyncResponseRegistry<KeepTalkingRemoteActionResult>()
 
     struct State {
         var host: Host?
@@ -171,8 +168,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         runtime.actionCallCoordinator.failAllPending(error: KeepTalkingPeerClientError.stopped)
         transactionDigestResults.close(error: KeepTalkingPeerClientError.stopped)
         transactionPageResults.close(error: KeepTalkingPeerClientError.stopped)
-        manageResults.close(error: KeepTalkingPeerClientError.stopped)
-        approvalResults.close(error: KeepTalkingPeerClientError.stopped)
+        remoteActionResults.close(error: KeepTalkingPeerClientError.stopped)
         signals.ownedDeviceStates.send([:])
         dropActionRuns(exceptFrom: [])
         events?.cancel()
@@ -378,12 +374,10 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 spawn { await $0.receiveTransactionSync(sync, from: nodeID) }
             case let ownedState as KeepTalkingOwnedDeviceState:
                 spawn { await $0.receiveOwnedState(ownedState, from: nodeID) }
-            case let manage as KeepTalkingOwnedDeviceManageEnvelope:
-                spawn { await $0.receiveOwnedManage(manage, from: nodeID) }
             case let executions as KeepTalkingOwnedDeviceExecutions:
                 receiveActionRuns(executions, from: nodeID)
-            case let approval as KeepTalkingOwnedApprovalEnvelope:
-                spawn { await $0.receiveOwnedApproval(approval, from: nodeID) }
+            case let remoteAction as KeepTalkingRemoteActionEnvelope:
+                spawn { await $0.receiveRemoteAction(remoteAction, from: nodeID) }
             default:
                 log("no direct handler for \(envelope.kind.rawValue) via \(path.rawValue)")
         }

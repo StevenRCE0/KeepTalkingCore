@@ -72,19 +72,23 @@ public struct KeepTalkingActionCallRequest: Codable, Sendable {
     public var callerNodeID: UUID
     public var targetNodeID: UUID
     public var call: KeepTalkingActionCall
+    /// The agent run that makes the call. The caller's own word for it.
+    public var agentTurnID: UUID?
 
     public init(
         id: UUID = UUID.v7(),
         contextID: UUID,
         callerNodeID: UUID,
         targetNodeID: UUID,
-        call: KeepTalkingActionCall
+        call: KeepTalkingActionCall,
+        agentTurnID: UUID? = nil
     ) {
         self.id = id
         self.contextID = contextID
         self.callerNodeID = callerNodeID
         self.targetNodeID = targetNodeID
         self.call = call
+        self.agentTurnID = agentTurnID
     }
 }
 

@@ -16,7 +16,7 @@ struct EnvelopeDeliveryTests {
             KeepTalkingEnvelopeKind.message, .attachment, .voiceCallTranscriptLine, .actionCallRequest,
             .actionCallResult, .actionCatalogRequest, .actionCatalogResult, .encryptedAgentTurnContinuationResponse,
             .workspaceDelta, .ownedContextJoinRequest, .ownedContextJoinBundle, .directTransactionSync,
-            .ownedDeviceManage, .ownedDeviceApproval, .ownedDeviceExecutions,
+            .ownedDeviceExecutions, .remoteAction,
         ] {
             #expect(kind.lane == .interactive, "\(kind)")
         }

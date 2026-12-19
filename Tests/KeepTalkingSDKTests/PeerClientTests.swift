@@ -33,8 +33,7 @@ struct DirectPeerGateTests {
         #expect(KeepTalkingEnvelopeKind.ownedContextJoinBundle.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.directTransactionSync.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.ownedDeviceState.directPeerGate == .ownerOnly)
-        #expect(KeepTalkingEnvelopeKind.ownedDeviceManage.directPeerGate == .ownerOnly)
-        #expect(KeepTalkingEnvelopeKind.ownedDeviceApproval.directPeerGate == .ownerOnly)
+        #expect(KeepTalkingEnvelopeKind.remoteAction.directPeerGate == .ownerOnly)
     }
 }
 
@@ -413,11 +412,11 @@ struct PeerClientTests {
 
         #expect(onPhone.current[mac.id]?.first?.parameters == ["url": "https://example.com"])
         let requestID = try #require(onPhone.current[mac.id]?.first?.id)
-        try await phone.client.manage(.stopExecution(requestID: requestID), on: mac.id)
+        try await phone.client.mutate(.stopExecution(requestID: requestID), on: mac.id)
         #expect(try await call.value.isError)
         #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.state) == [.finished] })
         await #expect(throws: (any Error).self) {
-            try await caller.client.manage(.stopExecution(requestID: requestID), on: mac.id)
+            try await caller.client.mutate(.stopExecution(requestID: requestID), on: mac.id)
         }
         await caller.stop()
         await mac.stop()
@@ -970,7 +969,7 @@ struct PeerClientTests {
                 ?? false
         }
 
-        try await bob.client.manage(
+        try await bob.client.mutate(
             .grant(actionID: openID, nodeID: carol, contextID: nil, permission: nil),
             on: alice.id
         )
@@ -983,36 +982,36 @@ struct PeerClientTests {
         )
         let announced = SignalRecorder<String>()
         alice.client.identity.localNodeChanges.observe { announced.record($0) }
-        try await bob.client.manage(.setGrantPermission(grantID: grantID, permission: .verbs([.read])), on: alice.id)
+        try await bob.client.mutate(.setGrantPermission(grantID: grantID, permission: .verbs([.read])), on: alice.id)
         #expect(announced.snapshot.contains { $0.contains("update_grant_permission") })
         #expect(try await carolScope() == .verbs([.read]))
-        try await bob.client.manage(.revokeGrant(grantID: grantID, contextID: nil), on: alice.id)
+        try await bob.client.mutate(.revokeGrant(grantID: grantID, contextID: nil), on: alice.id)
         #expect(try await carolScope() == nil)
         #expect(try await Self.eventually { !carolInView() })
 
-        try await bob.client.manage(
+        try await bob.client.mutate(
             .grant(actionID: openID, nodeID: carol, contextID: nil, permission: nil),
             on: alice.id
         )
         #expect(try await Self.eventually { carolInView() })
-        try await bob.client.manage(.revoke(actionID: openID, nodeID: carol, contextID: nil), on: alice.id)
+        try await bob.client.mutate(.revoke(actionID: openID, nodeID: carol, contextID: nil), on: alice.id)
         #expect(try await carolScope() == nil)
         #expect(try await Self.eventually { !carolInView() })
 
         await #expect(throws: KeepTalkingPeerClientError.self) {
-            try await bob.client.manage(
+            try await bob.client.mutate(
                 .grant(actionID: openID, nodeID: UUID(), contextID: nil, permission: nil),
                 on: alice.id
             )
         }
         await #expect(throws: KeepTalkingPeerClientError.self) {
-            try await bob.client.manage(
+            try await bob.client.mutate(
                 .grant(actionID: try mine.requireID(), nodeID: carol, contextID: nil, permission: nil),
                 on: alice.id
             )
         }
         await #expect(throws: KeepTalkingPeerClientError.self) {
-            try await bob.client.manage(
+            try await bob.client.mutate(
                 .grant(actionID: openID, nodeID: carol, contextID: nil, permission: nil),
                 on: carol
             )
@@ -1020,6 +1019,66 @@ struct PeerClientTests {
 
         await alice.stop()
         await bob.stop()
+    }
+
+    @Test("an owner device turns the other's action off and on and makes it ask first; nobody else can")
+    func ownedManageActionSettings() async throws {
+        let sfu = FakePairSFU()
+        let mac = try await Node.started(on: sfu)
+        let phone = try await Node.started(on: sfu)
+        let friend = try await Node.started(on: sfu)
+        let action = try await Self.primitive(.openWithURL, on: mac)
+        let actionID = try action.requireID()
+        try await mac.trust(phone, as: .owner)
+        try await phone.trust(mac, as: .owner)
+        try await mac.trust(friend)
+        try await friend.trust(mac)
+        #expect(try await Self.eventually { phone.client.ownedDeviceStates[mac.id] != nil })
+
+        let changed = SignalRecorder<UUID>()
+        mac.client.signals.hostedActionChanges.observe { changed.record($0) }
+        func stored() async throws -> KeepTalkingAction {
+            try #require(try await KeepTalkingAction.find(actionID, on: mac.store.database))
+        }
+        func advertised() -> KeepTalkingAdvertisedAction? {
+            phone.client.ownedDeviceStates[mac.id]?.actions.first { $0.actionID == actionID }
+        }
+
+        try await phone.client.mutate(.setDisabled(actionID: actionID, disabled: true), on: mac.id)
+        #expect(try await stored().disabled == true)
+        #expect(try await Self.eventually { advertised()?.availability == .disabled })
+        try await phone.client.mutate(.setDisabled(actionID: actionID, disabled: false), on: mac.id)
+        #expect(try await stored().disabled == false)
+        #expect(try await Self.eventually { advertised()?.availability == .notApplicable })
+
+        try await phone.client.mutate(.setBlockingAuthorisation(actionID: actionID, blocking: true), on: mac.id)
+        #expect(try await stored().blockingAuthorisation == true)
+        #expect(try await Self.eventually { advertised()?.blockingAuthorisation == true })
+        #expect(changed.snapshot == [actionID, actionID, actionID])
+
+        let required = KeepTalkingActionsActuator.requiresBlockingAuthorisation
+        #expect(phone.client.ownedDeviceStates[mac.id]?.requiresBlockingAuthorisation == required)
+        if required {
+            await #expect(throws: KeepTalkingPeerClientError.self) {
+                try await phone.client.mutate(
+                    .setBlockingAuthorisation(actionID: actionID, blocking: false), on: mac.id)
+            }
+        } else {
+            try await phone.client.mutate(.setBlockingAuthorisation(actionID: actionID, blocking: false), on: mac.id)
+        }
+        #expect(try await stored().blockingAuthorisation == required)
+
+        await #expect(throws: KeepTalkingPeerClientError.self) {
+            try await friend.client.mutate(.setDisabled(actionID: actionID, disabled: true), on: mac.id)
+        }
+        await #expect(throws: KeepTalkingPeerClientError.self) {
+            try await phone.client.mutate(.setDisabled(actionID: UUID(), disabled: true), on: mac.id)
+        }
+        #expect(try await stored().disabled == false)
+
+        await mac.stop()
+        await phone.stop()
+        await friend.stop()
     }
 
     @Test("an owner device approves a card on the host over the link, sees its parameters, and hears it settle")
@@ -1085,7 +1144,7 @@ struct PeerClientTests {
         let parameters = try await alice.client.approvalParameters(card: card, contextID: contextID, on: bob.id)
         #expect(parameters["url"] == "https://example.com")
 
-        try await alice.client.answerApproval(card: card, contextID: contextID, on: bob.id, approve: true)
+        try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .once), on: bob.id)
         let result = try await call.value
         #expect(!result.isError, "\(result.errorMessage ?? "")")
         #expect(result.content == [.text(text: "opened", annotations: nil, _meta: nil)])
@@ -1097,8 +1156,9 @@ struct PeerClientTests {
         #expect(settled.state == .fulfilled)
         #expect(settled.decidedBy == alice.id)
 
+        try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .once), on: bob.id)
         await #expect(throws: KeepTalkingPeerClientError.self) {
-            try await alice.client.answerApproval(card: card, contextID: contextID, on: bob.id, approve: false)
+            try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .deny), on: bob.id)
         }
 
         await alice.stop()
@@ -1204,7 +1264,7 @@ struct PeerClientTests {
         let target = KeepTalkingApprovalTarget(card: ask.card, contextID: contextID, hostNodeID: bob.id)
         #expect(KeepTalkingApprovalTarget(userInfo: target.userInfo) == target)
 
-        try await carol.client.answerApproval(card: ask.card, contextID: contextID, on: bob.id, approve: true)
+        try await carol.client.mutate(.answerApproval(card: ask.card, contextID: contextID, answer: .once), on: bob.id)
         let result = try await call.value
         #expect(!result.isError, "\(result.errorMessage ?? "")")
 
@@ -1294,7 +1354,7 @@ struct PeerClientTests {
             }
         )
         let card = try #require(cardID)
-        try await alice.client.answerApproval(card: card, contextID: contextID, on: bob.id, approve: false)
+        try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .deny), on: bob.id)
         let result = try await call.value
         #expect(result.isError)
 
@@ -1375,7 +1435,7 @@ struct PeerClientTests {
             identity: bob.executor.identity
         )
         try await host.activate(on: room)
-        let answering = Task { try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(host) }
+        let answering = Task { try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(host) }
         let approved = try await Self.eventually {
             room.current?.envelopes.contains { envelope in
                 guard let message = envelope as? KeepTalkingContextMessage, message.id == cardID,
@@ -1530,9 +1590,9 @@ struct PeerClientTests {
         try await returned.start()
 
         do {
-            try await alice.client.answerApproval(card: UUID(), contextID: UUID(), on: bob.id, approve: true)
+            try await alice.client.mutate(.answerApproval(card: UUID(), contextID: UUID(), answer: .once), on: bob.id)
             Issue.record("answered a card that doesn't exist")
-        } catch KeepTalkingPeerClientError.approvalRefused {
+        } catch KeepTalkingPeerClientError.remoteActionRefused {
         }
 
         await alice.stop()
@@ -1552,9 +1612,9 @@ struct PeerClientTests {
 
         await sfu.changeNetwork()
         do {
-            try await alice.client.answerApproval(card: UUID(), contextID: UUID(), on: bob.id, approve: true)
+            try await alice.client.mutate(.answerApproval(card: UUID(), contextID: UUID(), answer: .once), on: bob.id)
             Issue.record("answered a card that doesn't exist")
-        } catch KeepTalkingPeerClientError.approvalRefused {
+        } catch KeepTalkingPeerClientError.remoteActionRefused {
         }
         #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
 
@@ -1573,7 +1633,7 @@ struct PeerClientTests {
 
         let started = ContinuousClock.now
         do {
-            try await alice.client.answerApproval(card: UUID(), contextID: UUID(), on: bob.id, approve: true)
+            try await alice.client.mutate(.answerApproval(card: UUID(), contextID: UUID(), answer: .once), on: bob.id)
             Issue.record("answered an offline host")
         } catch KeepTalkingPeerClientError.hostOffline(let host) {
             #expect(host == bob.id)

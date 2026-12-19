@@ -65,7 +65,8 @@ extension KeepTalkingNodesActuator {
             actions: actions,
             trustedNodes: trustedNodes,
             grants: grants,
-            alias: try await ownedGlobalAlias(localNodeID: selfNodeID, revision: revision)(database)
+            alias: try await ownedGlobalAlias(localNodeID: selfNodeID, revision: revision)(database),
+            requiresBlockingAuthorisation: KeepTalkingActionsActuator.requiresBlockingAuthorisation
         )
     }
 
@@ -206,56 +207,6 @@ extension KeepTalkingNodesActuator {
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
             reason: "owned_device_state node=\(senderNodeID.uuidString.lowercased())"
         )(kt)
-    }
-
-    @KeepTalkingOperation
-    private static func applyOwnedDeviceCommand(
-        _ kt: any KeepTalkingActionContext,
-        _ command: KeepTalkingOwnedDeviceCommand
-    ) async throws {
-        let database = kt.database
-        func requireHosted(_ actionID: UUID) async throws {
-            guard let action = try await KeepTalkingAction.find(actionID, on: database),
-                action.$node.id == kt.node
-            else {
-                throw KeepTalkingClientError.actionNotHostedLocally(actionID)
-            }
-        }
-        func requireHosted(grant grantID: UUID) async throws {
-            guard let row = try await KeepTalkingNodeRelationActionRelation.find(grantID, on: database) else {
-                throw KeepTalkingClientError.missingActionGrant(grantID)
-            }
-            try await requireHosted(row.$action.id)
-        }
-
-        switch command {
-            case .grant(let actionID, let nodeID, let contextID, let permission):
-                try await requireHosted(actionID)
-                try await KeepTalkingActionsActuator.grantActionPermission(
-                    actionID: actionID,
-                    toNodeID: nodeID,
-                    scope: contextID.map { .context(KeepTalkingContext(id: $0)) } ?? .all,
-                    grantScope: permission
-                )(kt)
-            case .revoke(let actionID, let nodeID, let contextID):
-                try await requireHosted(actionID)
-                try await KeepTalkingActionsActuator.revokeActionPermission(
-                    actionID: actionID,
-                    fromNodeID: nodeID,
-                    context: contextID.map { KeepTalkingContext(id: $0) }
-                )(kt)
-            case .revokeGrant(let grantID, let contextID?):
-                try await requireHosted(grant: grantID)
-                try await KeepTalkingActionsActuator.revokeContextFromGrant(grantID: grantID, contextID: contextID)(kt)
-            case .revokeGrant(let grantID, nil):
-                try await requireHosted(grant: grantID)
-                try await KeepTalkingActionsActuator.revokeActionPermissionGrant(grantID: grantID)(kt)
-            case .setGrantPermission(let grantID, let permission):
-                try await requireHosted(grant: grantID)
-                try await KeepTalkingActionsActuator.updateGrantPermission(grantID: grantID, grantScope: permission)(kt)
-            case .stopExecution(let requestID):
-                KeepTalkingActionsActuator.stopActionRun(requestID)(kt)
-        }
     }
 
     static func isOwnedDevice(

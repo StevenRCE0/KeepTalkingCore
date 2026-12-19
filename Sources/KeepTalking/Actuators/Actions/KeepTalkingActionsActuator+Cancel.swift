@@ -19,9 +19,14 @@ extension KeepTalkingActionsActuator {
         )
     }
 
-    /// Stops a call running on this device, whoever asked for it.
+    /// Stops a call running on this device, whoever asked for it. If its agent
+    /// run was allowed to go on calling the action, it has to ask again.
     @KeepTalkingOperation(.public)
     private static func stopActionRun(_ kt: any KeepTalkingActionContext, _ requestID: UUID) {
+        let run = kt.actionRuns.runs.current.first { $0.id == requestID }
+        if let use = run.flatMap(ActionCallStateCoordinator.AgentRunUse.init) {
+            kt.actionCallCoordinator.disallow { $0 == use }
+        }
         kt.actionCallCoordinator.stop(requestID: requestID)
     }
 

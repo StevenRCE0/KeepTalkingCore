@@ -1,10 +1,13 @@
 import Foundation
 
-/// The action calls in use right now, and those that ended a moment ago. Only
-/// ever in memory: a call doesn't outlive the process that runs it.
+/// The action calls in use right now, and those that ended a moment ago, with
+/// the same caller's earlier ones of the action. Only ever in memory: a call
+/// doesn't outlive the process that runs it.
 public final class KeepTalkingActionRunPool: Sendable {
-    /// How long a call stays after it ended.
+    /// How long a caller's last call of an action stays after it ended.
     public static let keepsEnded: TimeInterval = 300
+    /// How many ended calls stay for each caller and action.
+    static let keepsCalls = 20
 
     public let runs = KeepTalkingStateSignal<[KeepTalkingActionRun]>([])
 
@@ -16,7 +19,8 @@ public final class KeepTalkingActionRunPool: Sendable {
                     callerNodeID: request.callerNodeID, targetNodeID: request.targetNodeID, state: .running,
                     createdAt: Date(),
                     parameters: KeepTalkingActionsActuator.clipped(
-                        KeepTalkingActionsActuator.displayStrings(from: request.call.arguments))))
+                        KeepTalkingActionsActuator.displayStrings(from: request.call.arguments)),
+                    agentTurnID: request.agentTurnID))
         }
     }
 
@@ -54,8 +58,16 @@ public final class KeepTalkingActionRunPool: Sendable {
         runs.mutate { runs in
             let before = runs
             body(&runs)
-            runs.removeAll { $0.endedAt.map { $0 < cutoff } == true }
+            Self.prune(&runs, endedBefore: cutoff)
             return ((), runs != before)
         }
+    }
+
+    private static func prune(_ runs: inout [KeepTalkingActionRun], endedBefore cutoff: Date) {
+        let current = Set(runs.filter { $0.endedAt.map { $0 >= cutoff } ?? true }.map(\.use))
+        let ended = runs.filter { $0.endedAt != nil && current.contains($0.use) }
+        let kept = Set(
+            Dictionary(grouping: ended, by: \.use).values.flatMap { $0.suffix(keepsCalls).map(\.id) })
+        runs.removeAll { $0.endedAt != nil && !kept.contains($0.id) }
     }
 }

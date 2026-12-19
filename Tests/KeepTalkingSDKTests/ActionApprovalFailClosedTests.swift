@@ -80,7 +80,7 @@ struct ActionApprovalFailClosedTests {
 
     private func call(
         _ fixture: Fixture,
-        answering approve: Bool,
+        with answer: KeepTalkingApprovalAnswer,
         polling interval: Duration = .milliseconds(10)
     ) async throws -> KeepTalkingActionCallResult {
         let running = Task {
@@ -99,7 +99,7 @@ struct ActionApprovalFailClosedTests {
         }
         let cardID = try #require(card)
         try await withKeepTalkingClient(fixture.client) { kt in
-            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: approve)(kt)
+            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: answer)(kt)
         }
         let result = await running.value
         let settled = try await KeepTalkingContextMessage.find(cardID, on: fixture.client.localStore.database)
@@ -108,14 +108,124 @@ struct ActionApprovalFailClosedTests {
             return result
         }
         #expect(target == fixture.client.config.node)
-        #expect(state == (approve ? .fulfilled : .rejected))
+        #expect(state == answer.cardState)
         return result
+    }
+
+    private func inRun(_ fixture: Fixture, _ agentTurnID: UUID?, caller: UUID? = nil) -> Fixture {
+        var next = fixture
+        next.request = KeepTalkingActionCallRequest(
+            contextID: fixture.request.contextID,
+            callerNodeID: caller ?? fixture.request.callerNodeID,
+            targetNodeID: fixture.request.targetNodeID,
+            call: fixture.request.call,
+            agentTurnID: agentTurnID
+        )
+        return next
+    }
+
+    private func callUnattended(_ fixture: Fixture) async -> KeepTalkingActionCallResult {
+        await withKeepTalkingClient(fixture.client) { kt in
+            await KeepTalkingActionsActuator.executeActionCallRequest(fixture.request, context: fixture.context)(kt)
+        }
+    }
+
+    private func isRefused(_ result: KeepTalkingActionCallResult) -> Bool {
+        result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true
+    }
+
+    @Test("allowing a run lets its later calls through without a card, and no other run's")
+    func allowedRunSkipsCard() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let run = UUID()
+        #expect(!isRefused(try await call(inRun(fixture, run), with: .thisRun)))
+        #expect(!isRefused(await callUnattended(inRun(fixture, run))))
+        #expect(try await pendingCards(in: fixture).isEmpty)
+
+        let calls = fixture.client.actionCallCoordinator
+        #expect(!calls.isAllowed(inRun(fixture, UUID()).request))
+        #expect(!calls.isAllowed(inRun(fixture, nil).request))
+        #expect(!calls.isAllowed(inRun(fixture, run, caller: UUID()).request))
+        #expect(isRefused(try await call(inRun(fixture, UUID()), with: .deny)))
+    }
+
+    @Test("approving once, or a call outside a run, allows nothing later")
+    func onceAllowsNothingLater() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let run = inRun(fixture, UUID())
+        _ = try await call(run, with: .once)
+        #expect(!fixture.client.actionCallCoordinator.isAllowed(run.request))
+        _ = try await call(inRun(fixture, nil), with: .thisRun)
+        #expect(!fixture.client.actionCallCoordinator.isAllowed(inRun(fixture, nil).request))
+    }
+
+    @Test("an allowed run is refused once its grant is gone")
+    func allowedRunStillNeedsGrant() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let run = inRun(fixture, UUID())
+        _ = try await call(run, with: .thisRun)
+        try await KeepTalkingNodeRelationActionRelation.query(on: fixture.client.localStore.database).delete()
+        #expect(isRefused(await callUnattended(run)))
+    }
+
+    @Test("stopping one of its calls, or making the action ask first, ends what a run was allowed")
+    func allowanceEnds() async throws {
+        let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
+        let request = inRun(fixture, UUID()).request
+        let use = try #require(ActionCallStateCoordinator.AgentRunUse(request))
+        let kt = fixture.client.identity
+        let calls = fixture.client.actionCallCoordinator
+
+        _ = calls.allow(use)
+        kt.actionRuns.begin(request)
+        KeepTalkingActionsActuator.stopActionRun(request.id)(kt)
+        #expect(!calls.isAllowed(request))
+
+        _ = calls.allow(use)
+        try await KeepTalkingActionsActuator.modifyAction(
+            actionID: request.call.action, blockingAuthorisation: true)(kt)
+        #expect(!calls.isAllowed(request))
+    }
+
+    @Test("an allowance lapses when the run hasn't called for a while, and each call renews it")
+    func allowanceLapses() throws {
+        let calls = ActionCallStateCoordinator()
+        let request = KeepTalkingActionCallRequest(
+            contextID: UUID(), callerNodeID: UUID(), targetNodeID: UUID(),
+            call: KeepTalkingActionCall(action: UUID()), agentTurnID: UUID())
+        let start = Date()
+        let lasts = ActionCallStateCoordinator.allowanceLasts
+        _ = calls.allow(try #require(.init(request)), at: start)
+        #expect(calls.isAllowed(request, at: start + lasts - 1))
+        #expect(calls.isAllowed(request, at: start + 2 * lasts - 2))
+        #expect(!calls.isAllowed(request, at: start + 3 * lasts))
+    }
+
+    @Test("allowing a run approves its calls that already wait, and only those")
+    func allowingApprovesWaitingCalls() async throws {
+        let calls = ActionCallStateCoordinator()
+        let call = KeepTalkingActionCall(action: UUID())
+        let (context, caller, target, run) = (UUID(), UUID(), UUID(), UUID())
+        func open(_ agentTurnID: UUID) -> (request: UUID, card: UUID) {
+            let request = KeepTalkingActionCallRequest(
+                contextID: context, callerNodeID: caller, targetNodeID: target, call: call, agentTurnID: agentTurnID)
+            let card = UUID()
+            calls.openApproval(requestID: request.id, card: card, use: .init(request))
+            return (request.id, card)
+        }
+        let waiting = open(run)
+        let other = open(UUID())
+        let answer = Task { await calls.awaitApproval(requestID: waiting.request, until: Date() + 5) }
+        let use = try #require(calls.approval(requestID: waiting.request)?.use)
+        #expect(calls.allow(use) == [waiting.card])
+        #expect(await answer.value == .fulfilled)
+        #expect(calls.approval(requestID: other.request)?.answer == .pending)
     }
 
     @Test("a blocking-authorisation action posts a card and is denied when the card is denied")
     func deniesWhenCardDenied() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-        let result = try await call(fixture, answering: false)
+        let result = try await call(fixture, with: .deny)
         #expect(result.isError == true)
         #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
     }
@@ -123,7 +233,7 @@ struct ActionApprovalFailClosedTests {
     @Test("an approved card lets the call past the approval gate")
     func approvedCardPassesGate() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-        let result = try await call(fixture, answering: true)
+        let result = try await call(fixture, with: .once)
         #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") != true)
     }
 
@@ -131,7 +241,7 @@ struct ActionApprovalFailClosedTests {
     func answeredOnceSaved() async throws {
         for _ in 0..<20 {
             let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-            let result = try await call(fixture, answering: false, polling: .zero)
+            let result = try await call(fixture, with: .deny, polling: .zero)
             #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
         }
     }
@@ -139,14 +249,14 @@ struct ActionApprovalFailClosedTests {
     @Test("a second answer to a settled card is refused")
     func secondAnswerRefused() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-        _ = try await call(fixture, answering: false)
+        _ = try await call(fixture, with: .deny)
         let cardID = try #require(
             try await KeepTalkingContextMessage.query(on: fixture.client.localStore.database).all()
                 .first { if case .agentTurnContinuation = $0.type { return true } else { return false } }?.id
         )
         await withKeepTalkingClient(fixture.client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
-                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(kt)
+                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(kt)
             }
         }
     }
@@ -174,7 +284,7 @@ struct ActionApprovalFailClosedTests {
                 for _ in 0..<2 {
                     group.addTask {
                         try? await withKeepTalkingClient(fixture.client) { kt in
-                            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(kt)
+                            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(kt)
                         }
                     }
                 }
@@ -212,7 +322,7 @@ struct ActionApprovalFailClosedTests {
         let cardID = try card.requireID()
         await withKeepTalkingClient(fixture.client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
-                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, approve: true)(kt)
+                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(kt)
             }
         }
         let stored = try await KeepTalkingContextMessage.find(cardID, on: fixture.client.localStore.database)
@@ -347,7 +457,7 @@ struct ActionApprovalFailClosedTests {
     @Test("a remote caller's blocking call posts a card on the host and fails closed when denied")
     func remoteBlockingAuthorisationFailsClosed() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-        let result = try await call(fixture, answering: false)
+        let result = try await call(fixture, with: .deny)
         #expect(result.isError == true)
         #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
     }

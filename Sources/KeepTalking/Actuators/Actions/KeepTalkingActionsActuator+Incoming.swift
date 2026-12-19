@@ -260,7 +260,8 @@ extension KeepTalkingActionsActuator {
             contextID: try context.requireID(),
             callerNodeID: kt.config.node,
             targetNodeID: actionOwner,
-            call: call
+            call: call,
+            agentTurnID: agentTurnID
         )
         let requestID = request.id.uuidString.lowercased()
         let actionID = call.action.uuidString.lowercased()

@@ -90,12 +90,16 @@ extension KeepTalkingActionsActuator {
 }
 
 extension KeepTalkingActionsActuator {
-    static func normalizedBlockingAuthorisation(_ value: Bool) -> Bool {
+    static var requiresBlockingAuthorisation: Bool {
         #if os(iOS)
         true
         #else
-        value
+        false
         #endif
+    }
+
+    static func normalizedBlockingAuthorisation(_ value: Bool) -> Bool {
+        requiresBlockingAuthorisation || value
     }
 
     static func loadedDescriptor(

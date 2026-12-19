@@ -119,7 +119,8 @@ extension KeepTalkingOrchestrationActuator {
             .all()
         else { return }
 
-        for message in messages where message.$context.id == contextID {
+        for message in messages
+        where message.$context.id == contextID && message.sender.nodeID == kt.config.node {
             if let cardID = message.id { await settleCard(kt, cardID, as: .cancelled) }
         }
     }
@@ -199,7 +200,8 @@ extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation(.public)
     private static func fulfilAgentTurnContinuation(
         _ kt: KeepTalkingClient,
-        continuationMessageID: UUID
+        continuationMessageID: UUID,
+        allowingRun: Bool = false
     ) async throws {
         guard
             let message = try await KeepTalkingContextMessage.query(
@@ -244,6 +246,10 @@ extension KeepTalkingOrchestrationActuator {
                 caller: request.callerNodeID,
                 context: request.contextID
             )
+        }
+
+        if allowingRun, let use = ActionCallStateCoordinator.AgentRunUse(request) {
+            KeepTalkingActionsActuator.allowRun(kt, use)
         }
 
         let contextID = request.contextID

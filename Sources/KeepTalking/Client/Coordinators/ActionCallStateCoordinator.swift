@@ -28,6 +28,7 @@ final class ActionCallStateCoordinator: Sendable {
         var incomingCallers: [UUID: UUID] = [:]
         var cancelledBeforeArrival = BoundedMap<UUID, UUID>(capacity: 256)
         var approvals: [UUID: Approval] = [:]
+        var allowances: [AgentRunUse: Date] = [:]
     }
 
     typealias CardState = KeepTalkingContextMessage.AgentTurnContinuationState
@@ -35,10 +36,35 @@ final class ActionCallStateCoordinator: Sendable {
     /// Lives until the card's row holds the answer, so the row never reads as
     /// abandoned in between.
     struct Approval: Sendable {
+        let card: UUID?
+        let use: AgentRunUse?
         let parameters: [String: String]
         var answer = CardState.pending
         var waiter: CheckedContinuation<CardState, Never>?
     }
+
+    /// One caller's use of one action in one agent run.
+    struct AgentRunUse: Sendable, Hashable {
+        let contextID: UUID
+        let caller: UUID
+        let action: UUID
+        let agentTurnID: UUID
+
+        init?(_ request: KeepTalkingActionCallRequest) {
+            guard let agentTurnID = request.agentTurnID else { return nil }
+            (contextID, caller) = (request.contextID, request.callerNodeID)
+            (action, self.agentTurnID) = (request.call.action, agentTurnID)
+        }
+
+        init?(_ run: KeepTalkingActionRun) {
+            guard let agentTurnID = run.agentTurnID else { return nil }
+            (contextID, caller) = (run.contextID, run.callerNodeID)
+            (action, self.agentTurnID) = (run.actionID, agentTurnID)
+        }
+    }
+
+    /// How long an allowed run may go without calling the action.
+    static let allowanceLasts: TimeInterval = 1800
 
     private let state = NIOLockedValueBox(State())
 
@@ -246,8 +272,12 @@ final class ActionCallStateCoordinator: Sendable {
 
     // MARK: - Incoming approval
 
-    func openApproval(requestID: UUID, parameters: [String: String] = [:]) {
-        state.withLockedValue { $0.approvals[requestID] = Approval(parameters: parameters) }
+    func openApproval(
+        requestID: UUID, card: UUID? = nil, use: AgentRunUse? = nil, parameters: [String: String] = [:]
+    ) {
+        state.withLockedValue {
+            $0.approvals[requestID] = Approval(card: card, use: use, parameters: parameters)
+        }
     }
 
     func closeApproval(requestID: UUID) {
@@ -283,17 +313,45 @@ final class ActionCallStateCoordinator: Sendable {
     /// False when the card was already answered, or no call waits for it.
     @discardableResult
     func settleApproval(requestID: UUID, as answer: CardState) -> Bool {
-        let outcome = state.withLockedValue {
-            state -> (settled: Bool, waiter: CheckedContinuation<CardState, Never>?) in
-            guard var approval = state.approvals[requestID], approval.answer == .pending else { return (false, nil) }
-            let waiter = approval.waiter
-            approval.answer = answer
-            approval.waiter = nil
-            state.approvals[requestID] = approval
-            return (true, waiter)
+        let settled = state.withLockedValue { Self.settle(requestID, as: answer, in: &$0) }
+        settled?.waiter?.resume(returning: answer)
+        return settled != nil
+    }
+
+    /// The approval as it was before its answer. Nil when it has one already.
+    private static func settle(_ requestID: UUID, as answer: CardState, in state: inout State) -> Approval? {
+        guard let approval = state.approvals[requestID], approval.answer == .pending else { return nil }
+        state.approvals[requestID]?.answer = answer
+        state.approvals[requestID]?.waiter = nil
+        return approval
+    }
+
+    // MARK: - Allowed agent runs
+
+    /// Lets the run's next calls through, and approves those already waiting.
+    /// Returns the cards of the latter.
+    func allow(_ use: AgentRunUse, at now: Date = Date()) -> [UUID] {
+        let settled = state.withLockedValue { state in
+            state.allowances[use] = now
+            let waiting = state.approvals.filter { $0.value.use == use }.map(\.key)
+            return waiting.compactMap { Self.settle($0, as: .fulfilled, in: &state) }
         }
-        outcome.waiter?.resume(returning: answer)
-        return outcome.settled
+        for approval in settled { approval.waiter?.resume(returning: .fulfilled) }
+        return settled.compactMap(\.card)
+    }
+
+    func isAllowed(_ request: KeepTalkingActionCallRequest, at now: Date = Date()) -> Bool {
+        guard let use = AgentRunUse(request) else { return false }
+        return state.withLockedValue { state in
+            state.allowances = state.allowances.filter { now.timeIntervalSince($0.value) < Self.allowanceLasts }
+            guard state.allowances[use] != nil else { return false }
+            state.allowances[use] = now
+            return true
+        }
+    }
+
+    func disallow(where matches: @Sendable (AgentRunUse) -> Bool) {
+        state.withLockedValue { state in state.allowances = state.allowances.filter { !matches($0.key) } }
     }
 
     // MARK: - Disconnect cleanup

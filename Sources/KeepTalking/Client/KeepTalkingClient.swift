@@ -12,6 +12,7 @@ public enum KeepTalkingClientError: LocalizedError {
     case invalidToolArguments(String)
     case actionNotHostedLocally(UUID)
     case missingActionGrant(UUID)
+    case blockingAuthorisationRequired
     case relationNotTrustedOrOwned(UUID)
     case actionCallNotAuthorized(action: UUID, caller: UUID, context: UUID?)
     case actionCallTimeout(UUID)
@@ -72,6 +73,8 @@ public enum KeepTalkingClientError: LocalizedError {
                 return "Action is not hosted by this node: \(actionID)"
             case .missingActionGrant(let grantID):
                 return "No action grant \(grantID) on this node."
+            case .blockingAuthorisationRequired:
+                return "Actions on this device always ask before they run."
             case .relationNotTrustedOrOwned(let nodeID):
                 return "No trusted/owned relation exists to node: \(nodeID)"
             case .messageTooLarge(let bytes, let limit):

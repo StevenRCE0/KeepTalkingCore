@@ -22,6 +22,10 @@ public struct KeepTalkingOwnedDeviceState: Codable, Sendable {
     public let trustedNodes: [TrustedNode]
     public let grants: [Grant]
     public let alias: KeepTalkingSharedAlias?
+    /// Whether every action on the device has to ask first, so its owner's
+    /// others can't turn that off. Nil from a build that lets them change no
+    /// action settings.
+    public let requiresBlockingAuthorisation: Bool?
     public var deviceWakeHandles: [KeepTalkingPushWakeHandle]?
 }
 

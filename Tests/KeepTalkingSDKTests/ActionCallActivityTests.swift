@@ -288,6 +288,34 @@ struct ActionCallActivityTests {
         #expect(pool.runs.current.map(\.id) == [new.id])
     }
 
+    @Test("a caller's earlier calls of an action stay for as long as its last one, up to a limit")
+    func earlierCallsStay() {
+        let pool = KeepTalkingActionRunPool()
+        let first = Self.request(["page": .string("1")])
+        func again(_ page: Int) -> KeepTalkingActionCallRequest {
+            KeepTalkingActionCallRequest(
+                contextID: first.contextID, callerNodeID: first.callerNodeID, targetNodeID: first.targetNodeID,
+                call: KeepTalkingActionCall(
+                    action: first.call.action, arguments: ["page": .string(String(page))]))
+        }
+        let longAgo = Date().addingTimeInterval(-1 - KeepTalkingActionRunPool.keepsEnded)
+        pool.begin(first)
+        let second = again(2)
+        pool.begin(second)
+        pool.end(first.id, at: longAgo)
+        #expect(pool.runs.current.map(\.parameters) == [["page": "1"], ["page": "2"]])
+        pool.end(second.id, at: longAgo)
+        #expect(pool.runs.current.isEmpty)
+
+        let limit = KeepTalkingActionRunPool.keepsCalls
+        let many = (1...limit + 5).map(again)
+        for request in many {
+            pool.begin(request)
+            pool.end(request.id)
+        }
+        #expect(pool.runs.current.map(\.id) == many.suffix(limit).map(\.id))
+    }
+
     @Test("outgoing remote activity ends when delivery fails")
     func outgoingRemoteActivityEndsOnFailure() async throws {
         let selfNodeID = UUID()

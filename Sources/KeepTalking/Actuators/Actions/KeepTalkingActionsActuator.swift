@@ -409,7 +409,9 @@ public enum KeepTalkingActionsActuator {
             )
         }
 
-        if action.blockingAuthorisation == true, !approvedByContinuation {
+        if action.blockingAuthorisation == true, !approvedByContinuation,
+            !kt.actionCallCoordinator.isAllowed(request)
+        {
             guard
                 let context,
                 await askOnApprovalCard(request: request, action: action, context: context)(kt)

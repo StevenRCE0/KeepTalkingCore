@@ -39,10 +39,13 @@ extension KeepTalkingActionsActuator {
                     kind: kind,
                     encryptedPayload: sealed?.ciphertext ?? Data(),
                     state: .pending
-                )
+                ),
+                agentTurnID: request.agentTurnID
             )
             kt.actionCallCoordinator.openApproval(
                 requestID: request.id,
+                card: card.id,
+                use: .init(request),
                 parameters: displayStrings(from: request.call.arguments)
             )
             try await card.save(on: kt.database)
@@ -67,7 +70,8 @@ extension KeepTalkingActionsActuator {
                     actionID: request.call.action,
                     actionDescription: action.wakeDescription,
                     parameters: clippedParameters(request.call.arguments),
-                    expiry: expiry
+                    expiry: expiry,
+                    offersRun: request.agentTurnID != nil
                 )
             )
         }
@@ -87,7 +91,7 @@ extension KeepTalkingActionsActuator {
     private static func answerApprovalCard(
         _ kt: KeepTalkingClient,
         _ cardID: UUID,
-        approve: Bool,
+        with answer: KeepTalkingApprovalAnswer,
         decidedBy: UUID? = nil
     ) async throws {
         guard
@@ -111,9 +115,9 @@ extension KeepTalkingActionsActuator {
             guard let requestID = UUID(uuidString: toolCallID) else {
                 throw KeepTalkingClientError.invalidContinuationMessage
             }
-            let answer: KeepTalkingContextMessage.AgentTurnContinuationState = approve ? .fulfilled : .rejected
-            guard calls.settleApproval(requestID: requestID, as: answer) else {
-                if calls.approval(requestID: requestID) == nil {
+            let approval = calls.approval(requestID: requestID)
+            guard calls.settleApproval(requestID: requestID, as: answer.cardState) else {
+                if approval == nil {
                     await KeepTalkingOrchestrationActuator.settleCard(kt, cardID, as: .cancelled)
                 }
                 throw KeepTalkingClientError.invalidContinuationMessage
@@ -122,15 +126,17 @@ extension KeepTalkingActionsActuator {
                 kt,
                 card: cardID,
                 in: card.$context.id,
-                state: answer,
+                state: answer.cardState,
                 decidedBy: decidedBy ?? kt.config.node
             )
+            if answer == .thisRun, let use = approval?.use { allowRun(kt, use, decidedBy: decidedBy) }
             return
         }
 
-        if approve {
+        if answer.approves {
             try await KeepTalkingOrchestrationActuator.fulfilAgentTurnContinuation(
-                continuationMessageID: cardID
+                continuationMessageID: cardID,
+                allowingRun: answer == .thisRun
             )(kt)
         } else {
             try await KeepTalkingOrchestrationActuator.respondToAgentTurnContinuation(
@@ -139,6 +145,17 @@ extension KeepTalkingActionsActuator {
                 originNodeID: originNodeID,
                 state: .rejected
             )(kt)
+        }
+    }
+
+    static func allowRun(
+        _ kt: KeepTalkingClient,
+        _ use: ActionCallStateCoordinator.AgentRunUse,
+        decidedBy: UUID? = nil
+    ) {
+        for card in kt.actionCallCoordinator.allow(use) {
+            announceSettled(
+                kt, card: card, in: use.contextID, state: .fulfilled, decidedBy: decidedBy ?? kt.config.node)
         }
     }
 

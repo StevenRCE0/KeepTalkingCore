@@ -240,6 +240,9 @@ extension KeepTalkingActionsActuator {
         if let disabled {
             action.disabled = disabled
         }
+        if blockingAuthorisation == true || disabled == true {
+            kt.actionCallCoordinator.disallow { $0.action == actionID }
+        }
 
         try await relocateHTTPMCPCredentials(kt, from: action)
         try await relocateACPEnvironment(kt, from: action)

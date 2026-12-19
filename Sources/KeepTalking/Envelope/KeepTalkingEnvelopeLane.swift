@@ -30,9 +30,8 @@ extension KeepTalkingEnvelopeKind {
                 .ownedContextJoinRequest,
                 .ownedContextJoinBundle,
                 .directTransactionSync,
-                .ownedDeviceManage,
-                .ownedDeviceApproval,
-                .ownedDeviceExecutions:
+                .ownedDeviceExecutions,
+                .remoteAction:
                 return .interactive
             case .node,
                 .nodeStatus,
