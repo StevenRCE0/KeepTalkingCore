@@ -143,7 +143,6 @@ public enum KeepTalkingOrchestrationActuator {
         let aiConnector = agent.main.connector
         let model = agent.main.model
 
-        let actConnector = agent.act.connector
         let modelProfile = agent.main.profile
         let modelTakesTools = modelProfile?.supportsToolCalling ?? true
         let modelTakesAttachments = modelProfile?.supportsAttachments ?? true
@@ -254,7 +253,7 @@ public enum KeepTalkingOrchestrationActuator {
 
         let actAgent = AIOrchestrator.ACTAgent(
             canHandle: { $0.name == runActionToolFunctionName },
-            execute: { toolCalls, _ in
+            execute: { toolCalls, messages in
                 var executions: [AIOrchestrator.ToolExecution] = []
                 for toolCall in toolCalls {
                     executions.append(
@@ -262,8 +261,9 @@ public enum KeepTalkingOrchestrationActuator {
                             toolCall,
                             runtimeCatalog: runtimeCatalog,
                             context: persistedContext,
-                            actConnector: actConnector,
-                            actModel: agent.act.model,
+                            act: agent.act,
+                            reportBytes: agent.main.profile.toolOutputBytes(
+                                after: messages + executions.flatMap(\.messages)),
                             publisher: toolHintPublisher,
                             agentTurnID: agentTurnID,
                             assistantPublisher: assistantPublisher,

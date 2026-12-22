@@ -21,6 +21,7 @@ extension KeepTalkingOrchestrationActuator {
         agentIntention: String? = nil,
         inputHandles: [UUID]? = nil,
         outputHandles: [KeepTalkingActionOutputHandle]? = nil,
+        outputByteLimit: Int? = nil,
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil,
         threadSearch: ThreadSearchHandOver? = nil
@@ -344,6 +345,7 @@ extension KeepTalkingOrchestrationActuator {
                             agentIntention: agentIntention,
                             inputHandles: inputHandles,
                             outputHandles: outputHandles,
+                            outputByteLimit: outputByteLimit,
                             assistantPublisher: assistantPublisher,
                             toolHintPublisher: toolHintPublisher
                         )(kt)
@@ -439,6 +441,7 @@ extension KeepTalkingOrchestrationActuator {
         agentIntention: String? = nil,
         inputHandles: [UUID]? = nil,
         outputHandles: [KeepTalkingActionOutputHandle]? = nil,
+        outputByteLimit: Int? = nil,
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil
     ) async throws -> AgentToolProxyResult {
@@ -487,7 +490,7 @@ extension KeepTalkingOrchestrationActuator {
             actionCall.outputHandles = outputHandles
         }
 
-        let result = try await KeepTalkingActionsActuator.dispatchActionCall(
+        var result = try await KeepTalkingActionsActuator.dispatchActionCall(
             actionOwner: definition.ownerNodeID,
             call: actionCall,
             context: context,
@@ -495,6 +498,9 @@ extension KeepTalkingOrchestrationActuator {
             assistantPublisher: assistantPublisher,
             toolHintPublisher: toolHintPublisher
         )(kt)
+        if let outputByteLimit {
+            result.content = result.content.clippedText(toUTF8Bytes: outputByteLimit)
+        }
         return renderAgentToolPayload(
             functionName: functionName,
             result: result

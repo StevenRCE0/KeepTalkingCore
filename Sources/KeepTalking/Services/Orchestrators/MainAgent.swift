@@ -131,8 +131,9 @@ public struct AIOrchestrator: Sendable {
 
     public struct ACTAgent: Sendable {
         public typealias CanHandle = @Sendable (ToolCall) -> Bool
+        /// Gets the delegating agent's messages so far, to size what it is handed.
         public typealias Executor =
-            @Sendable ([ToolCall], String) async throws -> [ToolExecution]
+            @Sendable ([ToolCall], [Message]) async throws -> [ToolExecution]
 
         public let canHandle: CanHandle
         public let execute: Executor
@@ -254,7 +255,6 @@ public struct AIOrchestrator: Sendable {
         {
             try await executePendingToolCalls(
                 pendingAssistant.toolCalls,
-                model: model,
                 transcript: &transcript,
                 checkpoint: &checkpoint,
                 onCheckpoint: onCheckpoint
@@ -274,13 +274,16 @@ public struct AIOrchestrator: Sendable {
             let nativeExecutions = NIOLockedValueBox<[ToolExecution]>([])
             var nativeExecutor: NativeToolExecutor? = nil
             if dependencies.aiConnector.capabilities.executesToolsNatively {
-                nativeExecutor = { [self, model] (calls: [ToolCall]) async throws -> [Message] in
+                nativeExecutor = { [self, transcript] (calls: [ToolCall]) async throws -> [Message] in
                     try Task.checkCancellation()
                     try await publishToolHint(for: calls)
                     let executions = try await Self.executeUntilRefused(
                         calls,
                         after: nativeExecutions.withLockedValue { $0.refusal }
-                    ) { try await executeWithRetry($0, model: model) }
+                    ) { [transcript] in
+                        let earlier = nativeExecutions.withLockedValue { $0.flatMap(\.messages) }
+                        return try await executeWithRetry($0, after: transcript + earlier)
+                    }
                     nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
                     return executions.flatMap(\.messages).filter { $0.role == .tool }
                 }
@@ -392,7 +395,6 @@ public struct AIOrchestrator: Sendable {
             try await onCheckpoint?(checkpoint)
             try await executePendingToolCalls(
                 turn.toolCalls,
-                model: model,
                 transcript: &transcript,
                 checkpoint: &checkpoint,
                 onCheckpoint: onCheckpoint
@@ -419,7 +421,6 @@ public struct AIOrchestrator: Sendable {
 
     private func executePendingToolCalls(
         _ toolCalls: [ToolCall],
-        model: String,
         transcript: inout [Message],
         checkpoint: inout AIAgentCheckpoint,
         onCheckpoint: ((AIAgentCheckpoint) async throws -> Void)?
@@ -430,7 +431,7 @@ public struct AIOrchestrator: Sendable {
             let executions = try await Self.executeUntilRefused(
                 [toolCall],
                 after: checkpoint.refusal
-            ) { try await executeWithRetry($0, model: model) }
+            ) { [transcript] in try await executeWithRetry($0, after: transcript) }
             let adapted = try await dependencies.toolTranscriptAdapter(executions)
             let newMessages = executions.flatMap(\.messages) + adapted
             transcript.append(contentsOf: newMessages)
@@ -472,14 +473,14 @@ public struct AIOrchestrator: Sendable {
 
     private func executeWithRetry(
         _ toolCall: ToolCall,
-        model: String
+        after transcript: [Message]
     ) async throws -> [ToolExecution] {
         let retries = max(0, configuration.maxToolRetries)
         for attempt in 1...(retries + 1) {
             try Task.checkCancellation()
             do {
                 if let actAgent = dependencies.actAgent, actAgent.canHandle(toolCall) {
-                    return try await actAgent.execute([toolCall], model)
+                    return try await actAgent.execute([toolCall], transcript)
                 }
                 return try await dependencies.toolExecutor([toolCall])
             } catch is CancellationError {

@@ -108,6 +108,9 @@ struct ActionRefusalTests {
         asking: Bool,
         raw: [Int],
         layout: KeepTalkingOrchestrationStrategy = .legacy,
+        profile: AIModelProfile? = nil,
+        actProfile: AIModelProfile? = nil,
+        padding: Int = 0,
         _ body: (AgentSurface, TwoAgents, KeepTalkingAgentConfiguration, CallCounter) async throws -> Void
     ) async throws {
         let made = CallCounter()
@@ -116,7 +119,8 @@ struct ActionRefusalTests {
             callAction: { _, _, _, _ in
                 let call = made.next()
                 await made.afterCall.withLockedValue { $0 }?()
-                return KeepTalkingPrimitiveActionResponse(text: "secret output \(call)")
+                return KeepTalkingPrimitiveActionResponse(
+                    text: "secret output \(call)" + String(repeating: "x", count: padding))
             })
         try await AgentSurface.with(primitiveRegistry: registry) { surface in
             let actionID = try await surface.mountPrimitive(
@@ -128,7 +132,8 @@ struct ActionRefusalTests {
             try await body(
                 surface, agents,
                 KeepTalkingAgentConfiguration(
-                    main: .init(connector: agents, model: "test"), orchestrationStrategy: layout),
+                    main: .init(connector: agents, model: "test", profile: profile),
+                    act: .init(connector: agents, model: "test", profile: actProfile), orchestrationStrategy: layout),
                 made)
         }
     }
@@ -208,6 +213,80 @@ struct ActionRefusalTests {
                 #expect(report.contains(#""outcome":"done""#), "\(report)")
                 #expect(report.contains("secret output 2"))
                 #expect(!report.contains("secret output 1"))
+            }
+        }
+    }
+
+    private func longResult(
+        main: AIModelProfile?, act: AIModelProfile?
+    ) async throws -> (action: [String], report: String) {
+        var action: [String] = []
+        var report = ""
+        try await withAgents(
+            asking: false, raw: [1, 2], profile: main, actProfile: act, padding: 40_000
+        ) { surface, agents, config, _ in
+            try await withKeepTalkingClient(surface.client) { kt in
+                try await KeepTalkingNodesActuator.persistMyNode()(kt)
+                _ = try await KeepTalkingOrchestrationActuator.runDequeuedAIPrompt(
+                    "open it", in: surface.contextID, agent: config)(kt)
+                let act = await agents.act
+                action = act[1].messages.filter { $0.role == .tool }.compactMap { $0.content?.text }
+                report = try #require(await agents.main.last?.messages.first { $0.role == .tool }?.content?.text)
+            }
+        }
+        return (action, report)
+    }
+
+    @Test("each agent gets what its own model has room for")
+    func resultsFitEachWindow() async throws {
+        let large = AIModelProfile(contextWindow: 200_000, maxOutputTokens: 8_000)
+        let small = AIModelProfile(contextWindow: 16_000, maxOutputTokens: 4_000)
+
+        let roomy = try await longResult(main: large, act: large)
+        #expect(roomy.action.count == 2)
+        #expect(roomy.action.allSatisfy { $0.utf8.count > 40_000 && !$0.contains("output truncated") })
+        #expect(roomy.report.utf8.count > 80_000)
+        #expect(!roomy.report.contains("output truncated"))
+
+        let tightAction = try await longResult(main: large, act: small)
+        #expect(tightAction.action.allSatisfy { $0.contains("output truncated") })
+        #expect(tightAction.action.reduce(0) { $0 + $1.utf8.count } < 12_000 * 4)
+        #expect(tightAction.action[1].utf8.count < tightAction.action[0].utf8.count)
+
+        let tightMain = try await longResult(main: small, act: large)
+        #expect(tightMain.action.allSatisfy { !$0.contains("output truncated") })
+        #expect(tightMain.report.contains("output truncated"))
+        #expect(tightMain.report.utf8.count < 12_000 * 4)
+        #expect(tightMain.report.contains("Reported."))
+
+        let unindexed = try await longResult(main: nil, act: nil)
+        #expect(unindexed.action.allSatisfy { $0.utf8.count < 10_000 })
+        #expect(unindexed.report.utf8.count < 10_000)
+    }
+
+    @Test("the largest result a host sends still fits a relay frame once sealed")
+    func envelopeGateFitsTheRelay() async throws {
+        try await AgentSurface.with { surface in
+            try await withKeepTalkingClient(surface.client) { kt in
+                try await KeepTalkingNodesActuator.persistMyNode()(kt)
+                let line = #"let path = "/usr/local/bin" // a line of code"# + "\n"
+                let text = String(repeating: line, count: ToolOutputBudget.envelopeBytes / line.utf8.count)
+                let result = KeepTalkingActionCallResult(
+                    requestID: UUID(), contextID: surface.contextID, callerNodeID: surface.nodeID,
+                    targetNodeID: surface.nodeID, actionID: UUID(),
+                    content: [.text(text: text, annotations: nil, _meta: nil)])
+                let content = try await KeepTalkingCryptoActuator.encryptAsymmetricPayload(
+                    JSONEncoder().encode(result), recipientNodeID: surface.nodeID, purpose: "test")(kt)
+                let sealed = try await KeepTalkingCryptoActuator.encryptAgentTurnContinuationResponseEnvelope(
+                    .init(
+                        continuationMessageID: UUID(), agentTurnID: UUID(), contextID: surface.contextID,
+                        responderNodeID: surface.nodeID, originNodeID: surface.nodeID, state: .fulfilled,
+                        encryptedPayload: content.ciphertext))(kt)
+                let packet = try KeepTalkingEnvelopePacket.encode(
+                    KeepTalkingEncryptedAgentTurnContinuationResponseEnvelope(sealed))
+                #expect(
+                    packet.count < KeepTalkingIrohSFUFrame.maxPublishLength, "\(text.utf8.count) became \(packet.count)"
+                )
             }
         }
     }

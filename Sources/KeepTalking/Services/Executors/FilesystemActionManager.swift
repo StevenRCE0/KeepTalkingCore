@@ -70,7 +70,7 @@ public enum FilesystemActionManagerError: LocalizedError {
                     + "that does not exist yet."
             case .outputTooLarge(let op, let detail, let hint):
                 return
-                    "Aborted '\(op.rawValue)': its output passed the \(ToolOutputBudget.toolCallBytes)-byte limit (\(detail)). \(hint)"
+                    "Aborted '\(op.rawValue)': its output passed the \(ToolOutputBudget.envelopeBytes)-byte limit (\(detail)). \(hint)"
         }
     }
 }
@@ -241,7 +241,7 @@ public actor FilesystemActionManager {
             transferBridge: transferBridge
         )
         let size = result.text.utf8.count
-        guard size <= ToolOutputBudget.toolCallBytes else {
+        guard size <= ToolOutputBudget.envelopeBytes else {
             throw FilesystemActionManagerError.outputTooLarge(
                 operation, detail: "\(size) bytes", hint: "Narrow the request.")
         }
@@ -480,7 +480,7 @@ public actor FilesystemActionManager {
     private func listDirectory(at path: String) throws -> String {
         let items = try FileManager.default.contentsOfDirectory(atPath: path).sorted()
         let listing = items.joined(separator: "\n")
-        guard listing.utf8.count <= ToolOutputBudget.toolCallBytes else {
+        guard listing.utf8.count <= ToolOutputBudget.envelopeBytes else {
             throw FilesystemActionManagerError.outputTooLarge(
                 .ls, detail: "\(items.count) entries",
                 hint: "List a subdirectory, or grep for the names you need.")
@@ -490,7 +490,7 @@ public actor FilesystemActionManager {
 
     private func readFile(at path: String) throws -> String {
         let size = fileByteCount(at: path) ?? 0
-        guard size <= ToolOutputBudget.toolCallBytes else {
+        guard size <= ToolOutputBudget.envelopeBytes else {
             throw FilesystemActionManagerError.outputTooLarge(
                 .readFile, detail: "the file is \(size) bytes",
                 hint: "Use grep to find the lines you need, or get-file to pass the whole file on as a resource.")
@@ -563,7 +563,7 @@ public actor FilesystemActionManager {
                 let range = NSRange(lineString.startIndex..., in: lineString)
                 guard let match = regex.firstMatch(in: lineString, range: range) else { continue }
                 let entry = "\(url.path):\(lineNumber):\(Self.excerpt(of: lineString, around: match.range))"
-                guard outputBytes + entry.utf8.count <= ToolOutputBudget.toolCallBytes else {
+                guard outputBytes + entry.utf8.count <= ToolOutputBudget.envelopeBytes else {
                     throw FilesystemActionManagerError.outputTooLarge(
                         .grep, detail: "more than \(results.count) matches",
                         hint: "Use a more specific pattern or a deeper path.")

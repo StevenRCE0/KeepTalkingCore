@@ -309,7 +309,7 @@ public enum KeepTalkingActionsActuator {
                     #endif
             }
             let content = callResult.content.clippedText(
-                toUTF8Bytes: ToolOutputBudget.toolCallBytes
+                toUTF8Bytes: ToolOutputBudget.envelopeBytes
             )
 
             let actionID = request.call.action.uuidString.lowercased()

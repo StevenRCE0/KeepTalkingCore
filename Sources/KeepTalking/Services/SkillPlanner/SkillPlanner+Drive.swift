@@ -483,7 +483,7 @@ extension KeepTalkingSkillPlanner {
                         if let actAgent {
                             let executions = try await AIOrchestrator.executeUntilRefused(
                                 [call], after: refusal
-                            ) { try await actAgent.execute([$0], model) }
+                            ) { [messages, toolResults] in try await actAgent.execute([$0], messages + toolResults) }
                             refusal = refusal ?? executions.refusal
                             for exec in executions {
                                 toolResults.append(contentsOf: exec.messages)

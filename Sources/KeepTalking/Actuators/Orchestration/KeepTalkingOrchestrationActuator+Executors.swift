@@ -180,7 +180,6 @@ extension KeepTalkingOrchestrationActuator {
         let agent = try await resolveAgentConfiguration(
             .init(contextID: contextID, purpose: .skillPlanner)
         )(kt)
-        let connector = agent.act.connector
         let db = kt.database
         guard let context = try await KeepTalkingContext.find(contextID, on: db) else {
             throw KeepTalkingClientError.aiNotConfigured
@@ -189,7 +188,7 @@ extension KeepTalkingOrchestrationActuator {
 
         return AIOrchestrator.ACTAgent(
             canHandle: { $0.name == runActionToolFunctionName },
-            execute: { [weak client = kt] toolCalls, _ in
+            execute: { [weak client = kt] toolCalls, messages in
                 guard let client else { throw KeepTalkingClientError.clientDisconnected }
 
                 return try await withKeepTalkingClient(client) { kt in
@@ -200,8 +199,9 @@ extension KeepTalkingOrchestrationActuator {
                                 toolCall,
                                 runtimeCatalog: runtimeCatalog,
                                 context: context,
-                                actConnector: connector,
-                                actModel: agent.act.model,
+                                act: agent.act,
+                                reportBytes: agent.main.profile.toolOutputBytes(
+                                    after: messages + executions.flatMap(\.messages)),
                                 publisher: { @Sendable _, _, _ in },
                                 agentTurnID: nil
                             )(kt)

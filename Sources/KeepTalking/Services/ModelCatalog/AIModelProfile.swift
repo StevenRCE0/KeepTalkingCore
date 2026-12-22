@@ -154,6 +154,16 @@ extension AIModelProfile {
     }
 }
 
+extension Optional where Wrapped == AIModelProfile {
+    /// What one tool result may add after `messages`: half of what the window
+    /// has left, so the turns that follow still fit.
+    func toolOutputBytes(after messages: [AIMessage]) -> Int {
+        guard let window = self?.inputTokenBudget else { return ToolOutputBudget.unknownWindowBytes }
+        let left = window - messages.reduce(0) { $0 + $1.approximateTokenCount }
+        return max(1_024, left * AIMessage.approximateBytesPerToken / 2)
+    }
+}
+
 // MARK: - Token estimate
 
 extension AIMessage {
@@ -179,8 +189,10 @@ extension AIMessage {
         return total
     }
 
+    static let approximateBytesPerToken = 4
+
     static func approximateTokens(_ text: String) -> Int {
-        (text.utf8.count + 3) / 4
+        (text.utf8.count + approximateBytesPerToken - 1) / approximateBytesPerToken
     }
 
     /// This message with every image part replaced by `placeholder`, for a

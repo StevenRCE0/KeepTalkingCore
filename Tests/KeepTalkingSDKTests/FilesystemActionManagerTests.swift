@@ -49,9 +49,9 @@ struct FilesystemActionManagerTests {
         #expect(lines.allSatisfy { $0.contains("needle") && $0.count < 600 })
     }
 
-    @Test("grep aborts once its output passes the tool-call budget")
+    @Test("grep aborts once its output passes what an envelope may carry")
     func grepAbortsWhenTooLarge() async throws {
-        let fixture = try Fixture(content: Array(repeating: "needle", count: 1_000).joined(separator: "\n"))
+        let fixture = try Fixture(content: Array(repeating: "needle", count: 40_000).joined(separator: "\n"))
         defer { fixture.remove() }
 
         await #expect(throws: FilesystemActionManagerError.self) {
@@ -59,9 +59,9 @@ struct FilesystemActionManagerTests {
         }
     }
 
-    @Test("read-file refuses files over the tool-call budget")
+    @Test("read-file refuses files bigger than an envelope may carry")
     func readFileAbortsOnLargeFile() async throws {
-        let fixture = try Fixture(content: String(repeating: "x", count: ToolOutputBudget.toolCallBytes + 1))
+        let fixture = try Fixture(content: String(repeating: "x", count: ToolOutputBudget.envelopeBytes + 1))
         defer { fixture.remove() }
         try fixture.write("small", to: "small.txt")
 

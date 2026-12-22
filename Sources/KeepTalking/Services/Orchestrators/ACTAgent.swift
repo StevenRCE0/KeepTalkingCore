@@ -228,8 +228,8 @@ extension KeepTalkingOrchestrationActuator {
         _ toolCall: AIToolCall,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
-        actConnector: any AIConnector,
-        actModel: String,
+        act: KeepTalkingAgentConfiguration.Role,
+        reportBytes: Int,
         publisher: @escaping AIOrchestrator.ToolHintPublisher,
         agentTurnID: UUID? = nil,
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
@@ -459,8 +459,8 @@ extension KeepTalkingOrchestrationActuator {
             toolCallID: toolCallID,
             runtimeCatalog: runtimeCatalog,
             context: context,
-            actConnector: actConnector,
-            actModel: actModel,
+            act: act,
+            reportBytes: reportBytes,
             publisher: publisher,
             agentTurnID: agentTurnID,
             inputHandles: inputHandles.isEmpty ? nil : inputHandles,
@@ -482,8 +482,8 @@ extension KeepTalkingOrchestrationActuator {
         toolCallID: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
-        actConnector: any AIConnector,
-        actModel: String,
+        act: KeepTalkingAgentConfiguration.Role,
+        reportBytes: Int,
         publisher: @escaping AIOrchestrator.ToolHintPublisher,
         agentTurnID: UUID? = nil,
         inputHandles: [UUID]? = nil,
@@ -595,8 +595,10 @@ extension KeepTalkingOrchestrationActuator {
         for turnNumber in 1...(maxACTTurns + 1) {
             let refusal = outcomes.lazy.compactMap { $0?.refusal }.first
             let isReporting = refusal != nil || turnNumber > maxACTTurns
+            let received = NIOLockedValueBox(actTranscript)
             let execute: @Sendable (AIToolCall) async throws -> [AIOrchestrator.ToolExecution] = { [kt] call in
-                try await withKeepTalkingClient(kt) { kt in
+                let outputByteLimit = act.profile.toolOutputBytes(after: received.withLockedValue { $0 })
+                let executions = try await withKeepTalkingClient(kt) { kt in
                     try await executeAgentToolCalls(
                         [call],
                         runtimeCatalog: runtimeCatalog,
@@ -606,14 +608,17 @@ extension KeepTalkingOrchestrationActuator {
                         agentIntention: task,
                         inputHandles: inputHandles,
                         outputHandles: outputHandles,
+                        outputByteLimit: outputByteLimit,
                         assistantPublisher: assistantPublisher,
                         toolHintPublisher: toolHintPublisher
                     )(kt)
                 }
+                received.withLockedValue { $0 += executions.flatMap(\.messages) }
+                return executions
             }
             let nativeExecutions = NIOLockedValueBox<[AIOrchestrator.ToolExecution]>([])
             var nativeExecutor: AIOrchestrator.NativeToolExecutor? = nil
-            if actConnector.capabilities.executesToolsNatively {
+            if act.connector.capabilities.executesToolsNatively {
                 nativeExecutor = { calls in
                     let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
                     if let last = finishCalls.last {
@@ -630,10 +635,10 @@ extension KeepTalkingOrchestrationActuator {
                 }
             }
 
-            let turn = try await actConnector.completeTurn(
+            let turn = try await act.connector.completeTurn(
                 messages: isReporting ? actTranscript + [.system(Self.reportOnlyInstruction)] : actTranscript,
                 tools: (isReporting ? [] : actionTools) + [Self.makeFinishTool()],
-                model: actModel,
+                model: act.model,
                 toolChoice: .auto,
                 stage: .planning,
                 toolExecutor: nativeExecutor
@@ -702,8 +707,7 @@ extension KeepTalkingOrchestrationActuator {
                 callHistory.append([
                     "call": outcomes.count,
                     "tool": displayName,
-                    "arguments": exec.toolCall.argumentsJSON.clipped(
-                        toUTF8Bytes: ToolOutputBudget.toolCallBytes, hint: "The action got the rest."),
+                    "arguments": exec.toolCall.argumentsJSON,
                     "result": resultText,
                 ])
                 try await publishACTTraceUpdate(
@@ -734,7 +738,20 @@ extension KeepTalkingOrchestrationActuator {
             params: ["summary": summary]
         )
         let raw = Set(finish.withLockedValue { $0?.raw } ?? [])
-        let rawCalls = callHistory.enumerated().filter { raw.contains($0.offset + 1) }.map(\.element)
+        var remaining = reportBytes
+        func fitted(_ text: String, hint: String) -> String {
+            let fitted = text.clipped(toUTF8Bytes: remaining, hint: hint)
+            remaining = max(0, remaining - fitted.utf8.count)
+            return fitted
+        }
+        let reported = fitted(summary, hint: "Ask for something narrower to get the rest.")
+        let rawCalls = callHistory.enumerated().filter { raw.contains($0.offset + 1) }.map { entry in
+            var call = entry.element
+            call["arguments"] = fitted(call["arguments"] as? String ?? "", hint: "The action got the rest.")
+            call["result"] = fitted(
+                call["result"] as? String ?? "", hint: "Ask for something narrower to get the rest.")
+            return call
+        }
         actLog(
             kt,
             "final-result action=\(actionID.uuidString.lowercased()) outcome=\(outcome) calls=\(callHistory.count) raw=\(rawCalls.count) summary=\(clipped(summary, maxCharacters: 240))"
@@ -742,9 +759,7 @@ extension KeepTalkingOrchestrationActuator {
 
         var payload = outcome.agentFields
         payload["action_id"] = actionID.uuidString.lowercased()
-        payload["summary"] = summary.clipped(
-            toUTF8Bytes: ToolOutputBudget.taskResultBytes,
-            hint: "Ask for something narrower to get the rest.")
+        payload["summary"] = reported
         if !rawCalls.isEmpty { payload["raw"] = rawCalls }
         // Surface produced resources (attachments / outputs) to the main agent in
         // the unified resource-manifest format — the same `produced_resources`
