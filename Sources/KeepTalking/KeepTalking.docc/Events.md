@@ -304,6 +304,10 @@ source of truth.
   whose access changed. Never emits when the mutation throws.
 - ``KeepTalkingClientSignals/peerInvites`` — a member of this context invited this
   node to connect directly; accept it with ``KeepTalkingPeerClient/acceptInvite(_:in:)``.
+  The same call takes an invite that came by link or QR code.
+- ``KeepTalkingPeerSignals/invites`` — the invites this node has open, the people
+  waiting for it to confirm them, and the invites it accepted and is still connecting.
+- ``KeepTalkingPeerSignals/inviteFailures`` — an accepted invite failed for good.
 
 ## Transport and peers
 

@@ -9,6 +9,11 @@ public enum KeepTalkingPeerClientError: LocalizedError {
     case catalogTimeout(UUID)
     case inviteNotForThisDevice
     case inviteExpired
+    case inviteFromThisDevice
+    case inviteRefused
+    case inviteDeclined
+    case alreadyTrusted
+    case alreadyTrustedByInviter
     case noExecutor
     case notOwnedDevice(UUID)
     case hostOffline(UUID)
@@ -21,6 +26,12 @@ public enum KeepTalkingPeerClientError: LocalizedError {
             case .catalogTimeout(let id): return "No catalog answer for request \(id)."
             case .inviteNotForThisDevice: return "The invite was made for another device."
             case .inviteExpired: return "The invite has expired."
+            case .inviteFromThisDevice: return "This invite was made on this device."
+            case .inviteRefused: return "The invite was already used or withdrawn."
+            case .inviteDeclined: return "The inviter declined."
+            case .alreadyTrusted: return "This device already trusts the inviter. Revoke that trust to connect again."
+            case .alreadyTrustedByInviter:
+                return "The inviter already trusts this device. They need to revoke that trust to connect again."
             case .noExecutor: return "No executor is ready on this device."
             case .notOwnedDevice(let id): return "\(id) isn't one of this account's devices."
             case .hostOffline(let id): return "\(id) can't be reached."
@@ -51,6 +62,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     private let configuration: Host.Configuration
     private let executor: Executor
     let wakeService: KeepTalkingWakeService?
+    let inviteBook: KeepTalkingPeerInviteBook
     let state = NIOLockedValueBox(State())
     private let recentLines = NIOLockedValueBox<[String]>([])
     let transactionDigestResults = KeepTalkingSyncResponseRegistry<KeepTalkingDirectTransactionDigestResult>()
@@ -64,7 +76,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         var catalogWaiters: [UUID: CheckedContinuation<(KeepTalkingActionCatalogResult, Host.Path), any Error>] = [:]
         var revocation: Revocation = .dryRun
         var work: [UUID: Task<Void, Never>] = [:]
-        var invites: [UUID: PendingInvite] = [:]
+        var settledInvites: [UUID: SettledInvite] = [:]
+        var acceptances: [UUID: Task<Void, Never>] = [:]
         var ownedStates: [UUID: KeepTalkingOwnedDeviceState] = [:]
         var ownedStatePending = false
         var deviceWakeHandles: [KeepTalkingPushWakeHandle] = []
@@ -88,6 +101,10 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         runtime = identity.runtime
         self.wakeService = wakeService
         self.executor = executor
+        inviteBook = KeepTalkingPeerInviteBook(
+            nodeID: identity.node,
+            keychain: identity.keychain
+        ) { [signals] in signals.invites.send(ifChanged: $0) }
     }
 
     public convenience init(
@@ -139,6 +156,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             try await reloadPeers()
             await seedTransactions()
             await processUnappliedTransactions()
+            await resumeInvites()
             signals.lifecycle.send(.init(state: .running))
         } catch {
             signals.lifecycle.send(.init(state: .failed(error.localizedDescription)))
@@ -154,10 +172,15 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 state.events = nil
                 state.catalogWaiters = [:]
                 state.work = [:]
+                state.acceptances = [:]
+                state.settledInvites = [:]
                 state.ownedStates = [:]
             }
 
-            return (state.host, state.events, Array(state.catalogWaiters.values), Array(state.work.values))
+            return (
+                state.host, state.events, Array(state.catalogWaiters.values),
+                Array(state.work.values) + Array(state.acceptances.values)
+            )
         }
         waiters.forEach { $0.resume(throwing: KeepTalkingPeerClientError.stopped) }
         runtime.detach(self)

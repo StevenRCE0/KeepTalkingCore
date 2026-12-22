@@ -5,6 +5,24 @@ import Foundation
 struct KeepTalkingPeerInviteHello: Codable, Sendable, Equatable {
     let nodeID: UUID
     let publicKey: Data
+    var name: String? = nil
+
+    func isSameClaimant(as other: KeepTalkingPeerInviteHello) -> Bool {
+        nodeID == other.nodeID && publicKey == other.publicKey
+    }
+}
+
+/// Without a public key or a refusal, the inviter hasn't confirmed yet.
+struct KeepTalkingPeerInviteReply: Codable, Sendable, Equatable {
+    enum Refusal: String, Codable, Sendable {
+        case declined
+        case alreadyTrusted
+    }
+
+    let nodeID: UUID
+    var publicKey: Data? = nil
+    var name: String? = nil
+    var refusal: Refusal? = nil
 }
 
 enum KeepTalkingPeerInviteCrypto {
@@ -34,15 +52,14 @@ enum KeepTalkingPeerInviteCrypto {
         )
     }
 
-    static func seal(_ hello: KeepTalkingPeerInviteHello, _ direction: Direction, invite: UUID, secret: Data) throws
-        -> Data
-    {
+    static func seal(_ payload: some Encodable, _ direction: Direction, invite: UUID, secret: Data) throws -> Data {
         let sealed = try AES.GCM.seal(
-            try JSONEncoder().encode(hello),
+            try JSONEncoder().encode(payload),
             using: key(for: invite, secret: secret),
             authenticating: aad(direction, invite: invite)
         )
         guard let combined = sealed.combined else { throw InviteError.malformedFrame }
+
         return direction == .hello ? invite.rfc4122Bytes + combined : combined
     }
 
@@ -51,23 +68,41 @@ enum KeepTalkingPeerInviteCrypto {
         return UUID(rfc4122Bytes: Data(helloFrame.prefix(16)))
     }
 
-    static func open(
-        _ frame: Data,
+    static func openHello(_ frame: Data, invite: UUID, secret: Data) throws -> KeepTalkingPeerInviteHello {
+        let hello = try open(
+            KeepTalkingPeerInviteHello.self, frame.dropFirst(16), .hello, invite: invite, secret: secret)
+        try requirePublicKey(hello.publicKey)
+
+        return hello
+    }
+
+    static func openReply(_ frame: Data, invite: UUID, secret: Data) throws -> KeepTalkingPeerInviteReply {
+        let reply = try open(KeepTalkingPeerInviteReply.self, frame, .welcome, invite: invite, secret: secret)
+        if let publicKey = reply.publicKey { try requirePublicKey(publicKey) }
+
+        return reply
+    }
+
+    private static func open<Payload: Decodable>(
+        _ type: Payload.Type,
+        _ body: Data,
         _ direction: Direction,
         invite: UUID,
         secret: Data
-    ) throws -> KeepTalkingPeerInviteHello {
-        let body = direction == .hello ? frame.dropFirst(16) : frame[...]
+    ) throws -> Payload {
         let opened = try AES.GCM.open(
             try AES.GCM.SealedBox(combined: body),
             using: key(for: invite, secret: secret),
             authenticating: aad(direction, invite: invite)
         )
-        let hello = try JSONDecoder().decode(KeepTalkingPeerInviteHello.self, from: opened)
-        guard (try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: hello.publicKey)) != nil else {
+
+        return try JSONDecoder().decode(type, from: opened)
+    }
+
+    private static func requirePublicKey(_ publicKey: Data) throws {
+        guard (try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: publicKey)) != nil else {
             throw InviteError.malformedFrame
         }
-        return hello
     }
 
     private static func aad(_ direction: Direction, invite: UUID) -> Data {

@@ -43,7 +43,7 @@ extension KeepTalkingKeychainKey.Kind {
     fileprivate var isCached: Bool {
         switch self {
             case .groupSecret, .nodeIdentityPriv: true
-            case .loginCredential, .mcpCredentials, .acpCredentials: false
+            case .loginCredential, .mcpCredentials, .acpCredentials, .peerInvites: false
         }
     }
 }

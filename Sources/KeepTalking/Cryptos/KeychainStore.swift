@@ -7,6 +7,7 @@ public struct KeepTalkingKeychainKey: Hashable, Sendable {
         case loginCredential = "login-credential"
         case mcpCredentials = "mcp-credentials"
         case acpCredentials = "acp-credentials"
+        case peerInvites = "peer-invites"
     }
 
     public let kind: Kind
@@ -45,6 +46,9 @@ public struct KeepTalkingKeychainKey: Hashable, Sendable {
         KeepTalkingKeychainKey(kind: .acpCredentials, id: actionID.uuidString.lowercased())
     }
 
+    public static func peerInvites(nodeID: UUID) -> KeepTalkingKeychainKey {
+        KeepTalkingKeychainKey(kind: .peerInvites, id: nodeID.uuidString.lowercased())
+    }
 }
 
 /// Secret storage the SDK is handed by its host.

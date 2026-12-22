@@ -99,7 +99,8 @@ The secret is what makes a context private, and it gates more than chat text:
   holding a different secret is in a different room and sees nothing that opens.
 - **Peer invites.** `KeepTalkingNodesActuator.sendPeerInvite(_:claimingSlot:)` carries a
   single-use invite to one member inside the context's sealed room; the key exchange
-  itself then runs directly between the two devices.
+  itself then runs directly between the two devices. The same invite can also travel
+  outside a conversation, as a link or QR code.
 - **Voice sessions.** A call's audio key is derived from the context secret and the
   call's session ID, so realtime audio is protected by the same secret as chat.
 - **Push wake previews.** Wake notification payloads are decrypted with the

@@ -222,6 +222,32 @@ struct PeerClientTests {
         func stop() async {
             await client.stop()
         }
+
+        func restarted(on sfu: FakePairSFU, addressBook: KeepTalkingIrohDirectAddressBook) async throws -> Node {
+            let client = KeepTalkingPeerClient(
+                identity: executor.identity,
+                transport: sfu.transport,
+                configuration: .init(
+                    dialTimeout: .seconds(2),
+                    handshakeTimeout: .seconds(5),
+                    pairHelloInterval: .milliseconds(200),
+                    addressBook: addressBook
+                ),
+                executor: { [executor] _ in executor }
+            )
+            let subscription = client.signals.log.observe { [lines] in lines.append($0) }
+            try await client.start()
+
+            return Node(
+                seed: seed,
+                store: store,
+                keychain: keychain,
+                executor: executor,
+                client: client,
+                lines: lines,
+                subscription: subscription
+            )
+        }
     }
 
     @Test("a catalog request crosses to a trusted peer and its answer comes back")
@@ -1744,7 +1770,7 @@ struct PeerClientTests {
         }
 
         let invite = try await alice.client.createInvite(for: bob.id)
-        try await bob.client.acceptInvite(invite)
+        try await Self.accept(invite, as: bob)
 
         #expect(try await Self.relationship(from: alice, to: bob) == .trusted)
         #expect(try await Self.relationship(from: bob, to: alice) == .trusted)
@@ -1790,19 +1816,182 @@ struct PeerClientTests {
             secret: Data(repeating: 7, count: 32),
             expiresAt: forBob.expiresAt
         )
-        await #expect(throws: (any Error).self) {
-            try await bob.client.acceptInvite(tampered)
-        }
+        await #expect(throws: InviteFailed.self) { try await Self.accept(tampered, as: bob) }
         #expect(try await Self.relationship(from: alice, to: bob) == nil)
 
-        try await bob.client.acceptInvite(forBob)
-        await #expect(throws: (any Error).self) {
-            try await bob.client.acceptInvite(forBob)
-        }
+        try await Self.accept(forBob, as: bob)
+        let reused = KeepTalkingPeerInvite(
+            id: forBob.id,
+            inviter: forBob.inviter,
+            endpointID: forBob.endpointID,
+            relayURL: forBob.relayURL,
+            addresses: forBob.addresses,
+            secret: forBob.secret,
+            expiresAt: forBob.expiresAt
+        )
+        await #expect(throws: InviteFailed.self) { try await Self.accept(reused, as: carol) }
+        #expect(try await Self.relationship(from: alice, to: carol) == nil)
+        #expect(alice.client.signals.invites.current.offers.isEmpty)
 
         await alice.stop()
         await bob.stop()
         await carol.stop()
+    }
+
+    private struct InviteFailed: Error, Equatable {
+        let reason: String
+    }
+
+    private static func accept(_ invite: KeepTalkingPeerInvite, as node: Node) async throws {
+        let outcome = NIOLockedValueBox<Result<Void, InviteFailed>?>(nil)
+        let connections = node.client.signals.connections.observe { connection in
+            guard connection.inviteID == invite.id else { return }
+            outcome.withLockedValue { $0 = .success(()) }
+        }
+        let failures = node.client.signals.inviteFailures.observe { failure in
+            guard failure.invite == invite else { return }
+            outcome.withLockedValue { $0 = .failure(InviteFailed(reason: failure.reason)) }
+        }
+        defer {
+            connections.cancel()
+            failures.cancel()
+        }
+        try await node.client.acceptInvite(invite)
+        #expect(try await eventually { outcome.withLockedValue { $0 != nil } })
+        try outcome.withLockedValue { $0 }?.get()
+    }
+
+    private static func name(_ node: Node, _ name: String) async throws {
+        try await KeepTalkingNode.findOrCreate(node.id, on: node.store.database)
+        try await KeepTalkingNodesActuator.setAlias(name, for: .node(node.id))(node.store.database)
+    }
+
+    @Test("an open invite connects whoever holds it, once, and each side learns the other's name")
+    func openInviteConnects() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        try await Self.name(alice, "Alice")
+        try await Self.name(bob, "Bob")
+
+        let invite = try await alice.client.createInvite()
+        #expect(invite.invitee == nil)
+        #expect(invite.inviterName == "Alice")
+        try await Self.accept(invite, as: bob)
+
+        #expect(try await Self.relationship(from: alice, to: bob) == .trusted)
+        #expect(try await Self.relationship(from: bob, to: alice) == .trusted)
+        func suggestion(of other: Node, at node: Node) async throws -> String? {
+            try await KeepTalkingMapping.query(on: node.store.database)
+                .filter(\.$node.$id == other.id)
+                .all()
+                .compactMap { $0.suggestion?.alias.name }
+                .first
+        }
+        #expect(try await suggestion(of: bob, at: alice) == "Bob")
+        #expect(try await suggestion(of: alice, at: bob) == "Alice")
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test("a confirming invite connects only the claimant the inviter approves; a declined one leaves it open")
+    func confirmingInvite() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        let mallory = try await Node.started(on: sfu)
+        let invite = try await alice.client.createInvite(confirming: true, lifetime: .seconds(600))
+
+        async let refused: Void = Self.accept(invite, as: mallory)
+        #expect(
+            try await Self.eventually {
+                alice.client.signals.invites.current.claims.map(\.nodeID) == [mallory.id]
+            })
+        #expect(
+            try await Self.eventually {
+                mallory.client.signals.invites.current.acceptances.first?.awaitsConfirmation == true
+            })
+        #expect(try await Self.relationship(from: alice, to: mallory) == nil)
+        try await alice.client.answerClaim(of: mallory.id, on: invite.id, approve: false)
+        do {
+            try await refused
+            Issue.record("a declined claimant connected")
+        } catch is InviteFailed {
+        }
+
+        async let approved: Void = Self.accept(invite, as: bob)
+        #expect(
+            try await Self.eventually { alice.client.signals.invites.current.claims.map(\.nodeID) == [bob.id] })
+        try await alice.client.answerClaim(of: bob.id, on: invite.id, approve: true)
+        try await approved
+
+        #expect(try await Self.relationship(from: alice, to: bob) == .trusted)
+        #expect(try await Self.relationship(from: alice, to: mallory) == nil)
+        #expect(alice.client.signals.invites.current == KeepTalkingPeerInviteState())
+
+        await alice.stop()
+        await bob.stop()
+        await mallory.stop()
+    }
+
+    @Test("an invite and an acceptance both survive a restart, and a withdrawn invite is refused")
+    func invitesSurviveRestart() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(on: sfu, addressBook: addresses)
+        let invite = try await alice.client.createInvite(confirming: true)
+        let withdrawn = try await alice.client.createInvite()
+        try await alice.client.withdrawInvite(withdrawn.id)
+
+        await alice.stop()
+        try await bob.client.acceptInvite(invite)
+        await bob.stop()
+
+        let aliceReturned = try await alice.restarted(on: sfu, addressBook: addresses)
+        let bobReturned = try await bob.restarted(on: sfu, addressBook: addresses)
+        #expect(aliceReturned.client.signals.invites.current.offers == [.init(invite: invite, isConfirming: true)])
+        #expect(
+            try await Self.eventually {
+                aliceReturned.client.signals.invites.current.claims.map(\.nodeID) == [bob.id]
+            })
+        try await aliceReturned.client.answerClaim(of: bob.id, on: invite.id, approve: true)
+        #expect(
+            try await Self.eventually {
+                bobReturned.client.signals.invites.current.acceptances.isEmpty
+            })
+        #expect(try await Self.relationship(from: bob, to: alice) == .trusted)
+
+        await #expect(throws: (any Error).self) { try await Self.accept(withdrawn, as: bobReturned) }
+
+        await aliceReturned.stop()
+        await bobReturned.stop()
+    }
+
+    @Test("no invite replaces the keys of an owned device, and an open one leaves trusted nodes alone too")
+    func invitesNeverReplaceTrustedKeys() async throws {
+        let sfu = FakePairSFU()
+        for relationship in [KeepTalkingRelationship.owner, .trusted] {
+            let victim = try await Node.started(on: sfu)
+            let other = try await Node.started(on: sfu)
+            try await victim.trust(other, as: relationship)
+
+            let open = try await victim.client.createInvite()
+            await #expect(throws: InviteFailed.self) { try await Self.accept(open, as: other) }
+            await #expect(throws: KeepTalkingPeerClientError.self) {
+                try await victim.client.acceptInvite(try await other.client.createInvite())
+            }
+            let named = try await victim.client.createInvite(for: other.id)
+            if relationship == .owner {
+                await #expect(throws: InviteFailed.self) { try await Self.accept(named, as: other) }
+            } else {
+                try await Self.accept(named, as: other)
+            }
+            #expect(try await Self.relationship(from: victim, to: other) == relationship)
+            await victim.stop()
+            await other.stop()
+        }
     }
 
     @Test("a peer invite survives the conversation envelope's encoding")
@@ -1810,6 +1999,7 @@ struct PeerClientTests {
         let invite = KeepTalkingPeerInvite(
             id: UUID(),
             inviter: UUID(),
+            inviterName: "Alice",
             invitee: UUID(),
             endpointID: Data(repeating: 1, count: 32),
             relayURL: "https://relay.example/",

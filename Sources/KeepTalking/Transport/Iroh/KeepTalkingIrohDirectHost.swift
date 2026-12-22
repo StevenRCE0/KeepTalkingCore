@@ -102,7 +102,7 @@ final class KeepTalkingIrohDirectHost: @unchecked Sendable {
         case queueFull(UUID)
         case dialTimedOut(Duration)
         case noLink(UUID)
-        case inviteRefused
+        case inviteUnanswered
 
         var errorDescription: String? {
             switch self {
@@ -111,7 +111,7 @@ final class KeepTalkingIrohDirectHost: @unchecked Sendable {
                 case .queueFull(let node): return "The queue to \(node) is full."
                 case .dialTimedOut(let after): return "No answer within \(after)."
                 case .noLink(let node): return "No link to \(node) to inject into."
-                case .inviteRefused: return "The invite was refused."
+                case .inviteUnanswered: return "The inviter didn't answer."
             }
         }
     }
@@ -589,6 +589,7 @@ final class KeepTalkingIrohDirectHost: @unchecked Sendable {
             return Array(state.bound.values)
         }
         for bound in bounds { await bound.endpoint.networkChange() }
+        await inviteNetworkChanged()
         warmPass()
     }
 

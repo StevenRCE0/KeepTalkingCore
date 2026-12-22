@@ -26,11 +26,15 @@ extension KeepTalkingIrohDirectHost {
         }
     }
 
-    func openInvites(answer: @escaping InviteAnswerer) async throws -> InviteAddress {
+    static func makeInviteKey() -> Data {
+        SecretKey.generate().toBytes()
+    }
+
+    func openInvites(key: Data, answer: @escaping InviteAnswerer) async throws -> InviteAddress {
         let opening = try state.withLockedValue { state -> Task<InviteListener, any Error> in
             if state.isShutDown { throw DirectError.stopped }
             if let invites = state.invites { return invites }
-            let invites = Task { try await self.bindInvites(answer: answer) }
+            let invites = Task { try await self.bindInvites(key: key, answer: answer) }
             state.invites = invites
             return invites
         }
@@ -55,6 +59,12 @@ extension KeepTalkingIrohDirectHost {
         log("invite endpoint closed")
     }
 
+    func inviteNetworkChanged() async {
+        guard let listener = try? await state.withLockedValue({ $0.invites })?.value else { return }
+        await listener.endpoint.networkChange()
+    }
+
+    /// An empty reply means the inviter refused the frame, so asking again won't help.
     func exchangeInvite(at address: InviteAddress, frame: Data) async throws -> Data {
         let endpoint = try await Endpoint.bind(
             options: EndpointOptions(
@@ -65,13 +75,15 @@ extension KeepTalkingIrohDirectHost {
             )
         )
         defer { Task { try? await endpoint.close() } }
+        let addresses =
+            address.addresses + (configuration.addressBook?.addresses(of: address.endpointID) ?? [])
         let timeout = configuration.dialTimeout + configuration.handshakeTimeout
         return try await withDetachedTimeout(timeout, onTimeout: { DirectError.dialTimedOut(timeout) }) {
             let connection = try await endpoint.connect(
                 addr: EndpointAddr(
                     id: try EndpointId.fromBytes(bytes: address.endpointID),
                     relayUrl: address.relayURL,
-                    addresses: address.addresses
+                    addresses: addresses
                 ),
                 alpn: Self.inviteALPN
             )
@@ -79,17 +91,18 @@ extension KeepTalkingIrohDirectHost {
             let stream = try await connection.openBi()
             try await Self.writeInviteFrame(frame, to: stream.send())
             guard let reply = try await Self.readInviteFrame(stream.recv()) else {
-                throw DirectError.inviteRefused
+                throw DirectError.inviteUnanswered
             }
+
             return reply
         }
     }
 
-    private func bindInvites(answer: @escaping InviteAnswerer) async throws -> InviteListener {
+    private func bindInvites(key: Data, answer: @escaping InviteAnswerer) async throws -> InviteListener {
         let endpoint = try await Endpoint.bind(
             options: EndpointOptions(
                 preset: presetMinimal(),
-                secretKey: SecretKey.generate().toBytes(),
+                secretKey: key,
                 alpns: [Self.inviteALPN],
                 relayMode: try relayMode(configuration.relayURL)
             )
@@ -152,6 +165,8 @@ extension KeepTalkingIrohDirectHost {
         guard length <= Frame.maxUntrustedFrameLength else {
             throw KeepTalkingIrohFraming.FramingError.frameTooLarge(bytes: length, limit: Frame.maxUntrustedFrameLength)
         }
+        guard length > 0 else { return Data() }
+
         return try await recv.readExact(size: UInt32(length))
     }
 }

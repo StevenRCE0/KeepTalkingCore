@@ -30,6 +30,8 @@ public final class KeepTalkingPeerSignals: Sendable {
     public let onlinePeerNodeIDs = KeepTalkingStateSignal<Set<UUID>>([])
     public let ownedContextChanges = KeepTalkingSignal<KeepTalkingOwnedContextChange>()
     public let connections = KeepTalkingSignal<KeepTalkingPeerConnection>()
+    public let invites = KeepTalkingStateSignal<KeepTalkingPeerInviteState>(.empty)
+    public let inviteFailures = KeepTalkingSignal<KeepTalkingPeerInviteFailure>()
     public let ownedDeviceStates = KeepTalkingStateSignal<[UUID: KeepTalkingOwnedDeviceState]>([:])
     /// What the user's other devices are running, by device.
     public let ownedDeviceActionRuns = KeepTalkingStateSignal<[UUID: [KeepTalkingActionRun]]>([:])
