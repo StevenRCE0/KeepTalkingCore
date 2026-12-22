@@ -14,7 +14,6 @@ public enum KeepTalkingClientError: LocalizedError {
     case missingActionGrant(UUID)
     case blockingAuthorisationRequired
     case relationNotTrustedOrOwned(UUID)
-    case actionCallNotAuthorized(action: UUID, caller: UUID, context: UUID?)
     case actionCallTimeout(UUID)
     /// Gave up waiting for a remote action-call result because the target node
     /// went offline while we were patiently waiting on it.
@@ -80,9 +79,6 @@ public enum KeepTalkingClientError: LocalizedError {
             case .messageTooLarge(let bytes, let limit):
                 return
                     "Message content is \(bytes) bytes, above the \(limit)-byte limit a single envelope can carry."
-            case .actionCallNotAuthorized(let actionID, let caller, let context):
-                return
-                    "Action call is not authorized. action=\(actionID) caller=\(caller) context=\(context?.uuidString ?? "none")"
             case .actionCallTimeout(let requestID):
                 return "Timed out waiting for remote action call result: \(requestID)"
             case .actionCallTargetOffline(let requestID, let targetNodeID):

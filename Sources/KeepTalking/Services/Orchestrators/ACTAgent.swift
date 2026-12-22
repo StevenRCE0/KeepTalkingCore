@@ -37,10 +37,11 @@ extension KeepTalkingOrchestrationActuator {
                 calling this. The ACT agent only receives that selected action,
                 then autonomously discovers its tools, calls the appropriate one
                 with arguments derived from the conversation, and returns a
-                concise summary of the result as `act_result`. The raw tool
-                outputs come back as `call_history` only when the ACT agent
-                judged them worth keeping; otherwise ask again with a narrower
-                task if you need specifics the summary left out.
+                report: an `outcome` (done, failed or refused, with a `reason`),
+                a concise `summary`, and in `raw` the tool outputs the ACT agent
+                judged you need word for word. It decides that from the task, so
+                say in the task when you need exact data, listings or contents.
+                A refused outcome is final: the run ends with your next reply.
 
                 Resource handles (`KT_<KIND>_<HEX>`) are the single vocabulary for
                 every file. Two kinds exist:
@@ -154,9 +155,9 @@ extension KeepTalkingOrchestrationActuator {
             source: .primitive,
             description: """
                 Finish this task and hand the result back to the agent that delegated it.
-                `summary` is what that agent receives, cut at 4 KB. Its context does not
-                hold your tool calls unless you set `keep_call_history` to true: do that
-                only when it needs the raw tool outputs themselves (exact data, listings,
+                `summary` is what that agent receives, cut at 4 KB. It sees none of your
+                tool calls except those you name in `raw`: name one only when that agent
+                needs its output, error or refusal word for word (exact data, listings,
                 file contents), not when your summary carries what matters.
                 """,
             parameters: [
@@ -168,10 +169,11 @@ extension KeepTalkingOrchestrationActuator {
                             "A concise, factual 1–3 sentence account of what the tools returned, failures included."
                         ),
                     ]),
-                    "keep_call_history": .object([
-                        "type": .string("boolean"),
+                    "raw": .object([
+                        "type": .string("array"),
+                        "items": .object(["type": .string("integer")]),
                         "description": .string(
-                            "True to also return every tool call of this task (arguments and outputs, each up to 8 KB) to the delegating agent."
+                            "Calls to return with their arguments and output (each up to 8 KB), by their number in the order you made them. The first is 1."
                         ),
                     ]),
                 ]),
@@ -223,8 +225,7 @@ extension KeepTalkingOrchestrationActuator {
     @KeepTalkingOperation
     private static func executeRunActionToolCall(
         _ kt: KeepTalkingClient,
-        toolCallID: String,
-        rawArguments: String,
+        _ toolCall: AIToolCall,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
         actConnector: any AIConnector,
@@ -233,16 +234,19 @@ extension KeepTalkingOrchestrationActuator {
         agentTurnID: UUID? = nil,
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil
-    ) async throws -> [AIMessage] {
-        let args = try decodeToolArguments(rawArguments)
+    ) async throws -> AIOrchestrator.ToolExecution {
+        let toolCallID = toolCall.id.isEmpty ? UUID().uuidString.lowercased() : toolCall.id
+        let args = try decodeToolArguments(toolCall.argumentsJSON)
 
         guard let actionToken = args["action_id"]?.stringValue else {
-            return [
-                toolMessage(
-                    payload: jsonString(["ok": false, "error": "missing_or_invalid_action_id"]),
-                    toolCallID: toolCallID
-                )
-            ]
+            return .init(
+                toolCall: toolCall,
+                messages: [
+                    toolMessage(
+                        payload: jsonString(["ok": false, "error": "missing_or_invalid_action_id"]),
+                        toolCallID: toolCallID
+                    )
+                ])
         }
 
         let candidates = runtimeCatalog.actionStubs.map(\.actionID)
@@ -255,23 +259,27 @@ extension KeepTalkingOrchestrationActuator {
                 actionID = id
                 kt.onLog?("[act/action-id] repaired '\(from)' -> '\(to)'")
             case .ambiguous(let ids):
-                return [
-                    toolMessage(
-                        payload: jsonString([
-                            "ok": false,
-                            "error": "ambiguous_action_id",
-                            "action_id": actionToken,
-                            "candidates": ids.map {
-                                ["action": $0.friendlyNameToken, "name": Self.stubName($0, in: runtimeCatalog)]
-                            },
-                            "hint": "More than one action matches. Retry with one of the "
-                                + "candidate names exactly.",
-                        ]),
-                        toolCallID: toolCallID
-                    )
-                ]
+                return .init(
+                    toolCall: toolCall,
+                    messages: [
+                        toolMessage(
+                            payload: jsonString([
+                                "ok": false,
+                                "error": "ambiguous_action_id",
+                                "action_id": actionToken,
+                                "candidates": ids.map {
+                                    ["action": $0.friendlyNameToken, "name": Self.stubName($0, in: runtimeCatalog)]
+                                },
+                                "hint": "More than one action matches. Retry with one of the "
+                                    + "candidate names exactly.",
+                            ]),
+                            toolCallID: toolCallID
+                        )
+                    ])
             case .unknown:
-                return [unknownActionReply(actionToken, toolCallID: toolCallID, in: runtimeCatalog)]
+                return .init(
+                    toolCall: toolCall,
+                    messages: [unknownActionReply(actionToken, toolCallID: toolCallID, in: runtimeCatalog)])
         }
 
         // `resolve(_:among:)` only returns ids drawn from `candidates`, so this
@@ -280,7 +288,9 @@ extension KeepTalkingOrchestrationActuator {
         guard
             let stub = runtimeCatalog.actionStubs.first(where: { $0.actionID == actionID })
         else {
-            return [unknownActionReply(actionToken, toolCallID: toolCallID, in: runtimeCatalog)]
+            return .init(
+                toolCall: toolCall,
+                messages: [unknownActionReply(actionToken, toolCallID: toolCallID, in: runtimeCatalog)])
         }
 
         let task = args["task"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -395,16 +405,18 @@ extension KeepTalkingOrchestrationActuator {
         }
         let inputHandles = resolvedInputHandles.map(\.id)
         if !unresolvedHandles.isEmpty {
-            return [
-                toolMessage(
-                    payload: jsonString([
-                        "ok": false,
-                        "error": "unresolvable_input_handles",
-                        "handles": unresolvedHandles,
-                    ]),
-                    toolCallID: toolCallID
-                )
-            ]
+            return .init(
+                toolCall: toolCall,
+                messages: [
+                    toolMessage(
+                        payload: jsonString([
+                            "ok": false,
+                            "error": "unresolvable_input_handles",
+                            "handles": unresolvedHandles,
+                        ]),
+                        toolCallID: toolCallID
+                    )
+                ])
         }
         let outputHandles: [KeepTalkingActionOutputHandle]? = {
             guard case .array(let entries)? = args["outputs"] else { return nil }
@@ -443,6 +455,7 @@ extension KeepTalkingOrchestrationActuator {
             actionID: actionID,
             stub: stub,
             task: task,
+            toolCall: toolCall,
             toolCallID: toolCallID,
             runtimeCatalog: runtimeCatalog,
             context: context,
@@ -465,6 +478,7 @@ extension KeepTalkingOrchestrationActuator {
         actionID: UUID,
         stub: KeepTalkingActionStub,
         task: String,
+        toolCall delegation: AIToolCall,
         toolCallID: String,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         context: KeepTalkingContext,
@@ -477,7 +491,7 @@ extension KeepTalkingOrchestrationActuator {
         outputHandles: [KeepTalkingActionOutputHandle]? = nil,
         assistantPublisher: AIOrchestrator.AssistantPublisher? = nil,
         toolHintPublisher: AIOrchestrator.ToolHintPublisher? = nil
-    ) async throws -> [AIMessage] {
+    ) async throws -> AIOrchestrator.ToolExecution {
         let resolvedAction = try await resolvedACTAction(
             kt,
             actionID: actionID,
@@ -488,18 +502,20 @@ extension KeepTalkingOrchestrationActuator {
         let actionTools = resolvedAction.tools
 
         guard !actionTools.isEmpty else {
-            return [
-                toolMessage(
-                    payload: jsonString([
-                        "ok": false,
-                        "action_id": actionID.uuidString.lowercased(),
-                        "error": resolvedAction.unavailable?.code ?? "act_agent_no_tools",
-                        "message": resolvedAction.unavailable?.message
-                            ?? "ACT agent could not resolve tools for this action.",
-                    ]),
-                    toolCallID: toolCallID
-                )
-            ]
+            return .init(
+                toolCall: delegation,
+                messages: [
+                    toolMessage(
+                        payload: jsonString([
+                            "ok": false,
+                            "action_id": actionID.uuidString.lowercased(),
+                            "error": resolvedAction.unavailable?.code ?? "act_agent_no_tools",
+                            "message": resolvedAction.unavailable?.message
+                                ?? "ACT agent could not resolve tools for this action.",
+                        ]),
+                        toolCallID: toolCallID
+                    )
+                ])
         }
 
         let contextID = (try? context.requireID())?.uuidString.lowercased() ?? "unknown"
@@ -547,8 +563,8 @@ extension KeepTalkingOrchestrationActuator {
             1. Review the action tools available to you.
             2. Call the most appropriate tool with arguments that fulfil the user's task.
             3. Once you have a result, call \(Self.finishToolFunctionName) with a concise 1–3
-               sentence summary of the useful information returned by the tool. Set
-               keep_call_history only if the delegating agent needs the raw outputs.
+               sentence summary of the useful information returned by the tool, and
+               in `raw` the calls whose exact output the task asks for.
 
             Context: \(contextID)
             Current node: \(selfNodeName)
@@ -570,48 +586,53 @@ extension KeepTalkingOrchestrationActuator {
         ]
 
         var summary = ""
+        var outcomes: [KeepTalkingActionCallOutcome?] = []
         var callHistory: [[String: Any]] = []
         let finish = NIOLockedValueBox<ACTFinish?>(nil)
         var producedResources: [Any] = []
         let maxACTTurns = 4
-        var stepIndex = 0
 
-        for _ in 0..<maxACTTurns {
+        for turnNumber in 1...(maxACTTurns + 1) {
+            let refusal = outcomes.lazy.compactMap { $0?.refusal }.first
+            let isReporting = refusal != nil || turnNumber > maxACTTurns
+            let execute: @Sendable (AIToolCall) async throws -> [AIOrchestrator.ToolExecution] = { [kt] call in
+                try await withKeepTalkingClient(kt) { kt in
+                    try await executeAgentToolCalls(
+                        [call],
+                        runtimeCatalog: runtimeCatalog,
+                        promptMessageID: nil,
+                        context: context,
+                        agentTurnID: agentTurnID,
+                        agentIntention: task,
+                        inputHandles: inputHandles,
+                        outputHandles: outputHandles,
+                        assistantPublisher: assistantPublisher,
+                        toolHintPublisher: toolHintPublisher
+                    )(kt)
+                }
+            }
             let nativeExecutions = NIOLockedValueBox<[AIOrchestrator.ToolExecution]>([])
-            var nativeExecutor: (@Sendable ([AIToolCall]) async throws -> [AIMessage])? = nil
+            var nativeExecutor: AIOrchestrator.NativeToolExecutor? = nil
             if actConnector.capabilities.executesToolsNatively {
-                nativeExecutor = { [kt] (calls: [AIToolCall]) async throws -> [AIMessage] in
-                    try await withKeepTalkingClient(kt) { kt in
-                        let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
-                        if let last = finishCalls.last {
-                            finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
-                        }
-                        let actionCalls = calls.filter { $0.name != Self.finishToolFunctionName }
-                        let executions =
-                            actionCalls.isEmpty
-                            ? []
-                            : try await executeAgentToolCalls(
-                                actionCalls,
-                                runtimeCatalog: runtimeCatalog,
-                                promptMessageID: nil,
-                                context: context,
-                                agentTurnID: agentTurnID,
-                                agentIntention: task,
-                                inputHandles: inputHandles,
-                                outputHandles: outputHandles,
-                                assistantPublisher: assistantPublisher,
-                                toolHintPublisher: toolHintPublisher
-                            )(kt)
-                        nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
-                        return executions.flatMap(\.messages).filter { $0.role == .tool }
-                            + finishCalls.map { toolMessage(payload: #"{"ok":true}"#, toolCallID: $0.id) }
+                nativeExecutor = { calls in
+                    let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
+                    if let last = finishCalls.last {
+                        finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
                     }
+                    let executions = try await AIOrchestrator.executeUntilRefused(
+                        calls.filter { $0.name != Self.finishToolFunctionName },
+                        after: nativeExecutions.withLockedValue { $0.refusal },
+                        execute
+                    )
+                    nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
+                    return executions.flatMap(\.messages).filter { $0.role == .tool }
+                        + finishCalls.map { toolMessage(payload: #"{"ok":true}"#, toolCallID: $0.id) }
                 }
             }
 
             let turn = try await actConnector.completeTurn(
-                messages: actTranscript,
-                tools: actionTools + [Self.makeFinishTool()],
+                messages: isReporting ? actTranscript + [.system(Self.reportOnlyInstruction)] : actTranscript,
+                tools: (isReporting ? [] : actionTools) + [Self.makeFinishTool()],
                 model: actModel,
                 toolChoice: .auto,
                 stage: .planning,
@@ -639,33 +660,12 @@ extension KeepTalkingOrchestrationActuator {
             }
             let actionCalls = turn.toolCalls.filter { $0.name != Self.finishToolFunctionName }
 
-            guard !actionCalls.isEmpty else {
-                // No tool calls → done. Publish a final summary row.
-                if !summary.isEmpty {
-                    try await publishACTTraceUpdate(
-                        publisher: publisher,
-                        parentActionName: stub.name,
-                        params: ["summary": summary]
-                    )
-                }
-                break
-            }
+            guard !isReporting, !actionCalls.isEmpty else { break }
 
             let executions: [AIOrchestrator.ToolExecution] =
                 turn.toolsExecutedNatively
                 ? nativeExecutions.withLockedValue { $0 }
-                : try await executeAgentToolCalls(
-                    actionCalls,
-                    runtimeCatalog: runtimeCatalog,
-                    promptMessageID: nil,
-                    context: context,
-                    agentTurnID: agentTurnID,
-                    agentIntention: task,
-                    inputHandles: inputHandles,
-                    outputHandles: outputHandles,
-                    assistantPublisher: assistantPublisher,
-                    toolHintPublisher: toolHintPublisher
-                )(kt)
+                : try await AIOrchestrator.executeUntilRefused(actionCalls, execute)
             actLog(
                 kt,
                 "action-result action=\(actionID.uuidString.lowercased()) calls=\(actionCalls.map(\.name).joined(separator: ",")) payload=\(actExecutionPreview(executions, source: stub.kind))"
@@ -690,80 +690,85 @@ extension KeepTalkingOrchestrationActuator {
             // (actionName, agentTurnID) into the originating tool-call row,
             // so each step appears as additional rows under the parent
             // "Inspecting · <action>" without spawning standalone entries.
-            for (toolCall, exec) in zip(actionCalls, executions) {
-                stepIndex += 1
+            for exec in executions {
+                outcomes.append(exec.outcome)
                 let displayName = publishedToolName(
-                    for: toolCall,
+                    for: exec.toolCall,
                     runtimeCatalog: runtimeCatalog,
                     skillNameByActionID: skillNameByActionID,
                     aliasLookup: aliasLookup
                 )
                 let resultText = ACTAgentResultExtractor.text(from: exec.messages) ?? ""
                 callHistory.append([
+                    "call": outcomes.count,
                     "tool": displayName,
-                    "arguments": toolCall.argumentsJSON,
-                    "ok": !ACTAgentResultExtractor.isError(from: exec.messages),
+                    "arguments": exec.toolCall.argumentsJSON.clipped(
+                        toUTF8Bytes: ToolOutputBudget.toolCallBytes, hint: "The action got the rest."),
                     "result": resultText,
                 ])
-                let params = ACTAgentResultExtractor.parameters(
-                    stepIndex: stepIndex,
-                    toolDisplayName: displayName,
-                    arguments: toolCall.argumentsJSON,
-                    resultText: resultText
-                )
                 try await publishACTTraceUpdate(
                     publisher: publisher,
                     parentActionName: stub.name,
-                    params: params
+                    params: ACTAgentResultExtractor.parameters(
+                        stepIndex: outcomes.count,
+                        toolDisplayName: displayName,
+                        arguments: exec.toolCall.argumentsJSON,
+                        resultText: resultText
+                    )
                 )
             }
 
-            if turn.toolsExecutedNatively || finish.withLockedValue({ $0 }) != nil {
-                // The native loop already answered on top of these results;
-                // another turn would only re-run the same calls.
-                if !summary.isEmpty {
-                    try await publishACTTraceUpdate(
-                        publisher: publisher,
-                        parentActionName: stub.name,
-                        params: ["summary": summary]
-                    )
-                }
-                break
-            }
+            // The native loop already answered on top of these results; another
+            // turn would only re-run the same calls.
+            if turn.toolsExecutedNatively { break }
+            if finish.withLockedValue({ $0 }) != nil, executions.refusal == nil { break }
+            finish.withLockedValue { $0 = nil }
+            summary = ""
         }
 
-        if summary.isEmpty {
-            summary = "Action executed successfully. No specific output to report."
-        }
-        let keepCallHistory = finish.withLockedValue { $0?.keepCallHistory } ?? false
+        let outcome = Self.reportOutcome(outcomes)
+        if summary.isEmpty { summary = outcome.reason ?? "The action ran, and its agent reported nothing." }
+        try await publishACTTraceUpdate(
+            publisher: publisher,
+            parentActionName: stub.name,
+            params: ["summary": summary]
+        )
+        let raw = Set(finish.withLockedValue { $0?.raw } ?? [])
+        let rawCalls = callHistory.enumerated().filter { raw.contains($0.offset + 1) }.map(\.element)
         actLog(
             kt,
-            "final-result action=\(actionID.uuidString.lowercased()) calls=\(callHistory.count) keep_history=\(keepCallHistory) summary=\(clipped(summary, maxCharacters: 240))"
+            "final-result action=\(actionID.uuidString.lowercased()) outcome=\(outcome) calls=\(callHistory.count) raw=\(rawCalls.count) summary=\(clipped(summary, maxCharacters: 240))"
         )
 
-        var payload: [String: Any] = [
-            "ok": true,
-            "action_id": actionID.uuidString.lowercased(),
-            "act_result": summary.clipped(
-                toUTF8Bytes: ToolOutputBudget.taskResultBytes,
-                hint: "Ask for something narrower to get the rest."),
-        ]
-        if keepCallHistory, !callHistory.isEmpty {
-            payload["call_history"] = callHistory
-        }
+        var payload = outcome.agentFields
+        payload["action_id"] = actionID.uuidString.lowercased()
+        payload["summary"] = summary.clipped(
+            toUTF8Bytes: ToolOutputBudget.taskResultBytes,
+            hint: "Ask for something narrower to get the rest.")
+        if !rawCalls.isEmpty { payload["raw"] = rawCalls }
         // Surface produced resources (attachments / outputs) to the main agent in
         // the unified resource-manifest format — the same `produced_resources`
         // vocabulary direct tool calls and the context-attachment listing use.
         if !producedResources.isEmpty {
             payload["produced_resources"] = producedResources
         }
-        return [
-            toolMessage(
-                payload: jsonString(payload),
-                toolCallID: toolCallID
-            )
-        ]
+        return .init(
+            toolCall: delegation,
+            messages: [toolMessage(payload: jsonString(payload), toolCallID: toolCallID)],
+            outcome: outcome
+        )
     }
+
+    /// A refusal decides the task; otherwise its last action call does.
+    static func reportOutcome(_ outcomes: [KeepTalkingActionCallOutcome?]) -> KeepTalkingActionCallOutcome {
+        guard !outcomes.isEmpty else { return .failed(reason: "The action was never called.") }
+        let calls = outcomes.compactMap { $0 }
+        return calls.first { $0.refusal != nil } ?? calls.last ?? .done
+    }
+
+    static let reportOnlyInstruction = """
+        No more action calls can be made for this task. Report to the agent that delegated it with \(finishToolFunctionName): what was done, what was not, and why.
+        """
 
     // MARK: - Helpers
 
@@ -1533,7 +1538,7 @@ extension KeepTalkingOrchestrationActuator {
 
 struct ACTFinish: Sendable {
     var summary: String
-    var keepCallHistory: Bool
+    var raw: [Int]
 
     static func parse(_ argumentsJSON: String) -> ACTFinish? {
         guard let data = argumentsJSON.data(using: .utf8),
@@ -1542,8 +1547,8 @@ struct ACTFinish: Sendable {
         let summary =
             (json["summary"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let keep = json["keep_call_history"] as? Bool ?? false
-        return ACTFinish(summary: summary, keepCallHistory: keep)
+        let raw = (json["raw"] as? [Any] ?? []).compactMap { Int("\($0)") }
+        return ACTFinish(summary: summary, raw: raw)
     }
 }
 
@@ -1552,45 +1557,6 @@ struct ACTFinish: Sendable {
 /// parent's "Inspecting · <action>" row. Kept as a free enum so the logic
 /// is unit-testable without spinning up the full ACT machinery.
 enum ACTAgentResultExtractor {
-    /// Returns true when the tool-role message in `messages` carries a failure
-    /// payload. Detects JSON payloads via `"ok":false` and script-result blocks
-    /// via a non-zero `exit_code`. Defaults to false (success) for formats that
-    /// can't be parsed, so non-JSON tool results are never silently dropped.
-    static func isError(from messages: [AIMessage]) -> Bool {
-        for message in messages where message.role == .tool {
-            let text: String
-            if case .text(let str)? = message.content {
-                text = str
-            } else {
-                text = message.content?.text ?? ""
-            }
-            guard !text.isEmpty else { continue }
-
-            if let data = text.data(using: .utf8),
-                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                let ok = json["ok"] as? Bool
-            {
-                return !ok
-            }
-            // Script result block emitted by SkillManager.executeRunScript
-            if text.hasPrefix("command:") || text.contains("\nexit_code:") {
-                for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    if trimmed.hasPrefix("exit_code:"),
-                        let codeStr = trimmed.dropFirst("exit_code:".count)
-                            .trimmingCharacters(in: .whitespaces)
-                            .split(separator: " ").first,
-                        let code = Int(codeStr)
-                    {
-                        return code != 0
-                    }
-                }
-            }
-            return false
-        }
-        return false
-    }
-
     /// Pull the first `.tool`-role message's text out of a list of messages.
     static func text(from messages: [AIMessage]) -> String? {
         for message in messages where message.role == .tool {

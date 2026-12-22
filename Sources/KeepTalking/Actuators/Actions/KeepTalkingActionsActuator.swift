@@ -52,7 +52,7 @@ public enum KeepTalkingActionsActuator {
         #endif
 
         return await withActionCallActivity(kt, for: request) {
-            await performActionCallRequest(
+            let result = await performActionCallRequest(
                 kt,
                 request,
                 context: context,
@@ -61,6 +61,7 @@ public enum KeepTalkingActionsActuator {
                 assistantPublisher: assistantPublisher,
                 toolHintPublisher: toolHintPublisher
             )
+            return result.isError && Task.isCancelled ? actionCallStoppedResult(request) : result
         }
     }
 
@@ -266,7 +267,7 @@ public enum KeepTalkingActionsActuator {
                         contextID: request.contextID
                     )
                 case .actionCreation:
-                    callResult = await KeepTalkingOrchestrationActuator.executeActionCreationActionCall(
+                    callResult = try await KeepTalkingOrchestrationActuator.executeActionCreationActionCall(
                         action: action,
                         request: request
                     )(kt)
@@ -340,8 +341,7 @@ public enum KeepTalkingActionsActuator {
                 targetNodeID: request.targetNodeID,
                 actionID: request.call.action,
                 content: content,
-                isError: callResult.isError ?? false,
-                errorMessage: nil,
+                outcome: callResult.isError == true ? .failed(reason: nil) : .done,
                 outputTransfers: outputTransfers,
                 producedResources: producedResources.isEmpty ? nil : producedResources,
                 elucidations: elucidations
@@ -379,49 +379,23 @@ public enum KeepTalkingActionsActuator {
             on: kt.database
         )
 
-        if action.disabled == true {
-            throw KeepTalkingClientError.actionCallNotAuthorized(
-                action: request.call.action,
-                caller: request.callerNodeID,
-                context: request.contextID
-            )
-        }
-
         guard
+            action.disabled != true,
             let grant = try await KeepTalkingActionsActuator.allowedActionScope(
                 node: callerNode,
                 action: action,
                 context: context
-            )(kt.database)
+            )(kt.database),
+            !grant.isDenied
         else {
-            throw KeepTalkingClientError.actionCallNotAuthorized(
-                action: request.call.action,
-                caller: request.callerNodeID,
-                context: request.contextID
-            )
-        }
-
-        if grant.isDenied {
-            throw KeepTalkingClientError.actionCallNotAuthorized(
-                action: request.call.action,
-                caller: request.callerNodeID,
-                context: request.contextID
-            )
+            throw KeepTalkingActionCallRefusal.revoked
         }
 
         if action.blockingAuthorisation == true, !approvedByContinuation,
             !kt.actionCallCoordinator.isAllowed(request)
         {
-            guard
-                let context,
-                await askOnApprovalCard(request: request, action: action, context: context)(kt)
-            else {
-                throw KeepTalkingClientError.actionCallNotAuthorized(
-                    action: request.call.action,
-                    caller: request.callerNodeID,
-                    context: request.contextID
-                )
-            }
+            guard let context else { throw KeepTalkingClientError.missingContext(request.contextID) }
+            try await askOnApprovalCard(request: request, action: action, context: context)(kt)
         }
 
         return (action, grant)

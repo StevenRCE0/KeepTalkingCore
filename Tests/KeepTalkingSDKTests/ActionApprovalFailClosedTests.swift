@@ -131,7 +131,7 @@ struct ActionApprovalFailClosedTests {
     }
 
     private func isRefused(_ result: KeepTalkingActionCallResult) -> Bool {
-        result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true
+        result.outcome.refusal != nil
     }
 
     @Test("allowing a run lets its later calls through without a card, and no other run's")
@@ -165,7 +165,7 @@ struct ActionApprovalFailClosedTests {
         let run = inRun(fixture, UUID())
         _ = try await call(run, with: .thisRun)
         try await KeepTalkingNodeRelationActionRelation.query(on: fixture.client.localStore.database).delete()
-        #expect(isRefused(await callUnattended(run)))
+        #expect(await callUnattended(run).outcome == .refused(.revoked))
     }
 
     @Test("stopping one of its calls, or making the action ask first, ends what a run was allowed")
@@ -227,14 +227,14 @@ struct ActionApprovalFailClosedTests {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
         let result = try await call(fixture, with: .deny)
         #expect(result.isError == true)
-        #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
+        #expect(result.outcome == .refused(.denied))
     }
 
     @Test("an approved card lets the call past the approval gate")
     func approvedCardPassesGate() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
         let result = try await call(fixture, with: .once)
-        #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") != true)
+        #expect(result.outcome.refusal == nil)
     }
 
     @Test("a card can be answered the moment it is saved")
@@ -242,7 +242,7 @@ struct ActionApprovalFailClosedTests {
         for _ in 0..<20 {
             let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
             let result = try await call(fixture, with: .deny, polling: .zero)
-            #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
+            #expect(result.outcome == .refused(.denied))
         }
     }
 
@@ -459,7 +459,7 @@ struct ActionApprovalFailClosedTests {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
         let result = try await call(fixture, with: .deny)
         #expect(result.isError == true)
-        #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") == true)
+        #expect(result.outcome == .refused(.denied))
     }
 
     @Test("approvedByContinuation skips the approval card")
@@ -471,7 +471,7 @@ struct ActionApprovalFailClosedTests {
                 context: fixture.context,
                 approvedByContinuation: true
             )(kt)
-            #expect(result.errorMessage?.localizedCaseInsensitiveContains("not authorized") != true)
+            #expect(result.outcome.refusal == nil)
         }
         #expect(try await pendingCards(in: fixture).isEmpty)
     }
@@ -506,7 +506,7 @@ struct ActionApprovalFailClosedTests {
                 for: fixture.request.id
             )
             #expect(cached?.isError == true)
-            #expect(cached?.errorMessage == "cancelled")
+            #expect(cached?.outcome == .refused(.stopped))
         }
         #expect(try await pendingCards(in: fixture).isEmpty)
     }

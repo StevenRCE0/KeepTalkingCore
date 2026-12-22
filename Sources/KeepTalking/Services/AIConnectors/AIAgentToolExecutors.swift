@@ -332,6 +332,7 @@ extension KeepTalkingOrchestrationActuator {
                     route = await runtimeCatalog.lazyRegistry.route(for: functionName)
                 }
                 var extraInlineMessages: [AIMessage] = []
+                var outcome: KeepTalkingActionCallOutcome?
                 switch route {
                     case .actionProxy(let definition):
                         let proxyResult = try await executeActionProxyToolCall(
@@ -348,6 +349,7 @@ extension KeepTalkingOrchestrationActuator {
                         )(kt)
                         payload = proxyResult.payload
                         extraInlineMessages = proxyResult.inlineMessages
+                        outcome = proxyResult.outcome
                     case .skillMetadata(let skillContext):
                         payload = renderSkillMetadataPayload(
                             functionName: functionName,
@@ -389,26 +391,22 @@ extension KeepTalkingOrchestrationActuator {
                 executions.append(
                     .init(
                         toolCall: toolCall,
-                        messages: resultMessages
+                        messages: resultMessages,
+                        outcome: outcome
                     )
                 )
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                let outcome = KeepTalkingActionCallOutcome(error)
+                var payload = outcome.agentFields
+                payload["ok"] = false
+                payload["function_name"] = functionName
                 executions.append(
                     .init(
                         toolCall: toolCall,
-                        messages: [
-                            toolMessage(
-                                payload: jsonString([
-                                    "ok": false,
-                                    "function_name": functionName,
-                                    "error": "tool_execution_failed",
-                                    "error_message": error.localizedDescription,
-                                ]),
-                                toolCallID: toolCallID
-                            )
-                        ]
+                        messages: [toolMessage(payload: jsonString(payload), toolCallID: toolCallID)],
+                        outcome: outcome
                     )
                 )
             }
@@ -427,6 +425,7 @@ extension KeepTalkingOrchestrationActuator {
     struct AgentToolProxyResult {
         let payload: String
         let inlineMessages: [AIMessage]
+        let outcome: KeepTalkingActionCallOutcome
     }
 
     @KeepTalkingOperation
@@ -656,15 +655,14 @@ extension KeepTalkingOrchestrationActuator {
         }
 
         var payloadObject: [String: Any] = [
-            "ok": !result.isError,
             "function_name": functionName,
             "request_id": result.requestID.uuidString.lowercased(),
             "action_id": result.actionID.uuidString.lowercased(),
             "caller_node_id": result.callerNodeID.uuidString.lowercased(),
             "target_node_id": result.targetNodeID.uuidString.lowercased(),
-            "error_message": result.errorMessage ?? "",
             "content": renderedContent,
         ]
+        payloadObject.merge(result.outcome.agentFields) { _, outcome in outcome }
         // Resources this call PRODUCED, in the unified resource-manifest format —
         // the same vocabulary as the context-attachment listing, so the agent can
         // reference a produced attachment by its `handle` exactly as it references
@@ -679,7 +677,7 @@ extension KeepTalkingOrchestrationActuator {
             payloadObject["elucidations"] = elucidations
         }
         let payload = jsonString(payloadObject)
-        return AgentToolProxyResult(payload: payload, inlineMessages: inlineMessages)
+        return AgentToolProxyResult(payload: payload, inlineMessages: inlineMessages, outcome: result.outcome)
     }
 
     private static func imagePart(base64: String, mimeType: String) -> AIMessage.Part? {

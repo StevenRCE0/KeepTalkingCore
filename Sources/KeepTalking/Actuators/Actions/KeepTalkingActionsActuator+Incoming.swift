@@ -84,7 +84,7 @@ extension KeepTalkingActionsActuator {
                                 return try await kt.runtime.skillCallGate.run(
                                     for: request.contextID, cancellable: true, execute)
                             } catch is CancellationError {
-                                return actionCallCancelledResult(request)
+                                return actionCallStoppedResult(request)
                             }
                         }
 
@@ -108,7 +108,7 @@ extension KeepTalkingActionsActuator {
                 kt.onLog?(
                     "[action-call/cancel] request=\(requestID) cancelled before arrival; short-circuiting"
                 )
-                let cancelled = actionCallCancelledResult(request)
+                let cancelled = actionCallStoppedResult(request)
                 finalizeIncomingActionCall(kt, requestID: request.id, result: cancelled)
                 try await sendIncomingActionCallResult(
                     kt,
@@ -187,9 +187,7 @@ extension KeepTalkingActionsActuator {
             callerNodeID: request.callerNodeID,
             targetNodeID: request.targetNodeID,
             actionID: request.call.action,
-            content: [],
-            isError: true,
-            errorMessage: error.localizedDescription
+            outcome: .init(error)
         )
     }
 
@@ -200,7 +198,7 @@ extension KeepTalkingActionsActuator {
         actionID: String
     ) async throws {
         kt.onLog?(
-            "[action-call/result] returning request=\(requestID) action=\(actionID) is_error=\(result.isError)"
+            "[action-call/result] returning request=\(requestID) action=\(actionID) outcome=\(result.outcome)"
         )
 
         try kt.runtime.requireDirect().send(result, to: result.callerNodeID)

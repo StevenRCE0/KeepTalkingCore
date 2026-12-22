@@ -121,9 +121,7 @@ extension KeepTalkingTransferActuator {
                 callerNodeID: request.callerNodeID,
                 targetNodeID: request.targetNodeID,
                 actionID: stageFileActionID,
-                content: [],
-                isError: true,
-                errorMessage: message
+                outcome: .failed(reason: message)
             )
         }
 
@@ -174,8 +172,7 @@ extension KeepTalkingTransferActuator {
             callerNodeID: request.callerNodeID,
             targetNodeID: request.targetNodeID,
             actionID: stageFileActionID,
-            content: [.text(text: handle.uuidString.lowercased(), annotations: nil, _meta: nil)],
-            isError: false
+            content: [.text(text: handle.uuidString.lowercased(), annotations: nil, _meta: nil)]
         )
     }
     #endif

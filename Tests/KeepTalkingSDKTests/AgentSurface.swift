@@ -395,9 +395,9 @@ struct AgentReply {
         let object =
             (try? JSONSerialization.jsonObject(with: Data(payload.utf8)))
             as? [String: Any] ?? [:]
-        ok = object["ok"] as? Bool ?? false
+        ok = object["outcome"] as? String == "done"
         content = object["content"] as? [String] ?? []
-        errorMessage = object["error_message"] as? String ?? ""
+        errorMessage = object["reason"] as? String ?? ""
         // Decode through the manifest's own reader, not JSONDecoder: the wire
         // form is snake_case (`mime_type`, `byte_count`) and does not match the
         // synthesized Codable keys.

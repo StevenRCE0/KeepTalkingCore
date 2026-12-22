@@ -314,7 +314,7 @@ struct PeerClientTests {
                 context: KeepTalkingContext(id: contextID)
             )(kt)
         }
-        #expect(!result.isError, "\(result.errorMessage ?? "")")
+        #expect(!result.isError, "\(result.outcome.reason ?? "")")
         #expect(result.content == [.text(text: "opened", annotations: nil, _meta: nil)])
         #expect(result.callerNodeID == alice.id)
         #expect(result.targetNodeID == bob.id)
@@ -532,7 +532,7 @@ struct PeerClientTests {
                 } catch {
                     cancelled.withLockedValue { $0 = error is CancellationError }
                 }
-                return KeepTalkingActionsActuator.actionCallCancelledResult(request)
+                return KeepTalkingActionsActuator.actionCallStoppedResult(request)
             }
         }
         guard case .started(let incoming) = decision else {
@@ -1146,7 +1146,7 @@ struct PeerClientTests {
 
         try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .once), on: bob.id)
         let result = try await call.value
-        #expect(!result.isError, "\(result.errorMessage ?? "")")
+        #expect(!result.isError, "\(result.outcome.reason ?? "")")
         #expect(result.content == [.text(text: "opened", annotations: nil, _meta: nil)])
 
         #expect(try await Self.eventually { !settlements.withLockedValue { $0 }.isEmpty })
@@ -1266,7 +1266,7 @@ struct PeerClientTests {
 
         try await carol.client.mutate(.answerApproval(card: ask.card, contextID: contextID, answer: .once), on: bob.id)
         let result = try await call.value
-        #expect(!result.isError, "\(result.errorMessage ?? "")")
+        #expect(!result.isError, "\(result.outcome.reason ?? "")")
 
         #expect(try await Self.eventually { settlements.withLockedValue { $0.count } == 2 })
         #expect(

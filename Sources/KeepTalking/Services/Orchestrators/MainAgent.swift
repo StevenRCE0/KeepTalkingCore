@@ -11,6 +11,8 @@ public struct AIAgentCheckpoint: Codable, Sendable, Equatable {
     public var hasActiveToolTurn: Bool
     public var latestAssistantText: String
     public var isComplete: Bool
+    /// Set once a call was refused: the run gets one last reply.
+    public var refusal: KeepTalkingActionCallRefusal?
 
     public init(
         messages: [AIMessage] = [],
@@ -18,7 +20,8 @@ public struct AIAgentCheckpoint: Codable, Sendable, Equatable {
         completedToolCallIndexes: [Int] = [],
         hasActiveToolTurn: Bool = false,
         latestAssistantText: String = "",
-        isComplete: Bool = false
+        isComplete: Bool = false,
+        refusal: KeepTalkingActionCallRefusal? = nil
     ) {
         self.messages = messages
         self.completedTurnCount = completedTurnCount
@@ -26,6 +29,7 @@ public struct AIAgentCheckpoint: Codable, Sendable, Equatable {
         self.hasActiveToolTurn = hasActiveToolTurn
         self.latestAssistantText = latestAssistantText
         self.isComplete = isComplete
+        self.refusal = refusal
     }
 }
 
@@ -53,13 +57,17 @@ public struct AIOrchestrator: Sendable {
     public struct ToolExecution: Sendable {
         public let toolCall: ToolCall
         public let messages: [Message]
+        /// Nil for a tool that isn't an action call.
+        public let outcome: KeepTalkingActionCallOutcome?
 
         public init(
             toolCall: ToolCall,
-            messages: [Message]
+            messages: [Message],
+            outcome: KeepTalkingActionCallOutcome? = nil
         ) {
             self.toolCall = toolCall
             self.messages = messages
+            self.outcome = outcome
         }
     }
     public typealias ToolExecutor = @Sendable ([ToolCall]) async throws -> [ToolExecution]
@@ -257,8 +265,11 @@ public struct AIOrchestrator: Sendable {
             try await onCheckpoint?(checkpoint)
         }
 
-        for _ in checkpoint.completedTurnCount..<configuration.maxTurns {
+        while !checkpoint.isComplete,
+            checkpoint.completedTurnCount < configuration.maxTurns || checkpoint.refusal != nil
+        {
             try Task.checkCancellation()
+            let isLastReply = checkpoint.refusal != nil
 
             let nativeExecutions = NIOLockedValueBox<[ToolExecution]>([])
             var nativeExecutor: NativeToolExecutor? = nil
@@ -266,24 +277,24 @@ public struct AIOrchestrator: Sendable {
                 nativeExecutor = { [self, model] (calls: [ToolCall]) async throws -> [Message] in
                     try Task.checkCancellation()
                     try await publishToolHint(for: calls)
-                    let executions = try await executeWithRetry(
-                        toolCalls: calls,
-                        model: model,
-                        maxRetries: configuration.maxToolRetries
-                    )
+                    let executions = try await Self.executeUntilRefused(
+                        calls,
+                        after: nativeExecutions.withLockedValue { $0.refusal }
+                    ) { try await executeWithRetry($0, model: model) }
                     nativeExecutions.withLockedValue { $0.append(contentsOf: executions) }
                     return executions.flatMap(\.messages).filter { $0.role == .tool }
                 }
             }
 
+            // The tools stay listed so the cached prefix holds; the choice forbids them.
             let turn = try await dependencies.turnRunner(
-                transcript,
+                isLastReply ? transcript + [.system(Self.lastReplyInstruction)] : transcript,
                 initialTools,
                 model,
-                toolChoice,
+                isLastReply ? AIToolChoice.none : toolChoice,
                 .execution,
                 turnConfiguration,
-                nativeExecutor
+                isLastReply ? nil : nativeExecutor
             )
 
             if turn.toolsExecutedNatively {
@@ -348,6 +359,13 @@ public struct AIOrchestrator: Sendable {
                 try await dependencies.assistantPublisher((assistantText, .message, nil))
             }
 
+            guard !isLastReply else {
+                checkpoint.completedTurnCount += 1
+                checkpoint.isComplete = true
+                try await onCheckpoint?(checkpoint)
+                break
+            }
+
             for (name, messageType, parameters) in Self.toolHints(
                 for: turn,
                 stage: .execution,
@@ -409,33 +427,61 @@ public struct AIOrchestrator: Sendable {
         let completed = Set(checkpoint.completedToolCallIndexes)
         for (index, toolCall) in toolCalls.enumerated() where !completed.contains(index) {
             try Task.checkCancellation()
-            let executions = try await executeWithRetry(
-                toolCalls: [toolCall],
-                model: model,
-                maxRetries: configuration.maxToolRetries
-            )
+            let executions = try await Self.executeUntilRefused(
+                [toolCall],
+                after: checkpoint.refusal
+            ) { try await executeWithRetry($0, model: model) }
             let adapted = try await dependencies.toolTranscriptAdapter(executions)
             let newMessages = executions.flatMap(\.messages) + adapted
             transcript.append(contentsOf: newMessages)
             checkpoint.messages.append(contentsOf: newMessages)
             checkpoint.completedToolCallIndexes.append(index)
+            checkpoint.refusal = checkpoint.refusal ?? executions.refusal
             try await onCheckpoint?(checkpoint)
         }
     }
 
-    private func executeWithRetry(
-        toolCalls: [ToolCall],
-        model: String,
-        maxRetries: Int
+    /// Runs `toolCalls` in order. Once one is refused, the rest are answered
+    /// without being made.
+    static func executeUntilRefused(
+        _ toolCalls: [ToolCall],
+        after earlier: KeepTalkingActionCallRefusal? = nil,
+        _ execute: @Sendable (ToolCall) async throws -> [ToolExecution]
     ) async throws -> [ToolExecution] {
-        let retries = max(0, maxRetries)
+        var refusal = earlier
+        var executions: [ToolExecution] = []
+        for toolCall in toolCalls {
+            if refusal != nil {
+                let reply =
+                    #"{"ok":false,"error":"not_run","hint":"An earlier call was refused, so no more calls are made."}"#
+                executions.append(.init(toolCall: toolCall, messages: [.tool(reply, toolCallID: toolCall.id)]))
+                continue
+            }
+            let made = try await execute(toolCall)
+            refusal = made.refusal
+            // A pause stops the call too, and that is nobody's refusal.
+            if refusal != nil { try Task.checkCancellation() }
+            executions += made
+        }
+        return executions
+    }
+
+    static let lastReplyInstruction = """
+        An action call in this run was refused, and that is final. This is your last reply, without tools. Tell the user briefly what was refused and why, what you did finish, and what they could do instead. Don't promise to try again.
+        """
+
+    private func executeWithRetry(
+        _ toolCall: ToolCall,
+        model: String
+    ) async throws -> [ToolExecution] {
+        let retries = max(0, configuration.maxToolRetries)
         for attempt in 1...(retries + 1) {
             try Task.checkCancellation()
             do {
-                return try await executeToolCalls(
-                    toolCalls,
-                    model: model
-                )
+                if let actAgent = dependencies.actAgent, actAgent.canHandle(toolCall) {
+                    return try await actAgent.execute([toolCall], model)
+                }
+                return try await dependencies.toolExecutor([toolCall])
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -446,52 +492,6 @@ public struct AIOrchestrator: Sendable {
             }
         }
         throw CancellationError()
-    }
-
-    private func executeToolCalls(
-        _ toolCalls: [ToolCall],
-        model: String
-    ) async throws -> [ToolExecution] {
-        try Task.checkCancellation()
-        guard let actAgent = dependencies.actAgent else {
-            return try await dependencies.toolExecutor(toolCalls)
-        }
-
-        var executions: [ToolExecution] = []
-        var batch: [ToolCall] = []
-        var batchUsesACT = false
-
-        func flush() async throws {
-            guard !batch.isEmpty else { return }
-            if batchUsesACT {
-                executions.append(
-                    contentsOf: try await actAgent.execute(batch, model)
-                )
-            } else {
-                executions.append(
-                    contentsOf: try await dependencies.toolExecutor(batch)
-                )
-            }
-            batch.removeAll(keepingCapacity: true)
-        }
-
-        for toolCall in toolCalls {
-            // Honour cancellation between tools so a multi-tool turn aborts
-            // promptly when the user clicks cancel mid-batch instead of
-            // running every queued tool to completion first.
-            try Task.checkCancellation()
-            let shouldUseACT = actAgent.canHandle(toolCall)
-            if !batch.isEmpty && shouldUseACT != batchUsesACT {
-                try await flush()
-            }
-            if batch.isEmpty {
-                batchUsesACT = shouldUseACT
-            }
-            batch.append(toolCall)
-        }
-
-        try await flush()
-        return executions
     }
 
     /// Builds the tool-hint rows for a turn. Each row is its display name, the
@@ -617,5 +617,11 @@ public struct AIOrchestrator: Sendable {
         case readingWeb = "Reading"
         case inspecting = "Inspecting"
         case computing = "Calculating"
+    }
+}
+
+extension [AIOrchestrator.ToolExecution] {
+    var refusal: KeepTalkingActionCallRefusal? {
+        lazy.compactMap { $0.outcome?.refusal }.first
     }
 }

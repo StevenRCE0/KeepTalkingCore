@@ -93,16 +93,9 @@ public struct KeepTalkingActionCallRequest: Codable, Sendable {
 }
 
 public struct KeepTalkingActionCallActivity: Sendable, Equatable {
-    public enum Outcome: Sendable, Equatable {
-        case success
-        case failure
-    }
-
     public enum Phase: Sendable, Equatable {
         case began
-        /// The call finished. `.failure` covers an error result, a thrown
-        /// delivery error and a cancellation alike.
-        case ended(Outcome)
+        case ended(KeepTalkingActionCallOutcome)
 
         public var isEnded: Bool {
             if case .ended = self { return true }
@@ -152,8 +145,7 @@ public struct KeepTalkingActionCallResult: Codable, Sendable {
     public var targetNodeID: UUID
     public var actionID: UUID
     public var content: [Tool.Content]
-    public var isError: Bool
-    public var errorMessage: String?
+    public var outcome: KeepTalkingActionCallOutcome
     public var outputTransfers: [KeepTalkingOneTimeBlobRef]?
     public var producedResources: [KTResourceManifest.AgentResource]?
     public var elucidations: [String]?
@@ -165,8 +157,7 @@ public struct KeepTalkingActionCallResult: Codable, Sendable {
         targetNodeID: UUID,
         actionID: UUID,
         content: [Tool.Content] = [],
-        isError: Bool = false,
-        errorMessage: String? = nil,
+        outcome: KeepTalkingActionCallOutcome = .done,
         outputTransfers: [KeepTalkingOneTimeBlobRef]? = nil,
         producedResources: [KTResourceManifest.AgentResource]? = nil,
         elucidations: [String]? = nil
@@ -177,12 +168,13 @@ public struct KeepTalkingActionCallResult: Codable, Sendable {
         self.targetNodeID = targetNodeID
         self.actionID = actionID
         self.content = content
-        self.isError = isError
-        self.errorMessage = errorMessage
+        self.outcome = outcome
         self.outputTransfers = outputTransfers
         self.producedResources = producedResources
         self.elucidations = elucidations
     }
+
+    public var isError: Bool { outcome != .done }
 }
 
 // MARK: - Agent Turn Continuation

@@ -60,12 +60,12 @@ extension KeepTalkingActionsActuator {
             kt.signals.actionCallActivities.send(
                 .init(
                     request: request,
-                    phase: .ended(result.isError ? .failure : .success)
+                    phase: .ended(result.outcome)
                 )
             )
             return result
         } catch {
-            kt.signals.actionCallActivities.send(.init(request: request, phase: .ended(.failure)))
+            kt.signals.actionCallActivities.send(.init(request: request, phase: .ended(.init(error))))
             throw error
         }
     }
@@ -95,28 +95,14 @@ extension KeepTalkingActionsActuator {
         let selfNodeID = try selfNode.requireID()
         let sender = KeepTalkingContextMessage.Sender.node(node: selfNodeID)
 
-        let continuationResult = try await KeepTalkingOrchestrationActuator.suspendAgentTurnForContinuation(
+        return try await KeepTalkingOrchestrationActuator.suspendAgentTurnForContinuation(
             agentTurnID: agentTurnID,
-            toolCallID: request.id.uuidString.lowercased(),
-            actionID: call.action,
-            targetNodeID: targetNodeID,
+            request: request,
             kind: kind,
             encryptedPayload: encryptedRequest.ciphertext,
             context: context,
             sender: sender
         )(kt)
-
-        return KeepTalkingActionCallResult(
-            requestID: request.id,
-            contextID: request.contextID,
-            callerNodeID: kt.config.node,
-            targetNodeID: targetNodeID,
-            actionID: call.action,
-            content: continuationResult.content,
-            isError: continuationResult.content.isEmpty,
-            outputTransfers: continuationResult.outputTransfers,
-            producedResources: continuationResult.producedResources
-        )
     }
 
     @KeepTalkingOperation

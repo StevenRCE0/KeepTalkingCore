@@ -80,10 +80,7 @@ extension KeepTalkingOrchestrationActuator {
                 kt.config.node
             )
             guard let createdActionID else {
-                return jsonString([
-                    "ok": false,
-                    "error": actionCreationDeclinedMessage,
-                ])
+                throw KeepTalkingActionCallRefusal.denied
             }
 
             return jsonString([
@@ -116,20 +113,13 @@ extension KeepTalkingOrchestrationActuator {
                 "intention": .string(intention)
             ]
         )
-        let result: KeepTalkingActionCallResult
-        do {
-            result = try await KeepTalkingActionsActuator.dispatchActionCall(
-                actionOwner: entry.ownerNodeID,
-                call: call,
-                context: context,
-                agentTurnID: agentTurnID
-            )(kt)
-        } catch {
-            return jsonString([
-                "ok": false,
-                "error": error.localizedDescription,
-            ])
-        }
+        let result = try await KeepTalkingActionsActuator.dispatchActionCall(
+            actionOwner: entry.ownerNodeID,
+            call: call,
+            context: context,
+            agentTurnID: agentTurnID
+        )(kt)
+        if let refusal = result.outcome.refusal { throw refusal }
 
         let text = result.content.compactMap { content -> String? in
             if case .text(let text, _, _) = content { return text }
@@ -140,9 +130,7 @@ extension KeepTalkingOrchestrationActuator {
         if result.isError {
             return jsonString([
                 "ok": false,
-                "error": text.isEmpty
-                    ? (result.errorMessage ?? "Action creation failed.")
-                    : text,
+                "error": result.outcome.reason ?? (text.isEmpty ? "Action creation failed." : text),
             ])
         }
 
@@ -150,12 +138,6 @@ extension KeepTalkingOrchestrationActuator {
             ? jsonString(["ok": true, "status": "created"])
             : text
     }
-
-    static let actionCreationDeclinedMessage =
-        "The user declined this action-creation request. "
-        + "Do NOT retry create-action for the same intention. "
-        + "Continue the task without the new action, or ask the user in chat "
-        + "what they would prefer instead."
 
     /// Executes an incoming `.actionCreation` action call — a peer (or the
     /// local agent, routed through the same gate) asking this host's user to
@@ -166,7 +148,7 @@ extension KeepTalkingOrchestrationActuator {
         _ kt: KeepTalkingClient,
         action: KeepTalkingAction,
         request: KeepTalkingActionCallRequest
-    ) async -> (content: [Tool.Content], isError: Bool?) {
+    ) async throws -> (content: [Tool.Content], isError: Bool?) {
         func response(_ text: String, isError: Bool) -> (content: [Tool.Content], isError: Bool?) {
             (content: [.text(text: text, annotations: nil, _meta: nil)], isError: isError)
         }
@@ -200,7 +182,7 @@ extension KeepTalkingOrchestrationActuator {
             request.callerNodeID
         )
         guard let createdActionID else {
-            return response(actionCreationDeclinedMessage, isError: true)
+            throw KeepTalkingActionCallRefusal.denied
         }
 
         return response(
@@ -222,7 +204,7 @@ public enum KeepTalkingActionCreationRequestError: LocalizedError, Sendable {
     /// this context, so there is nothing to dispatch to.
     case notGranted(UUID)
     /// The peer's user saw the request and said no.
-    case declined(String)
+    case declined
     /// The call reached the peer but came back an error.
     case failed(String)
 
@@ -231,7 +213,9 @@ public enum KeepTalkingActionCreationRequestError: LocalizedError, Sendable {
             case .notGranted(let nodeID):
                 return
                     "\(nodeID.uuidString.lowercased()) hasn't shared action creation in this context."
-            case .declined(let message), .failed(let message):
+            case .declined:
+                return KeepTalkingActionCallRefusal.denied.errorDescription
+            case .failed(let message):
                 return message
         }
     }
@@ -277,14 +261,14 @@ extension KeepTalkingOrchestrationActuator {
             return nil
         }.joined(separator: "\n")
 
-        if result.isError {
-            let message =
-                text.isEmpty
-                ? (result.errorMessage ?? "Action creation failed.")
-                : text
-            throw message.contains("declined")
-                ? KeepTalkingActionCreationRequestError.declined(message)
-                : KeepTalkingActionCreationRequestError.failed(message)
+        switch result.outcome {
+            case .done:
+                break
+            case .refused(.denied):
+                throw KeepTalkingActionCreationRequestError.declined
+            case .failed, .refused:
+                throw KeepTalkingActionCreationRequestError.failed(
+                    result.outcome.reason ?? (text.isEmpty ? "Action creation failed." : text))
         }
 
         guard

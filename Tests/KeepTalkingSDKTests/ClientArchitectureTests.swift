@@ -122,7 +122,7 @@ struct ClientArchitectureTests {
                 } catch {
                     observedCancel.withLockedValue { $0 = error is CancellationError }
                 }
-                return KeepTalkingActionsActuator.actionCallCancelledResult(incomingRequest)
+                return KeepTalkingActionsActuator.actionCallStoppedResult(incomingRequest)
             }
         }
         guard case .started(let inFlightTask) = decision else {

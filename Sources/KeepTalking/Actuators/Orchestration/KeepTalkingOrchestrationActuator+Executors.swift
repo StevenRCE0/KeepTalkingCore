@@ -195,22 +195,16 @@ extension KeepTalkingOrchestrationActuator {
                 return try await withKeepTalkingClient(client) { kt in
                     var executions: [AIOrchestrator.ToolExecution] = []
                     for toolCall in toolCalls {
-                        let toolCallID =
-                            toolCall.id.isEmpty ? UUID().uuidString.lowercased() : toolCall.id
                         executions.append(
-                            .init(
-                                toolCall: toolCall,
-                                messages: try await executeRunActionToolCall(
-                                    toolCallID: toolCallID,
-                                    rawArguments: toolCall.argumentsJSON,
-                                    runtimeCatalog: runtimeCatalog,
-                                    context: context,
-                                    actConnector: connector,
-                                    actModel: agent.act.model,
-                                    publisher: { @Sendable _, _, _ in },
-                                    agentTurnID: nil
-                                )(kt)
-                            )
+                            try await executeRunActionToolCall(
+                                toolCall,
+                                runtimeCatalog: runtimeCatalog,
+                                context: context,
+                                actConnector: connector,
+                                actModel: agent.act.model,
+                                publisher: { @Sendable _, _, _ in },
+                                agentTurnID: nil
+                            )(kt)
                         )
                     }
 

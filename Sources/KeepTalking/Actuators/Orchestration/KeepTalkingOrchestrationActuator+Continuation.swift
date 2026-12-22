@@ -2,13 +2,6 @@ import FluentKit
 import Foundation
 import MCP
 
-/// The result ferried back through a continuation response.
-struct KeepTalkingContinuationResult: Codable, Sendable {
-    let content: [Tool.Content]
-    let producedResources: [KTResourceManifest.AgentResource]?
-    let outputTransfers: [KeepTalkingOneTimeBlobRef]?
-}
-
 /// Emitted the moment an agent turn suspends to wait on an out-of-band continuation.
 public struct KeepTalkingAgentTurnSuspension: Sendable {
     public let agentTurnID: UUID
@@ -156,21 +149,12 @@ extension KeepTalkingOrchestrationActuator {
         _ kt: KeepTalkingClient,
         continuationMessageID: UUID,
         agentTurnID: UUID,
-        originNodeID: UUID,
-        state: KeepTalkingContextMessage.AgentTurnContinuationState,
-        resultContent: [Tool.Content] = [],
-        producedResources: [KTResourceManifest.AgentResource]? = nil,
-        outputTransfers: [KeepTalkingOneTimeBlobRef]? = nil
+        result: KeepTalkingActionCallResult
     ) async throws {
-        let encodedContent = try JSONEncoder().encode(
-            KeepTalkingContinuationResult(
-                content: resultContent,
-                producedResources: producedResources,
-                outputTransfers: outputTransfers
-            )
-        )
+        let originNodeID = result.callerNodeID
+        let state: CardState = result.outcome == .refused(.denied) ? .rejected : .fulfilled
         let encryptedContent = try await KeepTalkingCryptoActuator.encryptAsymmetricPayload(
-            encodedContent,
+            JSONEncoder().encode(result),
             recipientNodeID: originNodeID,
             purpose: "agent-turn-continuation-result"
         )(kt)
@@ -241,11 +225,7 @@ extension KeepTalkingOrchestrationActuator {
             request.call.action == expectedActionID,
             request.contextID == message.$context.id
         else {
-            throw KeepTalkingClientError.actionCallNotAuthorized(
-                action: request.call.action,
-                caller: request.callerNodeID,
-                context: request.contextID
-            )
+            throw KeepTalkingClientError.notAuthorized
         }
 
         if allowingRun, let use = ActionCallStateCoordinator.AgentRunUse(request) {
@@ -270,11 +250,7 @@ extension KeepTalkingOrchestrationActuator {
         try await respondToAgentTurnContinuation(
             continuationMessageID: continuationMessageID,
             agentTurnID: message.agentTurnID ?? UUID(),
-            originNodeID: originNodeID,
-            state: result.isError ? .rejected : .fulfilled,
-            resultContent: result.content,
-            producedResources: result.producedResources,
-            outputTransfers: result.outputTransfers
+            result: result
         )(kt)
     }
 
@@ -308,7 +284,7 @@ extension KeepTalkingOrchestrationActuator {
                 contextID: contextID,
                 responderNodeID: targetNodeID,
                 originNodeID: kt.config.node,
-                state: state == .rejected ? .rejected : .cancelled,
+                state: state,
                 encryptedPayload: Data()
             )
         )
@@ -330,22 +306,22 @@ extension KeepTalkingOrchestrationActuator {
     private static func suspendAgentTurnForContinuation(
         _ kt: KeepTalkingClient,
         agentTurnID: UUID,
-        toolCallID: String,
-        actionID: UUID,
-        targetNodeID: UUID,
+        request: KeepTalkingActionCallRequest,
         kind: String,
         encryptedPayload: Data,
         context: KeepTalkingContext,
         sender: KeepTalkingContextMessage.Sender
-    ) async throws -> KeepTalkingContinuationResult {
-        let contextID = try context.requireID()
+    ) async throws -> KeepTalkingActionCallResult {
+        let contextID = request.contextID
+        let actionID = request.call.action
+        let targetNodeID = request.targetNodeID
 
         let continuationMessage = KeepTalkingContextMessage(
             context: context,
             sender: sender,
             content: kind,
             type: .agentTurnContinuation(
-                toolCallID: toolCallID,
+                toolCallID: request.id.uuidString.lowercased(),
                 actionID: actionID,
                 targetNodeID: targetNodeID,
                 kind: kind,
@@ -401,12 +377,19 @@ extension KeepTalkingOrchestrationActuator {
 
         await kt.queues.aiRunner.resume(agentTurnID: agentTurnID, in: kt)
 
-        guard response.state == .fulfilled else {
-            return KeepTalkingContinuationResult(
-                content: [],
-                producedResources: nil,
-                outputTransfers: nil
-            )
+        // Without a payload the answer is this device's own reading of the card.
+        guard !response.encryptedPayload.isEmpty else {
+            switch response.state {
+                case .fulfilled:
+                    throw KeepTalkingClientError.actionCallTargetOffline(
+                        requestID: request.id, targetNodeID: targetNodeID)
+                case .rejected:
+                    return KeepTalkingActionsActuator.actionCallErrorResult(
+                        request, error: KeepTalkingActionCallRefusal.denied)
+                case .pending, .cancelled:
+                    return KeepTalkingActionsActuator.actionCallErrorResult(
+                        request, error: KeepTalkingActionCallRefusal.unanswered)
+            }
         }
 
         let cipher = KeepTalkingAsymmetricCipherEnvelope(
@@ -416,11 +399,11 @@ extension KeepTalkingOrchestrationActuator {
         )
         let decryptedData = try await KeepTalkingCryptoActuator.decryptAsymmetricPayload(
             cipher,
-            expectedSenderNodeID: response.responderNodeID,
+            expectedSenderNodeID: targetNodeID,
             purpose: "agent-turn-continuation-result"
         )(kt)
         return try JSONDecoder().decode(
-            KeepTalkingContinuationResult.self,
+            KeepTalkingActionCallResult.self,
             from: decryptedData
         )
     }

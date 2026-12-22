@@ -142,8 +142,8 @@ public enum KeepTalkingOrchestrationActuator {
     ) async throws -> String {
         let aiConnector = agent.main.connector
         let model = agent.main.model
-        let actConnector = agent.act.connector
 
+        let actConnector = agent.act.connector
         let modelProfile = agent.main.profile
         let modelTakesTools = modelProfile?.supportsToolCalling ?? true
         let modelTakesAttachments = modelProfile?.supportsAttachments ?? true
@@ -257,24 +257,18 @@ public enum KeepTalkingOrchestrationActuator {
             execute: { toolCalls, _ in
                 var executions: [AIOrchestrator.ToolExecution] = []
                 for toolCall in toolCalls {
-                    let toolCallID =
-                        toolCall.id.isEmpty ? UUID().uuidString.lowercased() : toolCall.id
                     executions.append(
-                        .init(
-                            toolCall: toolCall,
-                            messages: try await executeRunActionToolCall(
-                                toolCallID: toolCallID,
-                                rawArguments: toolCall.argumentsJSON,
-                                runtimeCatalog: runtimeCatalog,
-                                context: persistedContext,
-                                actConnector: actConnector,
-                                actModel: agent.act.model,
-                                publisher: toolHintPublisher,
-                                agentTurnID: agentTurnID,
-                                assistantPublisher: assistantPublisher,
-                                toolHintPublisher: toolHintPublisher
-                            )(kt)
-                        )
+                        try await executeRunActionToolCall(
+                            toolCall,
+                            runtimeCatalog: runtimeCatalog,
+                            context: persistedContext,
+                            actConnector: actConnector,
+                            actModel: agent.act.model,
+                            publisher: toolHintPublisher,
+                            agentTurnID: agentTurnID,
+                            assistantPublisher: assistantPublisher,
+                            toolHintPublisher: toolHintPublisher
+                        )(kt)
                     )
                 }
                 return executions

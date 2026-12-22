@@ -130,7 +130,7 @@ struct WaitingCardTests {
         let began = ContinuousClock.now
         let outcome = try await expire(.fulfilled, grace: .milliseconds(400))
         #expect(ContinuousClock.now - began >= .milliseconds(400))
-        #expect(outcome.answer == .cancelled)
+        #expect(outcome.answer == .fulfilled, "the host was lost; nobody refused")
         #expect(outcome.card == .fulfilled)
     }
 }

@@ -150,11 +150,7 @@ extension KeepTalkingActionsActuator {
                 )(kt.database),
                 !grant.isDenied
             else {
-                throw KeepTalkingClientError.actionCallNotAuthorized(
-                    action: query.actionID,
-                    caller: try remoteNode.requireID(),
-                    context: context?.id
-                )
+                throw KeepTalkingActionCallRefusal.revoked
             }
 
             switch query.kind {

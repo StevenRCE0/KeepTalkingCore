@@ -4,7 +4,7 @@ import MCP
 extension KeepTalkingActionsActuator {
     static let cancelActionID = UUID(uuidString: "00000000-0000-0000-0000-000000434E4C")!
 
-    static func actionCallCancelledResult(
+    static func actionCallStoppedResult(
         _ request: KeepTalkingActionCallRequest
     ) -> KeepTalkingActionCallResult {
         KeepTalkingActionCallResult(
@@ -13,9 +13,7 @@ extension KeepTalkingActionsActuator {
             callerNodeID: request.callerNodeID,
             targetNodeID: request.targetNodeID,
             actionID: request.call.action,
-            content: [],
-            isError: true,
-            errorMessage: "cancelled"
+            outcome: .refused(.stopped)
         )
     }
 
@@ -39,7 +37,7 @@ extension KeepTalkingActionsActuator {
             let raw = request.call.arguments["target_request_id"]?.stringValue,
             let targetID = UUID(uuidString: raw)
         else {
-            return actionCallCancelledResult(request)
+            return actionCallStoppedResult(request)
         }
         let canceller = request.callerNodeID
         let outcome = kt.actionCallCoordinator.cancelIncoming(
@@ -56,8 +54,7 @@ extension KeepTalkingActionsActuator {
             callerNodeID: request.callerNodeID,
             targetNodeID: request.targetNodeID,
             actionID: cancelActionID,
-            content: [.text(text: "cancel accepted", annotations: nil, _meta: nil)],
-            isError: false
+            content: [.text(text: "cancel accepted", annotations: nil, _meta: nil)]
         )
     }
 

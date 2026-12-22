@@ -266,8 +266,7 @@ final class ActionCallStateCoordinator: Sendable {
             task.cancel()
         }
         _ = state.withLockedValue { $0.inFlightLocal.removeValue(forKey: request.id) }
-        let wasStopped = result.isError && task.isCancelled && !Task.isCancelled
-        return wasStopped ? KeepTalkingActionsActuator.actionCallCancelledResult(request) : result
+        return result
     }
 
     // MARK: - Incoming approval

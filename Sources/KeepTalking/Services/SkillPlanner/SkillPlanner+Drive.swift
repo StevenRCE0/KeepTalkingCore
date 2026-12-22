@@ -43,6 +43,7 @@ extension KeepTalkingSkillPlanner {
         var skillName = run.skillName
         var rationale = run.rationale
         var finalized = false
+        var refusal: KeepTalkingActionCallRefusal?
 
         // Writes the working state back onto the session so the next
         // continuePlanning turn resumes from here. Called on every terminal
@@ -480,7 +481,10 @@ extension KeepTalkingSkillPlanner {
 
                     case KeepTalkingOrchestrationActuator.runActionToolFunctionName:
                         if let actAgent {
-                            let executions = try await actAgent.execute([call], model)
+                            let executions = try await AIOrchestrator.executeUntilRefused(
+                                [call], after: refusal
+                            ) { try await actAgent.execute([$0], model) }
+                            refusal = refusal ?? executions.refusal
                             for exec in executions {
                                 toolResults.append(contentsOf: exec.messages)
                             }

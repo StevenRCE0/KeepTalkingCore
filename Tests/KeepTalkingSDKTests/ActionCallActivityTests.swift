@@ -231,7 +231,7 @@ struct ActionCallActivityTests {
             }
             KeepTalkingActionsActuator.stopActionRun(try #require(running))(kt)
             let (stoppedResult, agentWasCancelled) = try await stopped.value
-            #expect(stoppedResult.errorMessage == "cancelled")
+            #expect(stoppedResult.outcome == .refused(.stopped))
             #expect(!agentWasCancelled, "stopping one action leaves the agent running")
         }
     }
@@ -400,7 +400,11 @@ struct ActionCallActivityTests {
 
             await recorder.waitForCount(2)
             let activities = recorder.snapshot()
-            #expect(activities.map(\.phase) == [.began, .ended(.failure)])
+            #expect(activities.map(\.phase.isEnded) == [false, true])
+            guard case .ended(.failed) = activities.last?.phase else {
+                Issue.record("a call that never arrived is a failure, not a refusal")
+                return
+            }
             #expect(activities.first?.callerNodeID == selfNodeID)
             #expect(activities.first?.targetNodeID == remoteNodeID)
         }

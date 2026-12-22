@@ -171,7 +171,7 @@ extension KeepTalkingOrchestrationActuator {
 
         guard !result.isError else {
             kt.onLog?(
-                "[search-threads] remote fan-out error node=\(entry.ownerNodeID.uuidString.lowercased()) action=\(entry.actionID.uuidString.lowercased()) message=\(result.errorMessage ?? "unknown")"
+                "[search-threads] remote fan-out error node=\(entry.ownerNodeID.uuidString.lowercased()) action=\(entry.actionID.uuidString.lowercased()) outcome=\(result.outcome)"
             )
             return []
         }

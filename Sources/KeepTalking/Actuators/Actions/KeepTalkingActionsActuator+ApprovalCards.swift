@@ -22,41 +22,35 @@ extension KeepTalkingActionsActuator {
         request: KeepTalkingActionCallRequest,
         action: KeepTalkingAction,
         context: KeepTalkingContext
-    ) async -> Bool {
+    ) async throws {
         let kind = continuationKind(of: action)
         defer { kt.actionCallCoordinator.closeApproval(requestID: request.id) }
         let sealed = try? await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(request)(kt)
-        let card: KeepTalkingContextMessage
-        do {
-            card = KeepTalkingContextMessage(
-                context: context,
-                sender: .node(node: kt.config.node),
-                content: kind,
-                type: .agentTurnContinuation(
-                    toolCallID: request.id.uuidString.lowercased(),
-                    actionID: request.call.action,
-                    targetNodeID: kt.config.node,
-                    kind: kind,
-                    encryptedPayload: sealed?.ciphertext ?? Data(),
-                    state: .pending
-                ),
-                agentTurnID: request.agentTurnID
-            )
-            kt.actionCallCoordinator.openApproval(
-                requestID: request.id,
-                card: card.id,
-                use: .init(request),
-                parameters: displayStrings(from: request.call.arguments)
-            )
-            try await card.save(on: kt.database)
-            kt.actionRuns.follow(card)
-        } catch {
-            kt.onLog?(
-                "[approval] card failed request=\(request.id.uuidString.lowercased()) error=\(error.localizedDescription)"
-            )
-            return false
+        let card = KeepTalkingContextMessage(
+            context: context,
+            sender: .node(node: kt.config.node),
+            content: kind,
+            type: .agentTurnContinuation(
+                toolCallID: request.id.uuidString.lowercased(),
+                actionID: request.call.action,
+                targetNodeID: kt.config.node,
+                kind: kind,
+                encryptedPayload: sealed?.ciphertext ?? Data(),
+                state: .pending
+            ),
+            agentTurnID: request.agentTurnID
+        )
+        guard let cardID = card.id, let expiry = card.approvalExpiry else {
+            throw KeepTalkingClientError.invalidContinuationMessage
         }
-        guard let cardID = card.id, let expiry = card.approvalExpiry else { return false }
+        kt.actionCallCoordinator.openApproval(
+            requestID: request.id,
+            card: cardID,
+            use: .init(request),
+            parameters: displayStrings(from: request.call.arguments)
+        )
+        try await card.save(on: kt.database)
+        kt.actionRuns.follow(card)
 
         kt.signals.envelopes.send(card)
         publish(kt, card)
@@ -84,7 +78,11 @@ extension KeepTalkingActionsActuator {
         kt.onLog?(
             "[approval] card=\(cardID.uuidString.lowercased()) answer=\(answer.rawValue)"
         )
-        return answer == .fulfilled
+        switch answer {
+            case .fulfilled: return
+            case .rejected: throw KeepTalkingActionCallRefusal.denied
+            default: throw KeepTalkingActionCallRefusal.unanswered
+        }
     }
 
     @KeepTalkingOperation(.public)
@@ -96,7 +94,7 @@ extension KeepTalkingActionsActuator {
     ) async throws {
         guard
             let card = try await KeepTalkingContextMessage.find(cardID, on: kt.database),
-            case .agentTurnContinuation(let toolCallID, _, let targetNodeID, _, _, let state) = card.type,
+            case .agentTurnContinuation(let toolCallID, let actionID, let targetNodeID, _, _, let state) = card.type,
             targetNodeID == kt.config.node,
             let originNodeID = card.sender.nodeID
         else {
@@ -139,11 +137,20 @@ extension KeepTalkingActionsActuator {
                 allowingRun: answer == .thisRun
             )(kt)
         } else {
+            guard let requestID = UUID(uuidString: toolCallID) else {
+                throw KeepTalkingClientError.invalidContinuationMessage
+            }
             try await KeepTalkingOrchestrationActuator.respondToAgentTurnContinuation(
                 continuationMessageID: cardID,
                 agentTurnID: card.agentTurnID ?? UUID(),
-                originNodeID: originNodeID,
-                state: .rejected
+                result: KeepTalkingActionCallResult(
+                    requestID: requestID,
+                    contextID: card.$context.id,
+                    callerNodeID: originNodeID,
+                    targetNodeID: targetNodeID,
+                    actionID: actionID,
+                    outcome: .refused(.denied)
+                )
             )(kt)
         }
     }
