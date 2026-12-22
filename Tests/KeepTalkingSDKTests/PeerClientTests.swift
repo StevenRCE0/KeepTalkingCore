@@ -356,11 +356,11 @@ struct PeerClientTests {
         let aliceRuns = alice.executor.identity.actionRuns.runs
         let bobRuns = bob.executor.identity.actionRuns.runs
         #expect(try await Self.eventually { aliceRuns.current.count == 1 && bobRuns.current.count == 1 })
-        #expect(aliceRuns.current.map(\.id) == bobRuns.current.map(\.id))
+        #expect(aliceRuns.current.map(\.call.id) == bobRuns.current.map(\.call.id))
         #expect(bobRuns.current.map(\.state) == [.running])
-        #expect(bobRuns.current.map(\.callerNodeID) == [alice.id])
+        #expect(bobRuns.current.map(\.use.callerNodeID) == [alice.id])
 
-        let requestID = try #require(bobRuns.current.first?.id)
+        let requestID = try #require(bobRuns.current.first?.call.id)
         KeepTalkingActionsActuator.stopActionRun(requestID)(bob.executor.identity)
         let result = try await call.value
         #expect(result.isError)
@@ -407,11 +407,11 @@ struct PeerClientTests {
             )(caller.executor)
         }
         let onPhone = phone.client.signals.ownedDeviceActionRuns
-        #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.actionID) == [actionID] })
+        #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.use.actionID) == [actionID] })
         #expect(caller.client.signals.ownedDeviceActionRuns.current.isEmpty)
 
-        #expect(onPhone.current[mac.id]?.first?.parameters == ["url": "https://example.com"])
-        let requestID = try #require(onPhone.current[mac.id]?.first?.id)
+        #expect(onPhone.current[mac.id]?.first?.call.parameters == ["url": "https://example.com"])
+        let requestID = try #require(onPhone.current[mac.id]?.first?.call.id)
         try await phone.client.mutate(.stopExecution(requestID: requestID), on: mac.id)
         #expect(try await call.value.isError)
         #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.state) == [.finished] })
@@ -421,7 +421,7 @@ struct PeerClientTests {
         await caller.stop()
         await mac.stop()
         phone.client.dropActionRuns(exceptFrom: [])
-        #expect(onPhone.current[mac.id]?.map(\.id) == [requestID])
+        #expect(onPhone.current[mac.id]?.map(\.call.id) == [requestID])
         await phone.stop()
     }
 

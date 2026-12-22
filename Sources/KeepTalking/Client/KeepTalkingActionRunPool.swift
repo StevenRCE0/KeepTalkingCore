@@ -1,38 +1,54 @@
 import Foundation
 
-/// The action calls in use right now, and those that ended a moment ago, with
-/// the same caller's earlier ones of the action. Only ever in memory: a call
-/// doesn't outlive the process that runs it.
+/// The actions in use right now, and those used a moment ago. Only ever in
+/// memory: a call doesn't outlive the process that runs it.
 public final class KeepTalkingActionRunPool: Sendable {
-    /// How long a caller's last call of an action stays after it ended.
+    /// How long a run stays after its last call ended.
     public static let keepsEnded: TimeInterval = 300
-    /// How many ended calls stay for each caller and action.
-    static let keepsCalls = 20
 
     public let runs = KeepTalkingStateSignal<[KeepTalkingActionRun]>([])
 
     func begin(_ request: KeepTalkingActionCallRequest) {
+        let use = KeepTalkingActionRun.Use(
+            targetNodeID: request.targetNodeID, callerNodeID: request.callerNodeID, actionID: request.call.action)
+        let call = KeepTalkingActionRun.Call(
+            id: request.id, contextID: request.contextID, agentTurnID: request.agentTurnID,
+            parameters: KeepTalkingActionsActuator.clipped(
+                KeepTalkingActionsActuator.displayStrings(from: request.call.arguments)),
+            startedAt: Date())
         change { runs in
-            runs.append(
-                KeepTalkingActionRun(
-                    id: request.id, contextID: request.contextID, actionID: request.call.action,
-                    callerNodeID: request.callerNodeID, targetNodeID: request.targetNodeID, state: .running,
-                    createdAt: Date(),
-                    parameters: KeepTalkingActionsActuator.clipped(
-                        KeepTalkingActionsActuator.displayStrings(from: request.call.arguments)),
-                    agentTurnID: request.agentTurnID))
+            if let index = runs.firstIndex(where: { $0.use == use && $0.state == .finished }) {
+                runs[index].begin(call)
+            } else {
+                let taken = Set(runs.filter { $0.use == use }.map(\.slot))
+                var slot = 0
+                while taken.contains(slot) { slot += 1 }
+                runs.append(KeepTalkingActionRun(use: use, slot: slot, state: .running, call: call))
+            }
         }
     }
 
-    /// A call that never got its approval didn't run, so nothing of it stays.
-    func end(_ id: UUID, at date: Date = Date()) {
+    /// A call that never got its approval didn't run, so the run goes back to
+    /// how it was. One that ran beside another joins that one's earlier calls.
+    func end(_ requestID: UUID, at date: Date = Date()) {
         change { runs in
-            guard let index = runs.firstIndex(where: { $0.id == id }) else { return }
-            if runs[index].state == .waitingForApproval {
+            guard let index = runs.firstIndex(where: { $0.call.id == requestID }) else { return }
+            var ended = runs[index]
+            if ended.state == .waitingForApproval {
+                guard let previous = ended.previous else {
+                    runs.remove(at: index)
+                    return
+                }
+                ended = previous
+            } else {
+                ended.state = .finished
+                ended.call.endedAt = date
+            }
+            if let beside = runs.firstIndex(where: { $0.use == ended.use && $0.slot != ended.slot }) {
+                runs[beside].keep([ended.call] + ended.earlier)
                 runs.remove(at: index)
             } else {
-                runs[index].state = .finished
-                runs[index].endedAt = date
+                runs[index] = ended
             }
         }
     }
@@ -44,7 +60,7 @@ public final class KeepTalkingActionRunPool: Sendable {
             let id = UUID(uuidString: call)
         else { return }
         change { runs in
-            guard let index = runs.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = runs.firstIndex(where: { $0.call.id == id }) else { return }
             switch (state, runs[index].state) {
                 case (.pending, .running): runs[index].state = .waitingForApproval
                 case (.fulfilled, .waitingForApproval): runs[index].state = .running
@@ -58,16 +74,8 @@ public final class KeepTalkingActionRunPool: Sendable {
         runs.mutate { runs in
             let before = runs
             body(&runs)
-            Self.prune(&runs, endedBefore: cutoff)
+            runs.removeAll { $0.call.endedAt.map { $0 < cutoff } ?? false }
             return ((), runs != before)
         }
-    }
-
-    private static func prune(_ runs: inout [KeepTalkingActionRun], endedBefore cutoff: Date) {
-        let current = Set(runs.filter { $0.endedAt.map { $0 >= cutoff } ?? true }.map(\.use))
-        let ended = runs.filter { $0.endedAt != nil && current.contains($0.use) }
-        let kept = Set(
-            Dictionary(grouping: ended, by: \.use).values.flatMap { $0.suffix(keepsCalls).map(\.id) })
-        runs.removeAll { $0.endedAt != nil && !kept.contains($0.id) }
     }
 }

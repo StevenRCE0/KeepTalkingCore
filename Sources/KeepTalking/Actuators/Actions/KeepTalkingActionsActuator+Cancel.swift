@@ -23,7 +23,7 @@ extension KeepTalkingActionsActuator {
     /// run was allowed to go on calling the action, it has to ask again.
     @KeepTalkingOperation(.public)
     private static func stopActionRun(_ kt: any KeepTalkingActionContext, _ requestID: UUID) {
-        let run = kt.actionRuns.runs.current.first { $0.id == requestID }
+        let run = kt.actionRuns.runs.current.first { $0.call.id == requestID }
         if let use = run.flatMap(ActionCallStateCoordinator.AgentRunUse.init) {
             kt.actionCallCoordinator.disallow { $0 == use }
         }

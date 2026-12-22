@@ -224,7 +224,7 @@ struct ActionCallActivityTests {
             let running = await withTimeout {
                 while true {
                     if let row = kt.identity.actionRuns.runs.current.first(where: { $0.state == .running }) {
-                        return row.id
+                        return row.call.id
                     }
                     try? await Task.sleep(for: .milliseconds(10))
                 }
@@ -259,14 +259,14 @@ struct ActionCallActivityTests {
         let request = Self.request(["url": .string("https://example.com")])
         pool.begin(request)
         #expect(pool.runs.current.map(\.state) == [.running])
-        #expect(pool.runs.current.first?.parameters == ["url": "https://example.com"])
+        #expect(pool.runs.current.first?.call.parameters == ["url": "https://example.com"])
         pool.follow(Self.card(for: request, .pending))
         #expect(pool.runs.current.map(\.state) == [.waitingForApproval])
         pool.follow(Self.card(for: request, .fulfilled))
         #expect(pool.runs.current.map(\.state) == [.running])
         pool.end(request.id)
         #expect(pool.runs.current.map(\.state) == [.finished])
-        #expect(pool.runs.current.first?.endedAt != nil)
+        #expect(pool.runs.current.first?.call.endedAt != nil)
     }
 
     @Test("a run that never got its approval leaves nothing, and old ones go when the next one starts")
@@ -281,39 +281,95 @@ struct ActionCallActivityTests {
 
         pool.begin(old)
         pool.end(old.id, at: Date().addingTimeInterval(1 - KeepTalkingActionRunPool.keepsEnded))
-        #expect(pool.runs.current.map(\.id) == [old.id])
+        #expect(pool.runs.current.map(\.call.id) == [old.id])
         pool.begin(new)
-        #expect(pool.runs.current.map(\.id) == [old.id, new.id])
+        #expect(pool.runs.current.map(\.call.id) == [old.id, new.id])
         pool.end(old.id, at: Date().addingTimeInterval(-1 - KeepTalkingActionRunPool.keepsEnded))
-        #expect(pool.runs.current.map(\.id) == [new.id])
+        #expect(pool.runs.current.map(\.call.id) == [new.id])
     }
 
-    @Test("a caller's earlier calls of an action stay for as long as its last one, up to a limit")
-    func earlierCallsStay() {
+    private static func again(_ first: KeepTalkingActionCallRequest, page: Int) -> KeepTalkingActionCallRequest {
+        KeepTalkingActionCallRequest(
+            contextID: first.contextID, callerNodeID: first.callerNodeID, targetNodeID: first.targetNodeID,
+            call: KeepTalkingActionCall(action: first.call.action, arguments: ["page": .string(String(page))]))
+    }
+
+    private static func pages(_ run: KeepTalkingActionRun?) -> [String?] {
+        run.map { ([$0.call] + $0.earlier).map { $0.parameters["page"] } } ?? []
+    }
+
+    @Test("a caller's next call of an action amends its run, which keeps its place and the calls before")
+    func nextCallAmendsItsRun() throws {
+        let pool = KeepTalkingActionRunPool()
+        let (first, other) = (Self.request(["page": .string("1")]), Self.request())
+        pool.begin(first)
+        pool.begin(other)
+        let ids = pool.runs.current.map(\.id)
+        pool.end(first.id)
+        let second = Self.again(first, page: 2)
+        pool.begin(second)
+        #expect(pool.runs.current.map(\.id) == ids)
+        #expect(pool.runs.current.map(\.state) == [.running, .running])
+        #expect(Self.pages(pool.runs.current.first) == ["2", "1"])
+        #expect(Self.pages(pool.runs.current.first?.previous) == ["1"])
+
+        pool.follow(Self.card(for: second, .pending))
+        pool.follow(Self.card(for: second, .rejected))
+        pool.end(second.id)
+        #expect(pool.runs.current.map(\.id) == ids, "a refused call leaves the run as it was")
+        #expect(pool.runs.current.first?.state == .finished)
+        #expect(Self.pages(pool.runs.current.first) == ["1"])
+
+        let limit = KeepTalkingActionRun.keepsEarlier
+        for page in 2...limit + 5 {
+            let next = Self.again(first, page: page)
+            pool.begin(next)
+            pool.end(next.id)
+        }
+        #expect(pool.runs.current.map(\.id) == ids)
+        #expect(pool.runs.current.first?.earlier.count == limit)
+    }
+
+    @Test("calls of one use side by side have a run each, and the last one left keeps them all")
+    func callsSideBySide() {
         let pool = KeepTalkingActionRunPool()
         let first = Self.request(["page": .string("1")])
-        func again(_ page: Int) -> KeepTalkingActionCallRequest {
-            KeepTalkingActionCallRequest(
-                contextID: first.contextID, callerNodeID: first.callerNodeID, targetNodeID: first.targetNodeID,
-                call: KeepTalkingActionCall(
-                    action: first.call.action, arguments: ["page": .string(String(page))]))
-        }
-        let longAgo = Date().addingTimeInterval(-1 - KeepTalkingActionRunPool.keepsEnded)
+        let (second, third) = (Self.again(first, page: 2), Self.again(first, page: 3))
         pool.begin(first)
-        let second = again(2)
         pool.begin(second)
-        pool.end(first.id, at: longAgo)
-        #expect(pool.runs.current.map(\.parameters) == [["page": "1"], ["page": "2"]])
-        pool.end(second.id, at: longAgo)
-        #expect(pool.runs.current.isEmpty)
+        #expect(pool.runs.current.map(\.slot) == [0, 1])
+        pool.end(first.id)
+        #expect(pool.runs.current.map(\.slot) == [1])
+        #expect(Self.pages(pool.runs.current.first) == ["2", "1"])
+        pool.end(second.id)
+        pool.begin(third)
+        #expect(pool.runs.current.map(\.slot) == [1])
+        #expect(Self.pages(pool.runs.current.first) == ["3", "2", "1"])
+    }
 
-        let limit = KeepTalkingActionRunPool.keepsCalls
-        let many = (1...limit + 5).map(again)
-        for request in many {
-            pool.begin(request)
-            pool.end(request.id)
-        }
-        #expect(pool.runs.current.map(\.id) == many.suffix(limit).map(\.id))
+    @Test("a call in both lists is listed once, as this device has it")
+    func mergingReportedRuns() {
+        let (here, there) = (KeepTalkingActionRunPool(), KeepTalkingActionRunPool())
+        let first = Self.request(["page": .string("1")])
+        for pool in [here, there] { pool.begin(first) }
+        here.end(first.id)
+        #expect(here.runs.current.merging(there.runs.current) == here.runs.current)
+
+        let second = Self.again(first, page: 2)
+        there.end(first.id)
+        here.begin(second)
+        #expect(here.runs.current.merging(there.runs.current) == here.runs.current)
+        here.end(second.id)
+
+        let resumed = Self.again(first, page: 3)
+        there.begin(resumed)
+        #expect(here.runs.current.merging(there.runs.current) == there.runs.current)
+        here.begin(Self.again(first, page: 4))
+        #expect(here.runs.current.merging(there.runs.current).map(\.slot) == [0, 1])
+
+        let others = KeepTalkingActionRunPool()
+        others.begin(Self.request())
+        #expect(here.runs.current.merging(others.runs.current) == here.runs.current + others.runs.current)
     }
 
     @Test("outgoing remote activity ends when delivery fails")

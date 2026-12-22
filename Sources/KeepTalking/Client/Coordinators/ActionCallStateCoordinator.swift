@@ -57,9 +57,9 @@ final class ActionCallStateCoordinator: Sendable {
         }
 
         init?(_ run: KeepTalkingActionRun) {
-            guard let agentTurnID = run.agentTurnID else { return nil }
-            (contextID, caller) = (run.contextID, run.callerNodeID)
-            (action, self.agentTurnID) = (run.actionID, agentTurnID)
+            guard let agentTurnID = run.call.agentTurnID else { return nil }
+            (contextID, caller) = (run.call.contextID, run.use.callerNodeID)
+            (action, self.agentTurnID) = (run.use.actionID, agentTurnID)
         }
     }
 
