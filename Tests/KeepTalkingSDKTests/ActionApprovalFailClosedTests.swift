@@ -138,7 +138,7 @@ struct ActionApprovalFailClosedTests {
     func allowedRunSkipsCard() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
         let run = UUID()
-        #expect(!isRefused(try await call(inRun(fixture, run), with: .thisRun)))
+        #expect(!isRefused(try await call(inRun(fixture, run), with: .approve)))
         #expect(!isRefused(await callUnattended(inRun(fixture, run))))
         #expect(try await pendingCards(in: fixture).isEmpty)
 
@@ -153,9 +153,9 @@ struct ActionApprovalFailClosedTests {
     func onceAllowsNothingLater() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
         let run = inRun(fixture, UUID())
-        _ = try await call(run, with: .once)
+        _ = try await call(run, with: .approveStep)
         #expect(!fixture.client.actionCallCoordinator.isAllowed(run.request))
-        _ = try await call(inRun(fixture, nil), with: .thisRun)
+        _ = try await call(inRun(fixture, nil), with: .approve)
         #expect(!fixture.client.actionCallCoordinator.isAllowed(inRun(fixture, nil).request))
     }
 
@@ -163,7 +163,7 @@ struct ActionApprovalFailClosedTests {
     func allowedRunStillNeedsGrant() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
         let run = inRun(fixture, UUID())
-        _ = try await call(run, with: .thisRun)
+        _ = try await call(run, with: .approve)
         try await KeepTalkingNodeRelationActionRelation.query(on: fixture.client.localStore.database).delete()
         #expect(await callUnattended(run).outcome == .refused(.revoked))
     }
@@ -233,7 +233,7 @@ struct ActionApprovalFailClosedTests {
     @Test("an approved card lets the call past the approval gate")
     func approvedCardPassesGate() async throws {
         let fixture = try await makeRemoteFixture(blockingAuthorisation: true)
-        let result = try await call(fixture, with: .once)
+        let result = try await call(fixture, with: .approveStep)
         #expect(result.outcome.refusal == nil)
     }
 
@@ -256,7 +256,7 @@ struct ActionApprovalFailClosedTests {
         )
         await withKeepTalkingClient(fixture.client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
-                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(kt)
+                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .approveStep)(kt)
             }
         }
     }
@@ -284,7 +284,7 @@ struct ActionApprovalFailClosedTests {
                 for _ in 0..<2 {
                     group.addTask {
                         try? await withKeepTalkingClient(fixture.client) { kt in
-                            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(kt)
+                            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .approveStep)(kt)
                         }
                     }
                 }
@@ -322,7 +322,7 @@ struct ActionApprovalFailClosedTests {
         let cardID = try card.requireID()
         await withKeepTalkingClient(fixture.client) { kt in
             await #expect(throws: KeepTalkingClientError.self) {
-                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(kt)
+                try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .approveStep)(kt)
             }
         }
         let stored = try await KeepTalkingContextMessage.find(cardID, on: fixture.client.localStore.database)

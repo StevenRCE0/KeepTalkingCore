@@ -2,9 +2,10 @@ import Foundation
 
 public enum KeepTalkingApprovalAnswer: String, Codable, Sendable {
     case deny
-    case once
-    /// Approves the caller's later calls of the action in the same agent run too.
-    case thisRun
+    /// Covers the caller's later calls of the action in the same agent run too.
+    case approve
+    /// Covers this one call.
+    case approveStep
 
     public var approves: Bool { self != .deny }
 

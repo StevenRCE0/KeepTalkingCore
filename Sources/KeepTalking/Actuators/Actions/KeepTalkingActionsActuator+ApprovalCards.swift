@@ -127,14 +127,14 @@ extension KeepTalkingActionsActuator {
                 state: answer.cardState,
                 decidedBy: decidedBy ?? kt.config.node
             )
-            if answer == .thisRun, let use = approval?.use { allowRun(kt, use, decidedBy: decidedBy) }
+            if answer == .approve, let use = approval?.use { allowRun(kt, use, decidedBy: decidedBy) }
             return
         }
 
         if answer.approves {
             try await KeepTalkingOrchestrationActuator.fulfilAgentTurnContinuation(
                 continuationMessageID: cardID,
-                allowingRun: answer == .thisRun
+                allowingRun: answer == .approve
             )(kt)
         } else {
             guard let requestID = UUID(uuidString: toolCallID) else {

@@ -1144,7 +1144,8 @@ struct PeerClientTests {
         let parameters = try await alice.client.approvalParameters(card: card, contextID: contextID, on: bob.id)
         #expect(parameters["url"] == "https://example.com")
 
-        try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .once), on: bob.id)
+        try await alice.client.mutate(
+            .answerApproval(card: card, contextID: contextID, answer: .approveStep), on: bob.id)
         let result = try await call.value
         #expect(!result.isError, "\(result.outcome.reason ?? "")")
         #expect(result.content == [.text(text: "opened", annotations: nil, _meta: nil)])
@@ -1156,7 +1157,8 @@ struct PeerClientTests {
         #expect(settled.state == .fulfilled)
         #expect(settled.decidedBy == alice.id)
 
-        try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .once), on: bob.id)
+        try await alice.client.mutate(
+            .answerApproval(card: card, contextID: contextID, answer: .approveStep), on: bob.id)
         await #expect(throws: KeepTalkingPeerClientError.self) {
             try await alice.client.mutate(.answerApproval(card: card, contextID: contextID, answer: .deny), on: bob.id)
         }
@@ -1264,7 +1266,8 @@ struct PeerClientTests {
         let target = KeepTalkingApprovalTarget(card: ask.card, contextID: contextID, hostNodeID: bob.id)
         #expect(KeepTalkingApprovalTarget(userInfo: target.userInfo) == target)
 
-        try await carol.client.mutate(.answerApproval(card: ask.card, contextID: contextID, answer: .once), on: bob.id)
+        try await carol.client.mutate(
+            .answerApproval(card: ask.card, contextID: contextID, answer: .approveStep), on: bob.id)
         let result = try await call.value
         #expect(!result.isError, "\(result.outcome.reason ?? "")")
 
@@ -1435,7 +1438,9 @@ struct PeerClientTests {
             identity: bob.executor.identity
         )
         try await host.activate(on: room)
-        let answering = Task { try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .once)(host) }
+        let answering = Task {
+            try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .approveStep)(host)
+        }
         let approved = try await Self.eventually {
             room.current?.envelopes.contains { envelope in
                 guard let message = envelope as? KeepTalkingContextMessage, message.id == cardID,
@@ -1590,7 +1595,8 @@ struct PeerClientTests {
         try await returned.start()
 
         do {
-            try await alice.client.mutate(.answerApproval(card: UUID(), contextID: UUID(), answer: .once), on: bob.id)
+            try await alice.client.mutate(
+                .answerApproval(card: UUID(), contextID: UUID(), answer: .approveStep), on: bob.id)
             Issue.record("answered a card that doesn't exist")
         } catch KeepTalkingPeerClientError.remoteActionRefused {
         }
@@ -1612,7 +1618,8 @@ struct PeerClientTests {
 
         await sfu.changeNetwork()
         do {
-            try await alice.client.mutate(.answerApproval(card: UUID(), contextID: UUID(), answer: .once), on: bob.id)
+            try await alice.client.mutate(
+                .answerApproval(card: UUID(), contextID: UUID(), answer: .approveStep), on: bob.id)
             Issue.record("answered a card that doesn't exist")
         } catch KeepTalkingPeerClientError.remoteActionRefused {
         }
@@ -1633,7 +1640,8 @@ struct PeerClientTests {
 
         let started = ContinuousClock.now
         do {
-            try await alice.client.mutate(.answerApproval(card: UUID(), contextID: UUID(), answer: .once), on: bob.id)
+            try await alice.client.mutate(
+                .answerApproval(card: UUID(), contextID: UUID(), answer: .approveStep), on: bob.id)
             Issue.record("answered an offline host")
         } catch KeepTalkingPeerClientError.hostOffline(let host) {
             #expect(host == bob.id)
