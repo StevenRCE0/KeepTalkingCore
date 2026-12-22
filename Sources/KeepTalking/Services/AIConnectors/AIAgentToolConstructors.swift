@@ -774,17 +774,15 @@ extension KeepTalkingOrchestrationActuator {
                                 + "."
                         ),
                     ]),
-                    "granularity": .object([
-                        "type": .string("string"),
-                        "enum": .array([
-                            .string("selection"),
-                            .string("viewport"),
-                            .string("full"),
-                        ]),
-                        "description": .string("How much of the workspace to read."),
+                    "around": .object([
+                        "type": .string("array"),
+                        "items": .object(["type": .string("string")]),
+                        "description": .string(
+                            "Element ids to read outwards from, nearest first. Omit to start from the selection and the view."
+                        ),
                     ]),
                 ]),
-                "required": .array([.string("schema"), .string("granularity")]),
+                "required": .array([.string("schema")]),
                 "additionalProperties": .bool(false),
             ]
         )

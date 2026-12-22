@@ -3,12 +3,11 @@ import Foundation
 
 extension KeepTalkingWorkspaceActuator {
     @KeepTalkingOperation
-    private static func workspaceTools(_ kt: KeepTalkingClient) -> [KeepTalkingActionToolDefinition] {
-        let (live, cachedManifests) = kt.workspaceStore.manifestsAndCached()
-        let known = live + cachedManifests
-        guard !known.isEmpty else { return [] }
-        var tools = [KeepTalkingOrchestrationActuator.makeWorkspaceSnapshotTool(manifests: known)]
-        let writable = live.filter { !$0.mutations.isEmpty }
+    private static func workspaceTools(_ kt: KeepTalkingClient) async -> [KeepTalkingActionToolDefinition] {
+        let manifests = await workspaceProviders()(kt).map(\.manifest)
+        guard !manifests.isEmpty else { return [] }
+        var tools = [KeepTalkingOrchestrationActuator.makeWorkspaceSnapshotTool(manifests: manifests)]
+        let writable = manifests.filter { !$0.mutations.isEmpty }
         if !writable.isEmpty {
             tools.append(KeepTalkingOrchestrationActuator.makeWorkspaceMutateTool(manifests: writable))
         }
@@ -19,8 +18,11 @@ extension KeepTalkingWorkspaceActuator {
     private static func workspaceProvider(
         _ kt: KeepTalkingClient,
         schema: String?
-    ) -> (any KeepTalkingWorkspaceProviding)? {
-        kt.workspaceStore.provider(schema: schema)
+    ) async -> (any KeepTalkingWorkspaceProviding)? {
+        let providers = await workspaceProviders()(kt)
+        guard let schema else { return providers.count == 1 ? providers.first : nil }
+
+        return providers.first { $0.manifest.schema == schema }
     }
 
     @KeepTalkingOperation(.public)
@@ -252,27 +254,17 @@ extension KeepTalkingWorkspaceActuator {
     ) async -> String {
         let args = (try? KeepTalkingOrchestrationActuator.decodeToolArguments(rawArguments)) ?? [:]
         let schema = args["schema"]?.stringValue
-        let granularity =
-            KeepTalkingWorkspaceGranularity(rawValue: args["granularity"]?.stringValue ?? "") ?? .full
-        guard let provider = workspaceProvider(kt, schema: schema) else {
-            if let schema,
-                let cached = kt.workspaceStore.cachedLift(schema: schema)
-            {
-                return workspaceSnapshotPayload(
-                    cached.manifest,
-                    cached.snapshot,
-                    note: "from the last lift; no page is open"
-                )
-            }
-
+        let around = (args["around"]?.arrayValue ?? []).compactMap(\.stringValue)
+        guard let provider = await workspaceProvider(kt, schema: schema) else {
             return toolError(
                 KeepTalkingWorkspaceError.noWorkspace(schema: schema).localizedDescription
             )
         }
         do {
-            let snapshot = try await provider.snapshot(granularity: granularity)
+            let snapshot = try await provider.snapshot(
+                .init(around: around, tokenBudget: KeepTalkingWorkspacePromptPolicy.default.totalTokenBudget))
 
-            return workspaceSnapshotPayload(provider.manifest, snapshot, note: nil)
+            return workspaceSnapshotPayload(provider.manifest, snapshot)
         } catch {
             return toolError("could not read \(provider.manifest.schema): \(error.localizedDescription)")
         }
@@ -292,7 +284,7 @@ extension KeepTalkingWorkspaceActuator {
             )
         }
         let schema = args["schema"] as? String
-        guard let provider = workspaceProvider(kt, schema: schema) else {
+        guard let provider = await workspaceProvider(kt, schema: schema) else {
             return toolError(
                 KeepTalkingWorkspaceError.noWorkspace(schema: schema).localizedDescription
             )
@@ -347,24 +339,16 @@ extension KeepTalkingWorkspaceActuator {
 
     private static func workspaceSnapshotPayload(
         _ manifest: KeepTalkingWorkspaceManifest,
-        _ snapshot: KeepTalkingWorkspaceSnapshot,
-        note: String?
+        _ snapshot: KeepTalkingWorkspaceSnapshot
     ) -> String {
-        var object: [String: Any] = [
+        let object: [String: Any] = [
             "ok": true,
             "schema": manifest.schema,
             "title": manifest.title,
-            "granularity": snapshot.granularity.rawValue,
-            "stats": [
-                "totalElements": snapshot.stats.totalElements,
-                "visibleElements": snapshot.stats.visibleElements,
-                "selectedElements": snapshot.stats.selectedElements,
-                "groups": snapshot.stats.groups,
-                "connections": snapshot.stats.connections,
-            ],
-            "text": snapshot.liftedText,
+            "stats": snapshot.stats.summaryLine,
+            "note": snapshot.freshnessLine,
+            "text": snapshot.text,
         ]
-        if let note { object["note"] = note }
         let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)
     }

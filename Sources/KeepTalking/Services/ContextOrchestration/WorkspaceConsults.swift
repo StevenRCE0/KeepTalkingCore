@@ -23,12 +23,12 @@ extension ThreadConsultBrief {
     }
 
     static let workspaceSystemPrompt = """
-        You read one shared workspace of a group conversation — a canvas, board or document rendered as text: elements as id — [label], the links between them, groups, what is visible and selected — for what the reply to the user's latest message needs. You never reply to the user and never call tools.
+        You read one shared workspace of a group conversation — a canvas, board or document rendered as text: elements with their ids, places and text, the connections between them, groups, and what is in view and selected — for what the reply to the user's latest message needs. You never reply to the user and never call tools.
         Quote labels, ids, numbers and names exactly as written.
         """
 
     static let workspaceCharter = """
-        Consultation — not the reply to the user. The workspace above is what everyone in the conversation sees right now. Report everything in it the reply to the user's latest message (just above) needs: the elements it concerns, how they connect, what is selected or visible, counts, and anything missing or inconsistent the message asks about. Use the recent conversation above it only to understand what the message refers to.
+        Consultation — not the reply to the user. Report everything in it the reply to the user's latest message (just above) needs: the elements it concerns, how they connect, what is selected or visible, counts, and anything missing or inconsistent the message asks about. Use the recent conversation above it only to understand what the message refers to.
         Reply with ONLY a JSON object:
         {"relevant": true, "facts": ["…"], "elements": ["<element id>"]}
         - relevant: false when nothing in the workspace bears on the message; facts may then be empty.
@@ -49,7 +49,7 @@ extension KeepTalkingOrchestrationActuator {
         guard !sections.isEmpty else { return [] }
         let consulted: [Bool] = sections.map {
             strategy.layout == .orchestrated && strategy.consultsWorkspaces
-                && AIMessage.approximateTokens($0.snapshot.liftedText)
+                && AIMessage.approximateTokens($0.snapshot.text)
                     >= strategy.workspaceConsultMinimumTokens
         }
         var findings = sections.map { WorkspaceConsultFinding(section: $0) }
@@ -83,7 +83,7 @@ extension KeepTalkingOrchestrationActuator {
         configuration.telemetry?.label = "workspace · \(section.manifest.title)"
         do {
             let turn = try await consultant.connector.completeTurn(
-                messages: brief.messages(prefix: section.snapshot.liftedText),
+                messages: brief.messages(prefix: section.snapshot.text),
                 tools: [],
                 model: consultant.model,
                 toolChoice: nil,
@@ -128,7 +128,7 @@ extension KeepTalkingOrchestrationActuator {
         var lines = [
             "§ Workspace: \(manifest.title)",
             "Kind: \(manifest.kind.rawValue). Schema: \(manifest.schema). Stats: \(section.snapshot.stats.summaryLine).",
-            "A consultant read the whole workspace as it is right now against this message; below is what the reply needs from it. For more of it, call \(snapshotTool) with schema \"\(manifest.schema)\" and a granularity. \(writing)",
+            "\(section.snapshot.freshnessLine) A consultant read it against this message; below is what the reply needs from it. For more of it, call \(snapshotTool) with schema \"\(manifest.schema)\", and `around` with the ids of elements to read closely. \(writing)",
         ]
         if finding.relevant, !finding.facts.isEmpty {
             lines.append(contentsOf: finding.facts.map { "- \($0)" })

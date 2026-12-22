@@ -175,7 +175,7 @@ public enum KeepTalkingOrchestrationActuator {
             "[ai] catalog has \(runtimeCatalog.catalog.definitions.count) tool proxy definition(s)"
         )
 
-        let allTools = registeredTools(
+        let allTools = await registeredTools(
             runtimeCatalog: runtimeCatalog,
             supportsToolCalling: modelTakesTools
         )(kt)

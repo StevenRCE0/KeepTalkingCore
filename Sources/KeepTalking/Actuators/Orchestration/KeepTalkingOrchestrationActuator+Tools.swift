@@ -43,7 +43,7 @@ extension KeepTalkingOrchestrationActuator {
         _ kt: KeepTalkingClient,
         runtimeCatalog: KeepTalkingActionRuntimeCatalog,
         supportsToolCalling: Bool
-    ) -> [KeepTalkingActionToolDefinition] {
+    ) async -> [KeepTalkingActionToolDefinition] {
         let policy = BuiltInToolPolicy(
             kt,
             runtimeCatalog: runtimeCatalog,
@@ -51,13 +51,13 @@ extension KeepTalkingOrchestrationActuator {
         )
         return registeredTools(
             policy: policy,
-            workspaceTools: { KeepTalkingWorkspaceActuator.workspaceTools()(kt) }
+            workspaceTools: await KeepTalkingWorkspaceActuator.workspaceTools()(kt)
         )
     }
 
     static func registeredTools(
         policy: BuiltInToolPolicy,
-        workspaceTools: () -> [KeepTalkingActionToolDefinition] = { [] }
+        workspaceTools: [KeepTalkingActionToolDefinition] = []
     ) -> [KeepTalkingActionToolDefinition] {
         guard policy.supportsToolCalling else {
             return []
@@ -73,7 +73,7 @@ extension KeepTalkingOrchestrationActuator {
         if policy.pluginResourcesEnabled {
             tools.append(makePluginResourcesTool())
         }
-        tools.append(contentsOf: workspaceTools())
+        tools.append(contentsOf: workspaceTools)
         return tools
     }
 

@@ -212,6 +212,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         var linkPreviewFetcher: (any KeepTalkingLinkPreviewFetching)?
         var agentConfigurationProvider: AgentConfigurationProvider?
         var jsRuntime: (any KeepTalkingJSRuntime)?
+        var workspaceSource: WorkspaceSource?
 
         var semanticSearchGeneration: UInt64 = 0
         var acpAuthGeneration: UInt64 = 0
@@ -253,8 +254,10 @@ public final class KeepTalkingClient: @unchecked Sendable {
     var jsRuntime: (any KeepTalkingJSRuntime)? {
         handlers.withLockedValue { $0.jsRuntime }
     }
+    var workspaceSource: WorkspaceSource? {
+        handlers.withLockedValue { $0.workspaceSource }
+    }
 
-    let workspaceStore = WorkspaceStateStore()
     private let backgroundTasks = NIOLockedValueBox<[UUID: Task<Void, Never>]>([:])
 
     // MARK: Context Sync properties
@@ -350,8 +353,12 @@ public final class KeepTalkingClient: @unchecked Sendable {
         (conversations?.onlineNodeIDs(in: contextID) ?? []).union([config.node])
     }
 
-    public func setWorkspaceProviders(_ providers: [any KeepTalkingWorkspaceProviding]) {
-        workspaceStore.setProviders(providers)
+    /// What reads and changes one of the conversation's workspaces right now; nil keeps it from the AI.
+    public typealias WorkspaceSource =
+        @Sendable (KeepTalkingContextWorkspaceRecord) async -> (any KeepTalkingWorkspaceProviding)?
+
+    public func setWorkspaceSource(_ source: WorkspaceSource?) {
+        handlers.withLockedValue { $0.workspaceSource = source }
     }
 
     public func setActionCreationHandler(

@@ -250,7 +250,7 @@ public enum AIPromptPresets {
             "Create or update a side note in the current context. Key identifies the topic; writing to an existing key replaces it. Active notes are shown at the top of every turn. Use to track plans, open questions, or state that must survive across turns."
 
         public static let workspaceSnapshot =
-            "Read a workspace of this context at a granularity: `selection` (what is selected plus its neighbours), `viewport` (what people currently see) or `full` (everything). The turn already carries one snapshot; call this for more detail or after a change. Returns the workspace's compact text and stats."
+            "Read a workspace of this context: its elements with ids, positions, sizes and text, and the connections between them. The turn already carries one snapshot; call this after a change, or with `around` to read outwards from elements the snapshot left out or cut short."
 
         public static let archiveSideNote =
             "Archive a side note by key. Archived notes no longer appear in future turns. Use when a topic is fully resolved."
@@ -546,10 +546,10 @@ extension OrchestrationPromptFactor {
                     : "To change it, call \(mutateTool) with mutations in its own schema (the tool text says how); people see your edits at once."
                 return """
                     § Workspace: \(section.manifest.title)
-                    Kind: \(section.manifest.kind.rawValue). Schema: \(section.manifest.schema). Granularity: \(section.snapshot.granularity.rawValue).
+                    Kind: \(section.manifest.kind.rawValue). Schema: \(section.manifest.schema).
                     Stats: \(section.snapshot.stats.summaryLine).
-                    This is a live view of the workspace as it is right now, not history; it is rebuilt every turn. For more of it, call \(snapshotTool) with schema "\(section.manifest.schema)" and a granularity. \(writing)
-                    \(section.snapshot.liftedText)
+                    \(section.snapshot.freshnessLine) For more of it, call \(snapshotTool) with schema "\(section.manifest.schema)", and `around` with the ids of elements to read closely. \(writing)
+                    \(section.snapshot.text)
                     """
 
             case .conversationContext(let transcript, let scope):

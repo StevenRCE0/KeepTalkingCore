@@ -3,23 +3,17 @@ import Foundation
 
 /// Live collaborative workspaces, stages, deltas, viewports, resources, and AI workspace tools.
 public enum KeepTalkingWorkspaceActuator {
-    // MARK: - Lifted state
+    // MARK: - Snapshots
 
-    @KeepTalkingOperation(.public)
-    private static func recordWorkspaceLift(
-        _ kt: KeepTalkingClient,
-        manifest: KeepTalkingWorkspaceManifest,
-        snapshot: KeepTalkingWorkspaceSnapshot
-    ) {
-        kt.workspaceStore.recordLift(manifest: manifest, snapshot: snapshot)
-    }
+    @KeepTalkingOperation
+    private static func workspaceProviders(_ kt: KeepTalkingClient) async -> [any KeepTalkingWorkspaceProviding] {
+        guard let source = kt.workspaceSource, let records = try? await contextWorkspaces()(kt) else { return [] }
+        var providers: [any KeepTalkingWorkspaceProviding] = []
+        for record in records.sorted(by: { $0.schema < $1.schema }) {
+            if let provider = await source(record) { providers.append(provider) }
+        }
 
-    @KeepTalkingOperation(.public)
-    private static func forgetWorkspaceLift(
-        _ kt: KeepTalkingClient,
-        schema: String
-    ) {
-        kt.workspaceStore.forgetLift(schema: schema)
+        return providers
     }
 
     @KeepTalkingOperation
@@ -27,30 +21,18 @@ public enum KeepTalkingWorkspaceActuator {
         _ kt: KeepTalkingClient,
         policy: KeepTalkingWorkspacePromptPolicy = .default
     ) async -> [KeepTalkingWorkspaceSection] {
-        let (providers, cached) = kt.workspaceStore.providersAndUncachedLifts()
-        guard !providers.isEmpty || !cached.isEmpty else { return [] }
-        let budget = policy.perProviderBudget(providerCount: providers.count + cached.count)
-
+        let providers = await workspaceProviders()(kt)
+        let request = KeepTalkingWorkspaceSnapshotRequest(
+            tokenBudget: policy.perProviderBudget(providerCount: providers.count))
         var sections: [KeepTalkingWorkspaceSection] = []
-
         for provider in providers {
-            let manifest = provider.manifest
-            var chosen: KeepTalkingWorkspaceSnapshot?
-            for granularity in manifest.granularities.sorted(by: >) {
-                guard let snapshot = try? await provider.snapshot(granularity: granularity) else {
-                    continue
-                }
-                chosen = snapshot
-                if AIMessage.approximateTokens(snapshot.liftedText) <= budget { break }
+            do {
+                sections.append(.init(manifest: provider.manifest, snapshot: try await provider.snapshot(request)))
+            } catch {
+                kt.onLog?(
+                    "[workspace] no snapshot of \(provider.manifest.schema) this turn: \(error.localizedDescription)")
             }
-            guard let chosen else {
-                kt.onLog?("[workspace] \(manifest.title) (\(manifest.schema)) gave no snapshot this turn")
-                continue
-            }
-            sections.append(KeepTalkingWorkspaceSection(manifest: manifest, snapshot: chosen))
         }
-
-        sections += cached.values.sorted { $0.manifest.schema < $1.manifest.schema }
 
         return sections
     }

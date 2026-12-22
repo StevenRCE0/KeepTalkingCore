@@ -9,64 +9,67 @@ public enum KeepTalkingWorkspaceKind: String, Codable, Sendable, Equatable {
     case custom
 }
 
-public enum KeepTalkingWorkspaceGranularity: String, Codable, Sendable, Comparable, CaseIterable {
-    case selection
-    case viewport
-    case full
+public struct KeepTalkingWorkspaceSnapshotRequest: Codable, Sendable, Equatable {
+    public var around: [String]
+    public var tokenBudget: Int
 
-    private var rank: Int {
-        switch self {
-            case .selection: return 0
-            case .viewport: return 1
-            case .full: return 2
-        }
+    public init(around: [String] = [], tokenBudget: Int) {
+        self.around = around
+        self.tokenBudget = tokenBudget
     }
-
-    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
 }
 
 public struct KeepTalkingWorkspaceStats: Codable, Sendable, Equatable {
-    public var totalElements: Int
-    public var visibleElements: Int
-    public var selectedElements: Int
-    public var groups: Int
-    public var connections: Int
+    public var totalElements = 0
+    public var groups = 0
+    public var connections = 0
+    public var omittedElements = 0
+    public var visibleElements: Int?
+    public var selectedElements: Int?
 
     public init(
         totalElements: Int = 0,
-        visibleElements: Int = 0,
-        selectedElements: Int = 0,
         groups: Int = 0,
-        connections: Int = 0
+        connections: Int = 0,
+        omittedElements: Int = 0,
+        visibleElements: Int? = nil,
+        selectedElements: Int? = nil
     ) {
         self.totalElements = totalElements
-        self.visibleElements = visibleElements
-        self.selectedElements = selectedElements
         self.groups = groups
         self.connections = connections
+        self.omittedElements = omittedElements
+        self.visibleElements = visibleElements
+        self.selectedElements = selectedElements
     }
 
     public var summaryLine: String {
-        "\(totalElements) elements, \(visibleElements) visible, \(selectedElements) selected, \(groups) groups, \(connections) connections"
+        var parts = ["\(totalElements) elements", "\(groups) groups", "\(connections) connections"]
+        if let visibleElements { parts.append("\(visibleElements) visible") }
+        if let selectedElements { parts.append("\(selectedElements) selected") }
+        if omittedElements > 0 { parts.append("\(omittedElements) left out of this snapshot") }
+        return parts.joined(separator: ", ")
     }
 }
 
 public struct KeepTalkingWorkspaceSnapshot: Codable, Sendable, Equatable {
-    public var granularity: KeepTalkingWorkspaceGranularity
-    public var timestamp: Date
     public var stats: KeepTalkingWorkspaceStats
-    public var liftedText: String
+    public var text: String
+    /// When the state it was read from was saved; nil when it was read from an open page.
+    public var savedAt: Date?
 
-    public init(
-        granularity: KeepTalkingWorkspaceGranularity,
-        timestamp: Date = Date(),
-        stats: KeepTalkingWorkspaceStats,
-        liftedText: String
-    ) {
-        self.granularity = granularity
-        self.timestamp = timestamp
+    public init(stats: KeepTalkingWorkspaceStats, text: String, savedAt: Date? = nil) {
         self.stats = stats
-        self.liftedText = liftedText
+        self.text = text
+        self.savedAt = savedAt
+    }
+
+    var freshnessLine: String {
+        guard let savedAt else {
+            return "This is the workspace as it is right now, not history; it is read again every turn."
+        }
+        return
+            "The workspace is not open on this device: this is its state as last saved here, at \(savedAt.formatted(.iso8601))."
     }
 }
 
@@ -74,7 +77,6 @@ public struct KeepTalkingWorkspaceManifest: Codable, Sendable, Equatable {
     public var title: String
     public var kind: KeepTalkingWorkspaceKind
     public var schema: String
-    public var granularities: [KeepTalkingWorkspaceGranularity]
     public var mutations: [String]
     public var mutationGuide: String?
 
@@ -82,14 +84,12 @@ public struct KeepTalkingWorkspaceManifest: Codable, Sendable, Equatable {
         title: String,
         kind: KeepTalkingWorkspaceKind,
         schema: String,
-        granularities: [KeepTalkingWorkspaceGranularity],
         mutations: [String] = [],
         mutationGuide: String? = nil
     ) {
         self.title = title
         self.kind = kind
         self.schema = schema
-        self.granularities = granularities
         self.mutations = mutations
         self.mutationGuide = mutationGuide
     }
@@ -117,6 +117,7 @@ public struct KeepTalkingWorkspaceMutationResult: Codable, Sendable, Equatable {
 
 public enum KeepTalkingWorkspaceError: Error, LocalizedError {
     case readOnly(schema: String)
+    case nothingSaved(schema: String)
     case noWorkspace(schema: String?)
     case resourceNotFound(String)
     case resourceNotReady(String)
@@ -125,8 +126,10 @@ public enum KeepTalkingWorkspaceError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
             case .readOnly(let schema): return "The \(schema) workspace accepts no mutations."
+            case .nothingSaved(let schema):
+                return "Nothing of the \(schema) workspace is saved on this device yet."
             case .noWorkspace(let schema):
-                return schema.map { "No open workspace with schema \($0)." } ?? "No open workspace."
+                return schema.map { "No workspace with schema \($0)." } ?? "Name one workspace by its schema."
             case .resourceNotFound(let handle): return "No attachment \(handle) in this context."
             case .resourceNotReady(let handle): return "Attachment \(handle) has not arrived on this node yet."
             case .resourceUnsupported(let handle, let mimeType):
@@ -159,7 +162,7 @@ public struct KeepTalkingWorkspaceSection: Sendable, Equatable {
 
 public protocol KeepTalkingWorkspaceProviding: Sendable {
     var manifest: KeepTalkingWorkspaceManifest { get }
-    func snapshot(granularity: KeepTalkingWorkspaceGranularity) async throws -> KeepTalkingWorkspaceSnapshot
+    func snapshot(_ request: KeepTalkingWorkspaceSnapshotRequest) async throws -> KeepTalkingWorkspaceSnapshot
     func applyMutations(_ mutations: [KeepTalkingWorkspaceMutation]) async throws -> KeepTalkingWorkspaceMutationResult
 }
 
