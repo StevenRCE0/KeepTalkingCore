@@ -208,4 +208,46 @@ struct VoiceSessionTests {
             client.deactivate()
         }
     }
+
+    @Test("the stale sweep leaves the call this device is on alone, and seals it once left")
+    func staleSweepSkipsTheLiveCall() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let node = KeepTalkingNode(id: UUID())
+        let context = KeepTalkingContext(id: Self.contextID)
+        try await node.save(on: store.database)
+        try await context.save(on: store.database)
+        let client = KeepTalkingClient(
+            config: KeepTalkingConfig(contextID: Self.contextID, node: try node.requireID()),
+            identity: KeepTalkingIdentity(node: try node.requireID(), localStore: store)
+        )
+        await client.awaitStartupWork()
+
+        try await withKeepTalkingClient(client) { kt in
+            let session = try await KeepTalkingVoiceActuator.makeVoiceSession()(kt)
+            try await session.start()
+            let live = session.sessionID
+            let abandoned = UUID()
+            for sessionID in [live, abandoned] {
+                try await KeepTalkingVoiceActuator.appendVoiceTranscriptLine(
+                    sessionID: sessionID,
+                    contextID: Self.contextID,
+                    text: "Hello",
+                    source: .local
+                )(kt)
+            }
+
+            await KeepTalkingVoiceActuator.sweepStaleVoiceCalls(staleness: 0)(kt)
+            #expect(client.voiceCalls.record(live)?.state != .sealed)
+            #expect(client.voiceCalls.record(abandoned)?.state == .sealed)
+
+            session.stop()
+            for _ in 0..<50 {
+                if client.activeVoiceSession == nil { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            await KeepTalkingVoiceActuator.sweepStaleVoiceCalls(staleness: 0)(kt)
+            #expect(client.voiceCalls.record(live)?.state == .sealed)
+            client.deactivate()
+        }
+    }
 }

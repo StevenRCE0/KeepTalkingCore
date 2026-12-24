@@ -400,6 +400,7 @@ extension KeepTalkingVoiceActuator {
         let now = Date()
         for call in kt.voiceCalls.activeCalls() where call.contextID == kt.config.contextID {
             let sessionID = call.id
+            if kt.activeVoiceSession?.sessionID == sessionID { continue }
             let peerPresent =
                 kt.voiceCallPresence
                 .participants(in: call.contextID)
