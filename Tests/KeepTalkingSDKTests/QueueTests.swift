@@ -152,13 +152,14 @@ struct QueueTests {
         }
     }
 
+    private func isDelivered(_ fixture: Fixture) async throws -> Bool {
+        try await eventually { try await unsent(fixture).isEmpty }
+    }
+
     private func isSent(_ message: KeepTalkingContextMessage, over multiplexer: FakeMultiplexer) async -> Bool {
-        for _ in 0..<100 {
-            let sent = multiplexer.all.flatMap(\.envelopes).compactMap { ($0 as? KeepTalkingContextMessage)?.id }
-            if sent.contains(where: { $0 == message.id }) { return true }
-            try? await Task.sleep(for: .milliseconds(20))
+        await eventually {
+            multiplexer.all.flatMap(\.envelopes).contains { ($0 as? KeepTalkingContextMessage)?.id == message.id }
         }
-        return false
     }
 
     @Test("a message refused just as its room becomes ready still goes out")
@@ -175,7 +176,7 @@ struct QueueTests {
         let message = fixture.messages[0]
         try await KeepTalkingMessagingActuator.sendThroughOutbox(message, in: fixture.contexts[0])(client)
         #expect(await isSent(message, over: multiplexer))
-        #expect(try await unsent(fixture).isEmpty)
+        #expect(try await isDelivered(fixture))
         client.deactivate()
         await client.awaitStartupWork()
     }
@@ -192,9 +193,8 @@ struct QueueTests {
             openClient: { _ in })
         try await conversations.follow([fixture.contexts[0].requireID()])
         #expect(await isSent(fixture.messages[0], over: multiplexer))
+        #expect(try await isDelivered(fixture))
         conversations.close()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(try await unsent(fixture).isEmpty)
     }
 
     @Test("a new message goes out after an older unsent one")
@@ -234,6 +234,7 @@ struct QueueTests {
             config: { [node = fixture.identity.node] in KeepTalkingConfig(contextID: $0, node: node) },
             openClient: { _ in })
         try await conversations.follow([fixture.contexts[0].requireID()])
+        #expect(await eventually { attempts.withLockedValue { $0 } > 0 })
         try await Task.sleep(for: .milliseconds(500))
         #expect(attempts.withLockedValue { $0 } == 1)
         #expect(try await unsent(fixture) == [fixture.messages[0].id])

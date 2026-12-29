@@ -141,7 +141,7 @@ struct KeepTalkingSignalTests {
         for recorder in recorders {
             await recorder.waitForCount(1)
             // Wait until this recorder saw the final value.
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + testPatience
             while recorder.snapshot.last != 2000, ContinuousClock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(5))
             }

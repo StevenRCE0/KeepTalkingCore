@@ -32,7 +32,7 @@ struct DirectHostTests {
             box.withLockedValue { $0.contains(where: match) }
         }
 
-        func waitFor(within timeout: Duration = .seconds(10), _ match: (Host.Event) -> Bool) async -> Bool {
+        func waitFor(within timeout: Duration = testPatience, _ match: (Host.Event) -> Bool) async -> Bool {
             let deadline = ContinuousClock.now + timeout
             while ContinuousClock.now < deadline {
                 if contains(match) { return true }
@@ -88,13 +88,23 @@ struct DirectHostTests {
     static let addressBook = KeepTalkingIrohDirectAddressBook()
 
     private static func waitBound(_ nodes: (Node, Node)) async {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + testPatience
         while ContinuousClock.now < deadline {
             if nodes.0.boundEndpoints(for: nodes.1).local != nil, nodes.1.boundEndpoints(for: nodes.0).local != nil {
                 return
             }
             try? await Task.sleep(for: .milliseconds(50))
         }
+    }
+
+    /// Dials until it holds: a dial that a busy machine times out isn't tried again for a while.
+    private static func link(_ node: Node, to other: Node) async throws -> Bool {
+        for _ in 0..<60 {
+            try node.host.dial(other.id)
+            if await node.recorder.waitFor(within: .milliseconds(500), trusted(other.id, via: .direct)) { return true }
+        }
+
+        return false
     }
 
     private static func received(
@@ -170,8 +180,8 @@ struct DirectHostTests {
         let request = Data("catalog?".utf8)
         try alice.host.send(request, to: bob.id, lane: .interactive)
         #expect(await bob.recorder.waitFor(Self.received(alice.id, .interactive, request, via: .direct)))
-        #expect(alice.recorder.contains(Self.trusted(bob.id, via: .direct)))
-        #expect(bob.recorder.contains(Self.trusted(alice.id, via: .direct)))
+        #expect(await alice.recorder.waitFor(Self.trusted(bob.id, via: .direct)))
+        #expect(await bob.recorder.waitFor(Self.trusted(alice.id, via: .direct)))
 
         let reply = Data("catalog!".utf8)
         try bob.host.send(reply, to: alice.id, lane: .control)
@@ -187,7 +197,7 @@ struct DirectHostTests {
         let alice = try await Node.started()
         let bob = try await Node.started()
         alice.host.setPeers([alice.peer(for: bob)])
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + testPatience
         while alice.boundEndpoints(for: bob).local == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -253,7 +263,7 @@ struct DirectHostTests {
         #expect(!bob.recorder.contains(Self.anyTrustFailure))
 
         try alice.host.dial(bob.id)
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + testPatience
         while alice.host.snapshot().first?.phase != .trusted && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(50))
         }
@@ -370,10 +380,9 @@ struct DirectHostTests {
         #expect(!alice.recorder.contains(Self.trusted(bob.id, via: .direct)))
         #expect(alice.host.snapshot().first?.forcedSFU == true)
 
-        alice.host.setForcedSFU(false, for: bob.id)
         bob.host.setForcedSFU(false, for: alice.id)
-        try alice.host.dial(bob.id)
-        #expect(await alice.recorder.waitFor(Self.trusted(bob.id, via: .direct)))
+        alice.host.setForcedSFU(false, for: bob.id)
+        #expect(try await Self.link(alice, to: bob))
         try alice.host.send(Data("via direct".utf8), to: bob.id, lane: .interactive)
         #expect(
             await bob.recorder.waitFor(Self.received(alice.id, .interactive, Data("via direct".utf8), via: .direct))

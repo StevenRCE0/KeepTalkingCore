@@ -200,11 +200,7 @@ struct VoiceSessionTests {
             #expect(client.activeVoiceSession === session)
 
             session.stop()
-            for _ in 0..<50 {
-                if client.activeVoiceSession == nil { break }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            #expect(client.activeVoiceSession == nil)
+            #expect(await eventually { client.activeVoiceSession == nil })
             client.deactivate()
         }
     }
@@ -241,10 +237,7 @@ struct VoiceSessionTests {
             #expect(client.voiceCalls.record(abandoned)?.state == .sealed)
 
             session.stop()
-            for _ in 0..<50 {
-                if client.activeVoiceSession == nil { break }
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            #expect(await eventually { client.activeVoiceSession == nil })
             await KeepTalkingVoiceActuator.sweepStaleVoiceCalls(staleness: 0)(kt)
             #expect(client.voiceCalls.record(live)?.state == .sealed)
             client.deactivate()

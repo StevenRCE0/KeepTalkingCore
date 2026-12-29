@@ -20,15 +20,14 @@ struct DatabaseGateTests {
         defer { harness.tearDown() }
         // interactive 4, utility 2, background 1, non-interactive ≤ 3.
         let utility = (0..<3).map { _ in harness.read(lane: .utility) }
-        await harness.settle()
+        await harness.waitUntil { harness.pending == 2 && harness.gate.snapshot().waiting == 1 }
         #expect(harness.gate.snapshot() == .init(utility: 2, waiting: 1))
 
         harness.finishOne()
         await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
         #expect(harness.gate.snapshot() == .init(utility: 2))
 
-        harness.finishAll()
-        for future in utility { try await future.get() }
+        try await harness.finish(utility)
         #expect(harness.gate.snapshot() == .init())
     }
 
@@ -38,19 +37,17 @@ struct DatabaseGateTests {
         defer { harness.tearDown() }
         // interactive 2, utility 1, background 1, non-interactive ≤ 1.
         let utility = harness.read(lane: .utility)
+        await harness.waitUntil { harness.pending == 1 }
         let background = harness.read(lane: .background)
-        await harness.settle()
+        await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
         #expect(harness.gate.snapshot() == .init(utility: 1, waiting: 1))
 
         let interactive = harness.read(lane: .interactive)
-        await harness.settle()
+        await harness.waitUntil { harness.pending == 2 }
         #expect(harness.gate.snapshot().interactive == 1)
         #expect(harness.gate.snapshot().utility == 1)
 
-        harness.finishAll()
-        await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
-        harness.finishAll()
-        for future in [utility, background, interactive] { try await future.get() }
+        try await harness.finish([utility, background, interactive])
     }
 
     @Test("waiters on one lane are granted in arrival order")
@@ -59,19 +56,14 @@ struct DatabaseGateTests {
         defer { harness.tearDown() }
         let order = SignalRecorder<Int>()
         let first = harness.read(lane: .interactive)
-        await harness.settle()
-        let rest = (1...3).map { index in
-            harness.read(lane: .interactive).map { order.record(index) }
+        await harness.waitUntil { harness.pending == 1 }
+        var rest: [EventLoopFuture<Void>] = []
+        for index in 1...3 {
+            rest.append(harness.read(lane: .interactive).map { order.record(index) })
+            await harness.waitUntil { harness.gate.snapshot().waiting == index }
         }
-        await harness.waitUntil { harness.gate.snapshot().waiting == 3 }
 
-        for _ in 0..<4 {
-            harness.finishOne()
-            await harness.waitUntil { harness.pending == 1 || harness.gate.snapshot().waiting == 0 }
-        }
-        harness.finishAll()
-        try await first.get()
-        for future in rest { try await future.get() }
+        try await harness.finish([first] + rest)
         #expect(order.snapshot == [1, 2, 3])
     }
 
@@ -81,20 +73,13 @@ struct DatabaseGateTests {
         defer { harness.tearDown() }
         let order = SignalRecorder<String>()
         let first = harness.read(lane: .interactive)
-        await harness.settle()
+        await harness.waitUntil { harness.pending == 1 }
         let background = harness.read(lane: .background).map { order.record("background") }
         await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
         let interactive = harness.read(lane: .interactive).map { order.record("interactive") }
         await harness.waitUntil { harness.gate.snapshot().waiting == 2 }
 
-        for _ in 0..<3 {
-            harness.finishOne()
-            await harness.waitUntil { harness.pending == 1 || harness.gate.snapshot().waiting == 0 }
-        }
-        harness.finishAll()
-        try await first.get()
-        try await background.get()
-        try await interactive.get()
+        try await harness.finish([first, background, interactive])
         #expect(order.snapshot == ["interactive", "background"])
     }
 
@@ -103,18 +88,15 @@ struct DatabaseGateTests {
         let harness = try Harness(connections: 4)
         defer { harness.tearDown() }
         let write1 = harness.write(lane: .interactive)
-        await harness.settle()
+        await harness.waitUntil { harness.pending == 1 }
         let write2 = harness.write(lane: .interactive)
         await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
         let read = harness.read(lane: .interactive)
-        await harness.settle()
+        await harness.waitUntil { harness.pending == 2 }
         // The read was not queued behind the waiting writer.
         #expect(harness.gate.snapshot() == .init(interactive: 2, waiting: 1, writerHeld: true))
 
-        harness.finishAll()
-        await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
-        harness.finishAll()
-        for future in [write1, write2, read] { try await future.get() }
+        try await harness.finish([write1, write2, read])
     }
 
     @Test("queries inside a transaction run on its permit")
@@ -186,7 +168,7 @@ struct DatabaseGateTests {
         let flips = harness.activity.flips
 
         let first = harness.read(lane: .interactive)
-        await harness.settle()
+        await harness.waitUntil { harness.pending == 1 }
         let second = harness.read(lane: .interactive)
         await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
         #expect(flips.snapshot == [true])
@@ -196,8 +178,7 @@ struct DatabaseGateTests {
         try await first.get()
         #expect(flips.snapshot == [true])
 
-        harness.finishAll()
-        try await second.get()
+        try await harness.finish([second])
         await flips.waitForCount(2)
         #expect(flips.snapshot == [true, false])
     }
@@ -353,18 +334,28 @@ private final class Harness: @unchecked Sendable {
     func finishOne() { manual.finishOne() }
     func finishAll() { manual.finishAll() }
 
-    /// Lets queued grants and future callbacks land.
-    func settle() async { try? await Task.sleep(for: .milliseconds(40)) }
+    /// Finishes operations as they reach the database, until all of `futures` are done.
+    /// A granted one gets there a moment later, so finishing just once can miss it.
+    func finish(_ futures: [EventLoopFuture<Void>]) async throws {
+        let done = NIOLockedValueBox(0)
+        for future in futures { future.whenComplete { _ in done.withLockedValue { $0 += 1 } } }
+        await waitUntil {
+            self.finishAll()
+            return done.withLockedValue { $0 } == futures.count
+        }
+        try #require(done.withLockedValue { $0 } == futures.count)
+        for future in futures { try await future.get() }
+    }
 
     func spinUntil(_ condition: () -> Bool) {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !condition(), ContinuousClock.now < deadline {
             usleep(1_000)
         }
     }
 
     func waitUntil(_ condition: @escaping () -> Bool) async {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
         }

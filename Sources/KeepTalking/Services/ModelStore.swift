@@ -292,6 +292,11 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
     private let databaseID: DatabaseID = .sqlite
     private let hasShutDown = NIOLockedValueBox(false)
 
+    /// This store's own: another store cleaning up its files must not reach these.
+    let blobDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("KeepTalking-Blobs", isDirectory: true)
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+
     /// Synchronous, like `KeepTalkingModelStore.init` — see its note. Call
     /// `migrate()` before querying, or use `make()`.
     public init() {
@@ -334,6 +339,7 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
     }
 
     deinit {
+        try? FileManager.default.removeItem(at: blobDirectory)
         // `shutdown()` blocks until the NIO event-loop group has terminated.
         // Running it inline parks whatever thread released the store — and
         // under parallel tests that is a cooperative thread, so releasing a

@@ -82,6 +82,8 @@ final class KeepTalkingBluetoothSession: @unchecked Sendable {
         state.withLockedValue { ($0.bytesSent, $0.bytesReceived) }
     }
 
+    var queuedFrames: Int { state.withLockedValue { $0.queues.values.reduce(0) { $0 + $1.count } } }
+
     // MARK: - Handshake
 
     /// Runs the handshake on `pipe`. `expecting` is the key a dialler set out

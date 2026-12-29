@@ -28,14 +28,6 @@ private struct Fixture {
     func send() throws { try client.send(KeepTalkingNode(id: UUID())) }
 }
 
-private func eventually(_ condition: () async throws -> Bool) async rethrows -> Bool {
-    for _ in 0..<500 {
-        if try await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return false
-}
-
 struct ClientActivationTests {
     @Test("activating follows the conversation's room, by its own secret, and again costs nothing")
     func activates() async throws {

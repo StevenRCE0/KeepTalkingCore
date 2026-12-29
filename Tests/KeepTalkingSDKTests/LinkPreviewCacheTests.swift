@@ -4,8 +4,8 @@ import Testing
 @testable import KeepTalkingSDK
 
 struct LinkPreviewCacheTests {
-    /// Counts upstream fetches; each takes `delay` and can't be cancelled
-    /// (like a fetch stuck in a host lookup).
+    /// Counts upstream fetches; each takes `delay`, then waits for `answer`,
+    /// and can't be cancelled (like a fetch stuck in a host lookup).
     private actor Counter {
         private(set) var value = 0
         func increment() { value += 1 }
@@ -14,15 +14,18 @@ struct LinkPreviewCacheTests {
     private final class CountingFetcher: KeepTalkingLinkPreviewFetching {
         let calls = Counter()
         let delay: Duration
+        let answer: TestGate?
 
-        init(delay: Duration = .milliseconds(100)) {
+        init(delay: Duration = .milliseconds(100), answer: TestGate? = nil) {
             self.delay = delay
+            self.answer = answer
         }
 
         func preview(for url: URL) async -> KeepTalkingFetchedLinkPreview? {
             await calls.increment()
             let delay = delay
             await Task { try? await Task.sleep(for: delay) }.value
+            await answer?.wait()
             return KeepTalkingFetchedLinkPreview(metadata: KeepTalkingLinkMetadata(title: url.host))
         }
     }
@@ -57,15 +60,17 @@ struct LinkPreviewCacheTests {
 
     /// The send path cancels its wait at its budget; the composer that asked
     /// first still gets the answer, from the same fetch.
-    @Test func anAskerGivingUpDoesNotCancelTheFetch() async {
-        let upstream = CountingFetcher(delay: .milliseconds(200))
+    @Test(.timeLimit(.minutes(1))) func anAskerGivingUpDoesNotCancelTheFetch() async throws {
+        let answer = TestGate()
+        let upstream = CountingFetcher(delay: .zero, answer: answer)
         let cache = KeepTalkingLinkPreviewCache(wrapping: upstream)
 
         let impatient = Task { await cache.preview(for: Self.url) }
-        try? await Task.sleep(for: .milliseconds(20))
+        while await upstream.calls.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
         impatient.cancel()
 
         #expect(await impatient.value == nil)
+        await answer.open()
         let patient = await cache.preview(for: Self.url)
         #expect(patient?.metadata.title == "example.com")
         #expect(await upstream.calls.value == 1)

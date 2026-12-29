@@ -129,7 +129,7 @@ struct UUIDFriendlyNameTests {
 
     @Test("one mistyped letter is repaired to the intended action")
     func singleTypoIsRepaired() throws {
-        let id = UUID()
+        let id = try #require(UUID(uuidString: "0198C5A0-0000-7000-8000-000000000001"))
         var words = id.friendlyNameToken.split(separator: "-").map(String.init)
         // Corrupt one letter of the last word, the way a model drops a character.
         let victim = words[2]
@@ -146,6 +146,20 @@ struct UUIDFriendlyNameTests {
         }
         #expect(resolved == id)
         #expect(to == id.friendlyNameToken)
+    }
+
+    @Test("a mistyped word is repaired or refused, never taken for another one")
+    func typosNeverChangeTheWord() {
+        for list in [UUIDFriendlyName.adjectives, UUIDFriendlyName.nouns] {
+            var refused = 0
+            for word in list {
+                let typo = String(word.dropLast()) + (word.hasSuffix("a") ? "e" : "a")
+                let repaired = UUIDFriendlyName.nearestWord(to: typo, in: list)
+                #expect(repaired == nil || repaired == word, "\(typo) became \(repaired ?? "")")
+                if repaired == nil { refused += 1 }
+            }
+            #expect(refused * 20 < list.count, "\(refused) of \(list.count) typos were refused")
+        }
     }
 
     @Test("formatting differences are tolerated, not treated as typos")

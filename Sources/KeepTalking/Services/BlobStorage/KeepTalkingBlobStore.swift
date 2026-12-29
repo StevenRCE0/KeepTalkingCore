@@ -32,6 +32,10 @@ public struct KeepTalkingBlobStore: Sendable {
             )
         }
 
+        if let memoryStore = localStore as? KeepTalkingInMemoryStore {
+            return KeepTalkingBlobStore(baseURL: memoryStore.blobDirectory)
+        }
+
         return KeepTalkingBlobStore(
             baseURL: URL(
                 fileURLWithPath: NSTemporaryDirectory(),

@@ -42,7 +42,7 @@ struct BluetoothSessionTests {
         return heard
     }
 
-    func eventually(_ what: String, seconds: Double = 10, _ check: () -> Bool) async throws {
+    func eventually(_ what: String, seconds: Double = 60, _ check: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if check() { return }
@@ -102,10 +102,14 @@ struct BluetoothSessionTests {
         let atAcceptor = listen(pair.acceptor)
         _ = listen(pair.dialler)
         let bulk = Data(repeating: 9, count: 600_000)
+        let pipe = TestGate()
+        pair.pipes.0.hold.withLockedValue { $0 = pipe }
         async let sentBulk: Void = pair.dialler.send(bulk, lane: .bulk)
-        try await Task.sleep(for: .milliseconds(1))
-        try await pair.dialler.send(Data("urgent".utf8), lane: .control)
-        try await sentBulk
+        try await eventually("the bulk frame is queued") { pair.dialler.queuedFrames == 1 }
+        async let sentControl: Void = pair.dialler.send(Data("urgent".utf8), lane: .control)
+        try await eventually("both frames are queued") { pair.dialler.queuedFrames == 2 }
+        await pipe.open()
+        _ = try await (sentBulk, sentControl)
         try await eventually("both arrive") { atAcceptor.count == 2 }
         let order = atAcceptor.frames.withLockedValue { $0.map(\.1) }
         #expect(order == [.control, .bulk])

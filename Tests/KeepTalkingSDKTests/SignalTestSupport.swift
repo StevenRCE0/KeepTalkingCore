@@ -3,6 +3,18 @@ import Testing
 
 @testable import KeepTalkingSDK
 
+/// Long enough for a machine busy with other builds. A test that passes never waits this long.
+let testPatience: Duration = .seconds(60)
+
+func eventually(within timeout: Duration = testPatience, _ condition: () async throws -> Bool) async rethrows -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if try await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return try await condition()
+}
+
 /// Records everything a signal delivers, in order. Signals deliver
 /// asynchronously, so tests wait for a count (bounded) or let the pump
 /// settle before asserting on absence.
@@ -21,7 +33,7 @@ final class SignalRecorder<Value: Sendable>: @unchecked Sendable {
     }
 
     /// Waits until at least `count` values arrived, or `timeout` elapsed.
-    func waitForCount(_ count: Int, timeout: Duration = .seconds(5)) async {
+    func waitForCount(_ count: Int, timeout: Duration = testPatience) async {
         let deadline = ContinuousClock.now + timeout
         while snapshot.count < count, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))

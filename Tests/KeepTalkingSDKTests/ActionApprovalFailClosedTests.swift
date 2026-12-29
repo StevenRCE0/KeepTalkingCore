@@ -92,7 +92,7 @@ struct ActionApprovalFailClosedTests {
             }
         }
         var card: UUID?
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + testPatience
         while card == nil, ContinuousClock.now < deadline {
             card = try await pendingCards(in: fixture).first?.id
             if card == nil { try await Task.sleep(for: interval) }
@@ -274,7 +274,7 @@ struct ActionApprovalFailClosedTests {
                     )(kt)
                 }
             }
-            let deadline = ContinuousClock.now + .seconds(3)
+            let deadline = ContinuousClock.now + testPatience
             var card: UUID?
             while card == nil, ContinuousClock.now < deadline {
                 card = try await pendingCards(in: fixture).first?.id

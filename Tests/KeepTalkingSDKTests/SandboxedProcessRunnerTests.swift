@@ -45,7 +45,7 @@ struct SandboxedProcessRunnerTests {
         trap 'print "terminated" > "$1"; exit 0' TERM
         print "started" > "$2"
         while true; do
-          sleep 1
+          sleep 0.1
         done
         """
         .write(to: scriptURL, atomically: true, encoding: .utf8)
@@ -58,7 +58,7 @@ struct SandboxedProcessRunnerTests {
                 command: ["/bin/zsh", scriptURL.path, markerURL.path, startedURL.path],
                 currentDirectory: fixture,
                 actionID: UUID(),
-                graceSeconds: 1
+                graceSeconds: 30
             )
         }
 
@@ -66,24 +66,14 @@ struct SandboxedProcessRunnerTests {
         // lands before launch (the first spawn in a process also resolves the
         // login-shell environment) is honoured before the process exists and
         // would never reach the trap.
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: startedURL.path) {
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        #expect(FileManager.default.fileExists(atPath: startedURL.path))
+        #expect(await eventually { FileManager.default.fileExists(atPath: startedURL.path) })
         task.cancel()
 
         await #expect(throws: CancellationError.self) {
             _ = try await task.value
         }
 
-        for _ in 0..<20 {
-            if FileManager.default.fileExists(atPath: markerURL.path) {
-                break
-            }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-
-        #expect(FileManager.default.fileExists(atPath: markerURL.path))
+        #expect(await eventually { FileManager.default.fileExists(atPath: markerURL.path) })
     }
 
     private func makeFixtureDirectory() throws -> URL {

@@ -247,9 +247,9 @@ struct AliasSharingWireTests {
             // …she answers with its chunks, to Bob alone…
             await KeepTalkingTransferActuator.handleBlobTransferEnvelope(pull)(kt)
             var chunks: [KeepTalkingBlobChunkEnvelope] = []
-            for _ in 0..<100 where chunks.isEmpty {
+            _ = await eventually {
                 chunks = aliceRoom.all.flatMap(\.envelopes).compactMap { $0 as? KeepTalkingBlobChunkEnvelope }
-                if chunks.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+                return !chunks.isEmpty
             }
             #expect(chunks.map(\.recipient) == [bob.nodeID])
 

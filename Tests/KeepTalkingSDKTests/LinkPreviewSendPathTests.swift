@@ -6,14 +6,15 @@ import Testing
 
 struct LinkPreviewSendPathTests {
     /// Answers from a fixed table; `slowURL` stands in for a fetch stuck where
-    /// cancellation can't reach it (a host lookup).
+    /// cancellation can't reach it (a host lookup), until `slowAnswer` opens.
     private struct StubFetcher: KeepTalkingLinkPreviewFetching {
         var previews: [URL: KeepTalkingFetchedLinkPreview] = [:]
         var slowURL: URL?
+        let slowAnswer = TestGate()
 
         func preview(for url: URL) async -> KeepTalkingFetchedLinkPreview? {
             if url == slowURL {
-                await Task { try? await Task.sleep(for: .seconds(2)) }.value
+                await slowAnswer.wait()
             }
             return previews[url]
         }
@@ -80,17 +81,16 @@ struct LinkPreviewSendPathTests {
 
     // MARK: Budget and size
 
-    @Test func sendStopsWaitingAtTheBudget() async {
+    @Test(.timeLimit(.minutes(1))) func sendStopsWaitingAtTheBudget() async {
         let slow = URL(string: "https://slow.example")!
         let fetcher = StubFetcher(previews: [Self.postURL: Self.postPreview], slowURL: slow)
 
-        let started = ContinuousClock.now
         let results = await KeepTalkingMessagingActuator.fetchLinkPreviews(
             [Self.postURL, slow],
             with: fetcher,
-            within: .milliseconds(200)
+            within: .seconds(1)
         )
-        #expect(ContinuousClock.now - started < .seconds(1))
+        await fetcher.slowAnswer.open()
         #expect(results[Self.postURL] != nil)
         #expect(results[slow] == nil)
     }

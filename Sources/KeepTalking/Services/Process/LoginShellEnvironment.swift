@@ -70,7 +70,7 @@ public enum KeepTalkingLoginShellEnvironment {
 
     // MARK: - Resolution
 
-    static func resolveNow() -> [String: String] {
+    static func resolveNow(timeout: TimeInterval = timeout) -> [String: String] {
         let processEnvironment = ProcessInfo.processInfo.environment
         // A profile that itself launches something SDK-backed would otherwise
         // recurse: the nested process sees the marker and stops here.
@@ -85,7 +85,8 @@ public enum KeepTalkingLoginShellEnvironment {
         let marker = "__KT_LOGIN_ENV_\(UUID().uuidString)__"
         let started = Date()
         do {
-            let output = try capture(shell: shell, marker: marker, environment: processEnvironment)
+            let output = try capture(
+                shell: shell, marker: marker, environment: processEnvironment, timeout: timeout)
             let variables = parse(output, marker: marker)
             if variables.isEmpty {
                 logger.warning(
@@ -175,7 +176,8 @@ public enum KeepTalkingLoginShellEnvironment {
     static func capture(
         shell: String,
         marker: String,
-        environment: [String: String]
+        environment: [String: String],
+        timeout: TimeInterval = timeout
     ) throws -> Data {
         let script =
             "printf '%s' '\(marker)'; /usr/bin/env -0 || env -0; printf '%s' '\(marker)'"
@@ -200,7 +202,8 @@ public enum KeepTalkingLoginShellEnvironment {
             shell: shell,
             script: script,
             environment: shellEnvironment,
-            outputFD: fd
+            outputFD: fd,
+            timeout: timeout
         )
         #else
         let outputHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -256,7 +259,8 @@ public enum KeepTalkingLoginShellEnvironment {
         shell: String,
         script: String,
         environment: [String: String],
-        outputFD: Int32
+        outputFD: Int32,
+        timeout: TimeInterval
     ) throws -> Int32 {
         var parentOwnsFD = true
         defer {

@@ -108,14 +108,6 @@ struct AIQueueTests {
         }
     }
 
-    private func eventually(_ condition: () async throws -> Bool) async throws -> Bool {
-        for _ in 0..<400 {
-            if try await condition() { return true }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return false
-    }
-
     @Test("one prompt at a time in a conversation, and conversations don't wait for each other")
     func oneAtATimePerConversation() async throws {
         let fixture = try await Fixture(contexts: 2)

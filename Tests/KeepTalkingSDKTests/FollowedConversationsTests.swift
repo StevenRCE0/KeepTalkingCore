@@ -44,14 +44,6 @@ private struct Fixture {
     }
 }
 
-private func eventually(_ condition: () async throws -> Bool) async rethrows -> Bool {
-    for _ in 0..<500 {
-        if try await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return false
-}
-
 struct FollowedConversationsTests {
     @Test("Thirty conversations are followed in one update, and again costs nothing")
     func followsTogether() async throws {

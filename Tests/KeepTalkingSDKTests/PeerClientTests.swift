@@ -139,7 +139,7 @@ struct PeerClientTests {
             box.withLockedValue { $0.contains(where: match) }
         }
 
-        func waitFor(within timeout: Duration = .seconds(10), _ match: (String) -> Bool) async -> Bool {
+        func waitFor(within timeout: Duration = testPatience, _ match: (String) -> Bool) async -> Bool {
             let deadline = ContinuousClock.now + timeout
             while ContinuousClock.now < deadline {
                 if contains(match) { return true }
@@ -381,7 +381,7 @@ struct PeerClientTests {
         }
         let aliceRuns = alice.executor.identity.actionRuns.runs
         let bobRuns = bob.executor.identity.actionRuns.runs
-        #expect(try await Self.eventually { aliceRuns.current.count == 1 && bobRuns.current.count == 1 })
+        #expect(try await eventually { aliceRuns.current.count == 1 && bobRuns.current.count == 1 })
         #expect(aliceRuns.current.map(\.call.id) == bobRuns.current.map(\.call.id))
         #expect(bobRuns.current.map(\.state) == [.running])
         #expect(bobRuns.current.map(\.use.callerNodeID) == [alice.id])
@@ -391,7 +391,7 @@ struct PeerClientTests {
         let result = try await call.value
         #expect(result.isError)
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 aliceRuns.current.map(\.state) == [.finished] && bobRuns.current.map(\.state) == [.finished]
             })
         await alice.stop()
@@ -417,7 +417,7 @@ struct PeerClientTests {
         try await mac.trust(caller)
         try await phone.trust(mac, as: .owner)
         try await mac.trust(phone, as: .owner)
-        #expect(try await Self.eventually { phone.client.ownedDeviceStates[mac.id] != nil })
+        #expect(try await eventually { phone.client.ownedDeviceStates[mac.id] != nil })
         let contextID = UUID()
         try await KeepTalkingContext(id: contextID).save(on: caller.store.database)
         try await KeepTalkingContext(id: contextID).save(on: mac.store.database)
@@ -433,14 +433,14 @@ struct PeerClientTests {
             )(caller.executor)
         }
         let onPhone = phone.client.signals.ownedDeviceActionRuns
-        #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.use.actionID) == [actionID] })
+        #expect(try await eventually { onPhone.current[mac.id]?.map(\.use.actionID) == [actionID] })
         #expect(caller.client.signals.ownedDeviceActionRuns.current.isEmpty)
 
         #expect(onPhone.current[mac.id]?.first?.call.parameters == ["url": "https://example.com"])
         let requestID = try #require(onPhone.current[mac.id]?.first?.call.id)
         try await phone.client.mutate(.stopExecution(requestID: requestID), on: mac.id)
         #expect(try await call.value.isError)
-        #expect(try await Self.eventually { onPhone.current[mac.id]?.map(\.state) == [.finished] })
+        #expect(try await eventually { onPhone.current[mac.id]?.map(\.state) == [.finished] })
         await #expect(throws: (any Error).self) {
             try await caller.client.mutate(.stopExecution(requestID: requestID), on: mac.id)
         }
@@ -672,7 +672,7 @@ struct PeerClientTests {
         try await bob.trust(alice, as: .owner)
 
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 let plainHeld = try await Self.holds(plain, bob)
                 let namedHeld = try await Self.holds(named, bob)
                 return plainHeld && namedHeld
@@ -685,7 +685,7 @@ struct PeerClientTests {
         let fresh = UUID()
         let rows = try await Self.addContext(fresh, named: "Fresh", secret: Data(repeating: 5, count: 32), to: alice)
         alice.client.publishTransactions(rows)
-        #expect(try await Self.eventually { try await Self.holds(fresh, bob) })
+        #expect(try await eventually { try await Self.holds(fresh, bob) })
         #expect(try await Self.name(of: fresh, on: bob) == "Fresh")
         try await Task.sleep(for: .milliseconds(300))
         #expect(changes.joined.isDisjoint(with: [left, secretless]))
@@ -715,7 +715,7 @@ struct PeerClientTests {
         defer { subscription.cancel() }
         try await alice.trust(bob, as: .owner)
         try await bob.trust(alice, as: .owner)
-        #expect(try await Self.eventually { try await Self.name(of: context, on: bob) == "Old" })
+        #expect(try await eventually { try await Self.name(of: context, on: bob) == "Old" })
 
         let renamed = try await KeepTalkingContextActuator.recordContextRename(
             context,
@@ -723,15 +723,15 @@ struct PeerClientTests {
             by: alice.id
         )(alice.store.database)
         alice.client.publishTransactions([renamed])
-        #expect(try await Self.eventually { try await Self.name(of: context, on: bob) == "New" })
+        #expect(try await eventually { try await Self.name(of: context, on: bob) == "New" })
         #expect(changes.all.contains(.renamed(context)))
 
         let leave = try await KeepTalkingContextActuator.recordContextLeave(context, by: alice.id)(alice.store.database)
         alice.client.publishTransactions([leave])
-        #expect(try await Self.eventually { !(try await Self.holds(context, bob)) })
+        #expect(try await eventually { !(try await Self.holds(context, bob)) })
         #expect(changes.all.contains(.left(context)))
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(bob.store.database)
                     .isEmpty
             }
@@ -784,19 +784,6 @@ struct PeerClientTests {
         try await KeepTalkingDirectTransactionActuator.directTransactions()(node.store.database)
     }
 
-    private static func eventually(
-        within timeout: Duration = .seconds(15),
-        _ condition: () async throws -> Bool
-    ) async throws -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if try await condition() { return true }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        return try await condition()
-    }
-
     @Test("owner devices reconcile their transactions when the link comes up, both ways and across pages")
     func transactionsReconcileOnLink() async throws {
         let sfu = FakePairSFU()
@@ -829,7 +816,7 @@ struct PeerClientTests {
         try await bob.trust(alice, as: .owner)
 
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 let ours = try await Self.transactions(alice)
                 let theirs = try await Self.transactions(bob)
                 return ours.count == 103 && ours == theirs
@@ -853,7 +840,7 @@ struct PeerClientTests {
         try await bob.trust(carol, as: .owner)
         try await carol.trust(bob, as: .owner)
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 alice.client.onlineOwners() == [bob.id]
                     && Set(bob.client.onlineOwners()) == [alice.id, carol.id]
             }
@@ -865,7 +852,7 @@ struct PeerClientTests {
         )(alice.store.database)
         alice.client.publishTransactions([written])
 
-        #expect(try await Self.eventually { try await Self.transactions(carol) == [written] })
+        #expect(try await eventually { try await Self.transactions(carol) == [written] })
         let unapplied =
             try await KeepTalkingDirectTransactionActuator
             .unappliedDirectTransactions()(carol.store.database)
@@ -943,7 +930,7 @@ struct PeerClientTests {
         try await Self.grant(reading, from: alice, to: carol, in: .all)
         try await bob.trust(alice, as: .owner)
 
-        #expect(try await Self.eventually { try await Self.allowed(open, for: bob, in: nil) == .all })
+        #expect(try await eventually { try await Self.allowed(open, for: bob, in: nil) == .all })
         let view = try #require(bob.client.ownedDeviceStates[alice.id])
         #expect(Set(view.actions.map(\.actionID)) == [try open.requireID(), try reading.requireID()])
         #expect(view.grants.count == 3)
@@ -954,7 +941,7 @@ struct PeerClientTests {
 
         try await Self.grant(reading, from: alice, to: bob.id, in: .contexts([trip]))
         alice.client.localStateChanged()
-        #expect(try await Self.eventually { try await Self.allowed(reading, for: bob, in: trip) == .all })
+        #expect(try await eventually { try await Self.allowed(reading, for: bob, in: trip) == .all })
         #expect(try await Self.allowed(reading, for: bob, in: nil) == nil)
 
         await alice.stop()
@@ -981,7 +968,7 @@ struct PeerClientTests {
         let mine = try await Self.primitive(.addToReadingList, on: bob)
         try await alice.trust(bob, as: .owner)
         try await bob.trust(alice, as: .owner)
-        #expect(try await Self.eventually { bob.client.ownedDeviceStates[alice.id] != nil })
+        #expect(try await eventually { bob.client.ownedDeviceStates[alice.id] != nil })
 
         func carolScope() async throws -> KeepTalkingActionScope? {
             try await KeepTalkingActionsActuator.allowedActionScope(
@@ -1000,7 +987,7 @@ struct PeerClientTests {
             on: alice.id
         )
         #expect(try await carolScope() == .all)
-        #expect(try await Self.eventually { carolInView() })
+        #expect(try await eventually { carolInView() })
 
         let grantID = try #require(
             bob.client.ownedDeviceStates[alice.id]?.grants.first { $0.actionID == openID && $0.nodeID == carol }?
@@ -1013,16 +1000,16 @@ struct PeerClientTests {
         #expect(try await carolScope() == .verbs([.read]))
         try await bob.client.mutate(.revokeGrant(grantID: grantID, contextID: nil), on: alice.id)
         #expect(try await carolScope() == nil)
-        #expect(try await Self.eventually { !carolInView() })
+        #expect(try await eventually { !carolInView() })
 
         try await bob.client.mutate(
             .grant(actionID: openID, nodeID: carol, contextID: nil, permission: nil),
             on: alice.id
         )
-        #expect(try await Self.eventually { carolInView() })
+        #expect(try await eventually { carolInView() })
         try await bob.client.mutate(.revoke(actionID: openID, nodeID: carol, contextID: nil), on: alice.id)
         #expect(try await carolScope() == nil)
-        #expect(try await Self.eventually { !carolInView() })
+        #expect(try await eventually { !carolInView() })
 
         await #expect(throws: KeepTalkingPeerClientError.self) {
             try await bob.client.mutate(
@@ -1059,7 +1046,7 @@ struct PeerClientTests {
         try await phone.trust(mac, as: .owner)
         try await mac.trust(friend)
         try await friend.trust(mac)
-        #expect(try await Self.eventually { phone.client.ownedDeviceStates[mac.id] != nil })
+        #expect(try await eventually { phone.client.ownedDeviceStates[mac.id] != nil })
 
         let changed = SignalRecorder<UUID>()
         mac.client.signals.hostedActionChanges.observe { changed.record($0) }
@@ -1072,14 +1059,14 @@ struct PeerClientTests {
 
         try await phone.client.mutate(.setDisabled(actionID: actionID, disabled: true), on: mac.id)
         #expect(try await stored().disabled == true)
-        #expect(try await Self.eventually { advertised()?.availability == .disabled })
+        #expect(try await eventually { advertised()?.availability == .disabled })
         try await phone.client.mutate(.setDisabled(actionID: actionID, disabled: false), on: mac.id)
         #expect(try await stored().disabled == false)
-        #expect(try await Self.eventually { advertised()?.availability == .notApplicable })
+        #expect(try await eventually { advertised()?.availability == .notApplicable })
 
         try await phone.client.mutate(.setBlockingAuthorisation(actionID: actionID, blocking: true), on: mac.id)
         #expect(try await stored().blockingAuthorisation == true)
-        #expect(try await Self.eventually { advertised()?.blockingAuthorisation == true })
+        #expect(try await eventually { advertised()?.blockingAuthorisation == true })
         #expect(changed.snapshot == [actionID, actionID, actionID])
 
         let required = KeepTalkingActionsActuator.requiresBlockingAuthorisation
@@ -1133,7 +1120,7 @@ struct PeerClientTests {
             node: try await KeepTalkingNode.findOrCreate(bob.id, on: bob.store.database)
         )(bob.store.database)
         try await Self.grant(action, from: bob, to: alice.id, in: .contexts([KeepTalkingContext(id: contextID)]))
-        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+        #expect(try await eventually { alice.client.isLinked(to: bob.id) })
 
         let settlements = NIOLockedValueBox<[KeepTalkingApprovalSettlement]>([])
         let watching = alice.client.signals.approvalSettlements.observe { settlement in
@@ -1157,7 +1144,7 @@ struct PeerClientTests {
 
         var cardID: UUID?
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 cardID = try await KeepTalkingContextMessage.query(on: bob.store.database).all().first {
                     if case .agentTurnContinuation(_, _, bob.id, _, _, .pending) = $0.type { return true }
                     return false
@@ -1176,7 +1163,7 @@ struct PeerClientTests {
         #expect(!result.isError, "\(result.outcome.reason ?? "")")
         #expect(result.content == [.text(text: "opened", annotations: nil, _meta: nil)])
 
-        #expect(try await Self.eventually { !settlements.withLockedValue { $0 }.isEmpty })
+        #expect(try await eventually { !settlements.withLockedValue { $0 }.isEmpty })
         let settled = try #require(settlements.withLockedValue { $0 }.first)
         #expect(settled.card == card)
         #expect(settled.hostNodeID == bob.id)
@@ -1231,7 +1218,7 @@ struct PeerClientTests {
         alice.client.setDeviceWakeHandles(handles("alice"))
         carol.client.setDeviceWakeHandles(handles("carol"))
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 bob.client.ownedDeviceStates[alice.id]?.deviceWakeHandles?.count == 2
                     && bob.client.ownedDeviceStates[carol.id]?.deviceWakeHandles?.count == 2
             }
@@ -1272,7 +1259,7 @@ struct PeerClientTests {
             }
         }
 
-        #expect(try await Self.eventually { await wake.sent.filter { $0.kind == .action }.count == 2 })
+        #expect(try await eventually { await wake.sent.filter { $0.kind == .action }.count == 2 })
         let asks = await wake.sent.filter { $0.kind == .action }
         #expect(Set(asks.map(\.handle)) == [Data("alice-ask".utf8), Data("carol-ask".utf8)])
         let toAlice = try #require(asks.first { $0.handle == Data("alice-ask".utf8) })
@@ -1297,11 +1284,11 @@ struct PeerClientTests {
         let result = try await call.value
         #expect(!result.isError, "\(result.outcome.reason ?? "")")
 
-        #expect(try await Self.eventually { settlements.withLockedValue { $0.count } == 2 })
+        #expect(try await eventually { settlements.withLockedValue { $0.count } == 2 })
         #expect(
             settlements.withLockedValue { $0.values.allSatisfy { $0.decidedBy == carol.id && $0.state == .fulfilled } })
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 Set(await wake.sent.filter { $0.kind == .revocation }.map(\.handle))
                     == [Data("alice-settle".utf8), Data("carol-settle".utf8)]
             }
@@ -1343,7 +1330,7 @@ struct PeerClientTests {
                 opaqueValue: "apns:" + Data("carol-settle".utf8).base64EncodedString()
             ),
         ])
-        #expect(try await Self.eventually { bob.client.ownedDeviceStates[carol.id]?.deviceWakeHandles?.count == 2 })
+        #expect(try await eventually { bob.client.ownedDeviceStates[carol.id]?.deviceWakeHandles?.count == 2 })
         await carol.client.stop()
 
         let contextID = UUID()
@@ -1374,7 +1361,7 @@ struct PeerClientTests {
         }
         var cardID: UUID?
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 cardID = try await KeepTalkingContextMessage.query(on: bob.store.database).all().first {
                     if case .agentTurnContinuation(_, _, bob.id, _, _, .pending) = $0.type { return true }
                     return false
@@ -1387,7 +1374,7 @@ struct PeerClientTests {
         let result = try await call.value
         #expect(result.isError)
 
-        #expect(try await Self.eventually { await wake.sent.contains { $0.kind == .revocation } })
+        #expect(try await eventually { await wake.sent.contains { $0.kind == .revocation } })
         let withdrawal = try #require(await wake.sent.first { $0.kind == .revocation })
         #expect(withdrawal.handle == Data("carol-settle".utf8))
         let sealed = try JSONDecoder().decode(KeepTalkingAsymmetricCipherEnvelope.self, from: withdrawal.payload)
@@ -1467,7 +1454,7 @@ struct PeerClientTests {
         let answering = Task {
             try await KeepTalkingActionsActuator.answerApprovalCard(cardID, with: .approveStep)(host)
         }
-        let approved = try await Self.eventually {
+        let approved = try await eventually {
             room.current?.envelopes.contains { envelope in
                 guard let message = envelope as? KeepTalkingContextMessage, message.id == cardID,
                     case .agentTurnContinuation(_, _, _, _, _, .fulfilled) = message.type
@@ -1604,7 +1591,7 @@ struct PeerClientTests {
         let bob = try await Node.started(on: sfu, addressBook: addresses)
         try await alice.trust(bob, as: .owner)
         try await bob.trust(alice, as: .owner)
-        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+        #expect(try await eventually { alice.client.isLinked(to: bob.id) })
 
         await bob.client.stop()
         let returned = KeepTalkingPeerClient(
@@ -1639,7 +1626,7 @@ struct PeerClientTests {
         let bob = try await Node.started(on: sfu, addressBook: addresses)
         try await alice.trust(bob, as: .owner)
         try await bob.trust(alice, as: .owner)
-        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+        #expect(try await eventually { alice.client.isLinked(to: bob.id) })
         #expect(sfu.networkObserverCount == 2)
 
         await sfu.changeNetwork()
@@ -1649,7 +1636,7 @@ struct PeerClientTests {
             Issue.record("answered a card that doesn't exist")
         } catch KeepTalkingPeerClientError.remoteActionRefused {
         }
-        #expect(try await Self.eventually { alice.client.isLinked(to: bob.id) })
+        #expect(try await eventually { alice.client.isLinked(to: bob.id) })
 
         await alice.stop()
         await bob.stop()
@@ -1689,7 +1676,7 @@ struct PeerClientTests {
         try await carol.trust(alice)
         let open = try await Self.primitive(.openWithURL, on: carol)
         try await Self.grant(open, from: carol, to: alice.id, in: .all)
-        #expect(try await Self.eventually { alice.client.onlineOwners() == [bob.id] })
+        #expect(try await eventually { alice.client.onlineOwners() == [bob.id] })
         let forged = try await withKeepTalkingClient(carol.executor) { kt in
             try await KeepTalkingNodesActuator.ownedDeviceState(for: alice.id)(kt)
         }
@@ -1776,7 +1763,7 @@ struct PeerClientTests {
         #expect(try await Self.relationship(from: bob, to: alice) == .trusted)
         #expect(try await Self.relationship(from: bob.id, to: alice.id, storedBy: alice) == .trusted)
         #expect(try await Self.relationship(from: alice.id, to: bob.id, storedBy: bob) == .trusted)
-        #expect(try await Self.eventually { aliceSeen.all.count == 1 && bobSeen.all.count == 1 })
+        #expect(try await eventually { aliceSeen.all.count == 1 && bobSeen.all.count == 1 })
         #expect(
             aliceSeen.all.first
                 == KeepTalkingPeerConnection(nodeID: bob.id, inviteID: invite.id, contextID: nil, asInviter: true))
@@ -1905,11 +1892,11 @@ struct PeerClientTests {
 
         async let refused: Void = Self.accept(invite, as: mallory)
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 alice.client.signals.invites.current.claims.map(\.nodeID) == [mallory.id]
             })
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 mallory.client.signals.invites.current.acceptances.first?.awaitsConfirmation == true
             })
         #expect(try await Self.relationship(from: alice, to: mallory) == nil)
@@ -1922,7 +1909,7 @@ struct PeerClientTests {
 
         async let approved: Void = Self.accept(invite, as: bob)
         #expect(
-            try await Self.eventually { alice.client.signals.invites.current.claims.map(\.nodeID) == [bob.id] })
+            try await eventually { alice.client.signals.invites.current.claims.map(\.nodeID) == [bob.id] })
         try await alice.client.answerClaim(of: bob.id, on: invite.id, approve: true)
         try await approved
 
@@ -1953,12 +1940,12 @@ struct PeerClientTests {
         let bobReturned = try await bob.restarted(on: sfu, addressBook: addresses)
         #expect(aliceReturned.client.signals.invites.current.offers == [.init(invite: invite, isConfirming: true)])
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 aliceReturned.client.signals.invites.current.claims.map(\.nodeID) == [bob.id]
             })
         try await aliceReturned.client.answerClaim(of: bob.id, on: invite.id, approve: true)
         #expect(
-            try await Self.eventually {
+            try await eventually {
                 bobReturned.client.signals.invites.current.acceptances.isEmpty
             })
         #expect(try await Self.relationship(from: bob, to: alice) == .trusted)

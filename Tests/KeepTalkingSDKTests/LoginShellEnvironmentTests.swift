@@ -10,6 +10,8 @@ import Glibc
 
 @testable import KeepTalkingSDK
 
+// One at a time: they share the process's environment and its temporary directory.
+@Suite(.serialized)
 struct LoginShellEnvironmentTests {
     @Test("parse keeps only the NUL-separated entries between the markers")
     func parsesMarkedDump() {
@@ -55,7 +57,7 @@ struct LoginShellEnvironmentTests {
     #if os(macOS)
     @Test("resolving the real login shell yields a PATH and drops shell-run variables")
     func resolvesRealShell() {
-        let resolved = KeepTalkingLoginShellEnvironment.resolveNow()
+        let resolved = KeepTalkingLoginShellEnvironment.resolveNow(timeout: 60)
         #expect(!(resolved["PATH"] ?? "").isEmpty)
         #expect(resolved["SHLVL"] == nil)
         #expect(resolved["PWD"] == nil)
@@ -83,9 +85,11 @@ struct LoginShellEnvironmentTests {
 
         let tempPrefix = "kt-login-env-"
         let tempDir = FileManager.default.temporaryDirectory
-        let beforeFiles =
-            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
-            .filter { $0.hasPrefix(tempPrefix) } ?? []
+        func captureFiles() -> Set<String> {
+            Set((try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? [])
+                .filter { $0.hasPrefix(tempPrefix) }
+        }
+        let beforeFiles = captureFiles()
 
         let marker = "__KT_BATCH2_\(UUID().uuidString)__"
         let captured = try KeepTalkingLoginShellEnvironment.capture(
@@ -96,10 +100,13 @@ struct LoginShellEnvironmentTests {
         let parsed = KeepTalkingLoginShellEnvironment.parse(captured, marker: marker)
         #expect(parsed["BATCH2_ENV_KEY"] == "batch2-value")
 
-        let afterFiles =
-            (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path))?
-            .filter { $0.hasPrefix(tempPrefix) } ?? []
-        #expect(afterFiles.count <= beforeFiles.count)
+        // Another suite may be starting a shell of its own right now, and its file goes too.
+        var leftover = captureFiles().subtracting(beforeFiles)
+        let isClean = await eventually {
+            leftover.formIntersection(captureFiles())
+            return leftover.isEmpty
+        }
+        #expect(isClean)
 
         let previousMarker = ProcessInfo.processInfo.environment[
             KeepTalkingLoginShellEnvironment.resolvingMarkerVariable]

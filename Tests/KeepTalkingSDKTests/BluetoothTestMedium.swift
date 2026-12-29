@@ -4,7 +4,7 @@ import NIOConcurrencyHelpers
 @testable import KeepTalkingSDK
 
 /// One end of a pipe held in memory. `spoil` lets a test damage what this
-/// end writes.
+/// end writes, and `hold` keeps its writes waiting until the gate opens.
 final class MemoryPipe: KeepTalkingBluetoothPipe, @unchecked Sendable {
     private struct State {
         var inbox: [Data] = []
@@ -15,6 +15,7 @@ final class MemoryPipe: KeepTalkingBluetoothPipe, @unchecked Sendable {
     private let state = NIOLockedValueBox(State())
     private let other = NIOLockedValueBox<MemoryPipe?>(nil)
     let spoil = NIOLockedValueBox<(@Sendable (Data) -> Data)?>(nil)
+    let hold = NIOLockedValueBox<TestGate?>(nil)
 
     static func pair() -> (MemoryPipe, MemoryPipe) {
         let (one, two) = (MemoryPipe(), MemoryPipe())
@@ -36,6 +37,7 @@ final class MemoryPipe: KeepTalkingBluetoothPipe, @unchecked Sendable {
     }
 
     func write(_ bytes: Data) async throws {
+        await hold.withLockedValue { $0 }?.wait()
         guard !state.withLockedValue(\.isEnded), let other = other.withLockedValue({ $0 }) else {
             throw KeepTalkingBluetoothError.closed
         }
