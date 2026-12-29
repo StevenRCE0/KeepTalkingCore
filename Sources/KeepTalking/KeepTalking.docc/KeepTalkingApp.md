@@ -31,13 +31,13 @@ below name them in prose rather than with symbol links.
   hold several such identities side by side — a personal account and a
   provisioned work account, say — and switch the active one without losing
   the others' state.
-- **The transport.** One `AppTransport` owns the process's
-  ``KeepTalkingIrohTransportHost``, built from the active identity's settings
-  before any client exists, and every context's client is handed it as
-  ``KeepTalkingTransport``. Clients that only read the store get
-  ``KeepTalkingTransport/unavailable``. Changing the relay or the Bluetooth
-  mode replaces the host — the old one shuts down first, since the Bluetooth
-  radio serves one host at a time — and rebuilds the clients on it. Bluetooth
+- **The transport.** Each identity owns an `IdentityTransport` with its own
+  ``KeepTalkingIrohTransportHost``, built from that identity's settings
+  before any of its clients exist, and each of its contexts' clients is handed
+  it as ``KeepTalkingTransport``. Clients that only read the store get
+  ``KeepTalkingTransport/unavailable``. Changing an identity's relay or
+  Bluetooth mode replaces its host and rebuilds its clients on it; the other
+  identities are untouched. The hosts share the process's Bluetooth radio. Bluetooth
   permission is asked once; the answer is stored, and after a denial
   Bluetooth is only a Settings choice. On return from the background the app
   tells the host the network may have changed; recovery is the transport's
