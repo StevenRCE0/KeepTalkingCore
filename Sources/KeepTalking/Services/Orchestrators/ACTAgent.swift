@@ -619,8 +619,11 @@ extension KeepTalkingOrchestrationActuator {
             let nativeExecutions = NIOLockedValueBox<[AIOrchestrator.ToolExecution]>([])
             var nativeExecutor: AIOrchestrator.NativeToolExecutor? = nil
             if act.connector.capabilities.executesToolsNatively {
-                nativeExecutor = { calls in
+                nativeExecutor = { [kt] calls in
                     let finishCalls = calls.filter { $0.name == Self.finishToolFunctionName }
+                    if finishCalls.count < calls.count {
+                        await kt.queues.aiRunner.announceReply(in: agentTurnID, kt)
+                    }
                     if let last = finishCalls.last {
                         finish.withLockedValue { $0 = ACTFinish.parse(last.argumentsJSON) }
                     }
@@ -666,6 +669,7 @@ extension KeepTalkingOrchestrationActuator {
             let actionCalls = turn.toolCalls.filter { $0.name != Self.finishToolFunctionName }
 
             guard !isReporting, !actionCalls.isEmpty else { break }
+            if !turn.toolsExecutedNatively { await kt.queues.aiRunner.announceReply(in: agentTurnID, kt) }
 
             let executions: [AIOrchestrator.ToolExecution] =
                 turn.toolsExecutedNatively

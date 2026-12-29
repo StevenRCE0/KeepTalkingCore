@@ -185,6 +185,14 @@ actor KeepTalkingAIQueueRunner {
             id, from: [.parked], to: .running)(kt)
     }
 
+    /// A reply the checkpoints don't show: one inside an action, or inside a model that runs its own tools.
+    func announceReply(in agentTurnID: UUID?, _ kt: any KeepTalkingOperationContext) {
+        guard let agentTurnID, let (id, run) = runs.first(where: { $0.value.agentTurnID == agentTurnID }) else {
+            return
+        }
+        kt.queues.turnCompletions.send(.init(runID: id, contextID: run.contextID, isLast: false))
+    }
+
     private func publish(_ event: KeepTalkingAIQueueEvent, for id: UUID) {
         for observer in observers[id] ?? [] { observer.yield(event) }
     }
@@ -231,9 +239,9 @@ actor KeepTalkingAIQueueRunner {
                 try await KeepTalkingQueueActuator.update(id) {
                     $0.checkpoint = data
                 }(kt)
-                if let turn = KeepTalkingAgentTurnCompletion(runID: id, contextID: contextID, repliedAt: checkpoint) {
-                    kt.queues.turnCompletions.send(turn)
-                }
+                guard checkpoint.isReply else { return }
+                kt.queues.turnCompletions.send(
+                    .init(runID: id, contextID: contextID, isLast: checkpoint.isComplete))
             }
         )(client)
     }

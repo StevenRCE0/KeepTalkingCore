@@ -140,11 +140,8 @@ struct AIQueueTests {
         await fixture.model.release("first")
         let id = try await fixture.ask("first")
         #expect(try await eventually { seen.withLockedValue { $0.last?.isLast == true } })
-        #expect(
-            seen.withLockedValue { $0 }
-                == (1...3).map {
-                    .init(runID: id, contextID: fixture.contexts[0], turnCount: $0, isLast: $0 == 3)
-                })
+        #expect(seen.withLockedValue { $0.map(\.isLast) } == [false, false, true])
+        #expect(seen.withLockedValue { $0.allSatisfy { $0.runID == id && $0.contextID == fixture.contexts[0] } })
         #expect(try await eventually { fixture.runs.isEmpty })
         await fixture.shutdown()
     }

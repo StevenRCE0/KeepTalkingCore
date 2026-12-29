@@ -192,7 +192,7 @@ Every row appears in ``KeepTalkingAgentRunSnapshot``, published by the AI queue'
 | `suspended` | Waiting for an approval or another device. Its turn went to the next row. |
 | `failed(message:)` | Threw, and is kept so the user can retry or dismiss it. |
 
-While a run goes on, ``KeepTalkingQueues/turnCompletions`` sends a ``KeepTalkingAgentTurnCompletion`` each time the model replies, before the tools it calls have run. Its `isLast` marks the turn that ends the run, and arrives before the row goes.
+While a run goes on, ``KeepTalkingQueues/turnCompletions`` sends a ``KeepTalkingAgentTurnCompletion`` each time the model replies, before the tools it calls have run. The agent inside an action announces its replies on the same run. Its `isLast` marks the turn that ends the run, and arrives before the row goes.
 
 There is no completed state: a finished run's row is deleted. `KeepTalkingAIQueueActuator.cancel(_:)` removes a row in any state, stopping its run, and `retry(_:)` runs a failed one again from its last checkpoint.
 

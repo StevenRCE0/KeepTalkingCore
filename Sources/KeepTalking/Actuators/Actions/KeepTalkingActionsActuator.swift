@@ -277,7 +277,10 @@ public enum KeepTalkingActionsActuator {
                     let acpActionID = action.id
                     var onACPUpdate: (@Sendable (KeepTalkingACPUpdate) async -> Void)?
                     if assistantPublisher != nil || toolHintPublisher != nil {
-                        onACPUpdate = { update in
+                        onACPUpdate = { [kt] update in
+                            if update.kind == .toolCall {
+                                await kt.queues.aiRunner.announceReply(in: request.agentTurnID, kt)
+                            }
                             switch update.kind {
                                 case .toolCall, .toolFailure:
                                     try? await toolHintPublisher?(

@@ -56,21 +56,15 @@ struct AIAgentCheckpointTests {
     @Test("a reply is announced before its tools run, and once however many it calls")
     func announcesRepliesBeforeTheirTools() async throws {
         let probe = Probe()
-        let runID = UUID()
-        let contextID = UUID()
         _ = try await makeOrchestrator(probe: probe).run(
             messages: [.user("go")],
             tools: [],
             model: "test",
             onCheckpoint: { checkpoint in
-                if let turn = KeepTalkingAgentTurnCompletion(
-                    runID: runID, contextID: contextID, repliedAt: checkpoint)
-                {
-                    await probe.note("reply \(turn.turnCount)\(turn.isLast ? " last" : "")")
-                }
+                if checkpoint.isReply { await probe.note(checkpoint.isComplete ? "last reply" : "reply") }
             }
         )
-        #expect(await probe.events == ["reply 1", "first", "second", "reply 2 last"])
+        #expect(await probe.events == ["reply", "first", "second", "last reply"])
     }
 
     private func makeOrchestrator(probe: Probe) -> AIOrchestrator {
