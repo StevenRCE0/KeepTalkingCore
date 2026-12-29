@@ -62,6 +62,8 @@ struct LinkPreviewCacheTests {
     /// first still gets the answer, from the same fetch.
     @Test(.timeLimit(.minutes(1))) func anAskerGivingUpDoesNotCancelTheFetch() async throws {
         let answer = TestGate()
+        let watchdog = answer.open(after: .seconds(20))
+        defer { watchdog.cancel() }
         let upstream = CountingFetcher(delay: .zero, answer: answer)
         let cache = KeepTalkingLinkPreviewCache(wrapping: upstream)
 

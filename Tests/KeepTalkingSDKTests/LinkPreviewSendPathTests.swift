@@ -83,7 +83,10 @@ struct LinkPreviewSendPathTests {
 
     @Test(.timeLimit(.minutes(1))) func sendStopsWaitingAtTheBudget() async {
         let slow = URL(string: "https://slow.example")!
-        let fetcher = StubFetcher(previews: [Self.postURL: Self.postPreview], slowURL: slow)
+        let fetcher = StubFetcher(
+            previews: [Self.postURL: Self.postPreview, slow: Self.postPreview], slowURL: slow)
+        let watchdog = fetcher.slowAnswer.open(after: .seconds(20))
+        defer { watchdog.cancel() }
 
         let results = await KeepTalkingMessagingActuator.fetchLinkPreviews(
             [Self.postURL, slow],

@@ -57,6 +57,14 @@ actor TestGate {
         waiters.removeAll()
     }
 
+    /// Opens by itself in the end, so what should have stopped waiting fails its test instead of hanging it.
+    nonisolated func open(after delay: Duration) -> Task<Void, any Error> {
+        Task {
+            try await Task.sleep(for: delay)
+            await open()
+        }
+    }
+
     func wait() async {
         if isOpen { return }
         await withCheckedContinuation { waiters.append($0) }
