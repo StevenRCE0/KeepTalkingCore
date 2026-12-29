@@ -358,6 +358,7 @@ they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
 
 - ``KeepTalkingQueues``
 - ``KeepTalkingAgentRunSnapshot``
+- ``KeepTalkingAgentTurnCompletion``
 - ``KeepTalkingActionRunPool``
 - ``KeepTalkingActionRun``
 

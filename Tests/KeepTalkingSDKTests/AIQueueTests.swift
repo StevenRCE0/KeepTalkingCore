@@ -16,10 +16,12 @@ struct AIQueueTests {
         private(set) var started: [String] = []
         private var failures: Set<String> = []
         private var open: Set<String> = []
+        private var toolTurns: [String: Int] = [:]
 
         func fail(_ prompt: String) { failures.insert(prompt) }
         func succeed(_ prompt: String) { failures.remove(prompt) }
         func release(_ prompt: String) { open.insert(prompt) }
+        func callTools(_ prompt: String, turns: Int) { toolTurns[prompt] = turns }
 
         func completeTurn(
             messages: [AIMessage], tools: [KeepTalkingActionToolDefinition], model: String, toolChoice: AIToolChoice?,
@@ -31,6 +33,12 @@ struct AIQueueTests {
             started.append(prompt)
             while !open.contains(prompt) { try await Task.sleep(for: .milliseconds(5)) }
             if failures.contains(prompt) { throw SampleError() }
+            if let turns = toolTurns[prompt], turns > 0 {
+                toolTurns[prompt] = turns - 1
+                return AITurnResult(
+                    assistantText: nil,
+                    toolCalls: ["a", "b"].map { .init(id: "\($0)\(turns)", name: "unknown", argumentsJSON: "{}") })
+            }
             return AITurnResult(assistantText: "done \(prompt)", toolCalls: [])
         }
     }
@@ -124,6 +132,28 @@ struct AIQueueTests {
         await fixture.model.release("third")
         #expect(try await eventually { fixture.runs.isEmpty })
         #expect(try await fixture.count("done second") == 1)
+        await fixture.shutdown()
+    }
+
+    @Test("each turn of a run is announced once, however many tools it called, and the last one says so")
+    func turnCompletions() async throws {
+        let fixture = try await Fixture()
+        let seen = NIOLockedValueBox<[KeepTalkingAgentTurnCompletion]>([])
+        let subscription = fixture.identity.queues.turnCompletions.observe { turn in
+            seen.withLockedValue { $0.append(turn) }
+        }
+        defer { subscription.cancel() }
+        await fixture.start()
+        await fixture.model.callTools("first", turns: 2)
+        await fixture.model.release("first")
+        let id = try await fixture.ask("first")
+        #expect(try await eventually { seen.withLockedValue { $0.last?.isLast == true } })
+        #expect(
+            seen.withLockedValue { $0 }
+                == (1...3).map {
+                    .init(runID: id, contextID: fixture.contexts[0], turnCount: $0, isLast: $0 == 3)
+                })
+        #expect(try await eventually { fixture.runs.isEmpty })
         await fixture.shutdown()
     }
 

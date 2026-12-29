@@ -231,6 +231,11 @@ actor KeepTalkingAIQueueRunner {
                 try await KeepTalkingQueueActuator.update(id) {
                     $0.checkpoint = data
                 }(kt)
+                guard !checkpoint.hasActiveToolTurn else { return }
+                kt.queues.turnCompletions.send(
+                    .init(
+                        runID: id, contextID: contextID, turnCount: checkpoint.completedTurnCount,
+                        isLast: checkpoint.isComplete))
             }
         )(client)
     }

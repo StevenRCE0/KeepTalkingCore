@@ -128,6 +128,21 @@ public final class KeepTalkingAIQueueEntry: Model, @unchecked Sendable {
     }
 }
 
+/// One model turn of a run, its tool calls included. A run takes as many as it needs.
+public struct KeepTalkingAgentTurnCompletion: Sendable, Equatable {
+    public let runID: UUID
+    public let contextID: UUID
+    public let turnCount: Int
+    public let isLast: Bool
+
+    public init(runID: UUID, contextID: UUID, turnCount: Int, isLast: Bool) {
+        self.runID = runID
+        self.contextID = contextID
+        self.turnCount = turnCount
+        self.isLast = isLast
+    }
+}
+
 public struct KeepTalkingAgentRunSnapshot: Sendable, Identifiable, Equatable {
     public enum State: Sendable, Equatable {
         case queued
