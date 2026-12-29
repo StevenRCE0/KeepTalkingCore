@@ -15,6 +15,16 @@ extension KeepTalkingPeerClient {
         }
     }
 
+    /// Shares settings changed here. The push reaches devices with no link up.
+    public func publishPreferences(_ preferences: [KeepTalkingDirectTransactionDTO]) {
+        guard !preferences.isEmpty else { return }
+        publishTransactions(preferences)
+        spawn {
+            await $0.pushToOwners(
+                .contextMessage, kind: .revocation, sealing: preferences, as: Self.preferencesPurpose)
+        }
+    }
+
     func syncTransactions(with nodeID: UUID) async {
         guard isOwner(nodeID) else { return }
         let set = transactionSet(with: nodeID)
@@ -30,7 +40,7 @@ extension KeepTalkingPeerClient {
             }
             guard let firstPage = result.firstPage else { return }
             try await set.absorb(
-                firstPage: firstPage,
+                firstPage: firstPage.elements,
                 nextBefore: result.nextBefore,
                 request: { KeepTalkingDirectTransactionPageRequest(before: $0) },
                 dispatch: { request in
@@ -56,7 +66,7 @@ extension KeepTalkingPeerClient {
                     let page = try await set.firstPage(unlessMatching: digest)
                     let result = KeepTalkingDirectTransactionDigestResult(
                         request: request,
-                        firstPage: page?.items,
+                        firstPage: (page?.items).map(KeepTalkingLenientList.init),
                         nextBefore: page?.nextBefore
                     )
                     try send(KeepTalkingDirectTransactionSyncEnvelope.digestResult(result), to: nodeID)
@@ -64,7 +74,7 @@ extension KeepTalkingPeerClient {
                     let page = try await set.page(before: request.before)
                     let result = KeepTalkingDirectTransactionPageResult(
                         request: request.request,
-                        items: page.items,
+                        page: KeepTalkingLenientList(page.items),
                         nextBefore: page.nextBefore
                     )
                     try send(KeepTalkingDirectTransactionSyncEnvelope.pageResult(result), to: nodeID)
@@ -73,7 +83,7 @@ extension KeepTalkingPeerClient {
                 case .pageResult(let result):
                     transactionPageResults.resolve(result.request, with: result)
                 case .push(let transactions):
-                    try await set.merge(transactions)
+                    try await set.merge(transactions.elements)
             }
         } catch {
             log("transaction sync from \(Self.short(nodeID)) failed: \(error.localizedDescription)")
@@ -131,6 +141,9 @@ extension KeepTalkingPeerClient {
                             case (false, true):
                                 signals.ownedContextChanges.send(.left(contextID))
                         }
+                    case .preference:
+                        try await KeepTalkingDirectTransactionActuator
+                            .markDirectTransactionApplied(transaction)(database)
                 }
             }
             requestSecrets(for: missing)
@@ -183,13 +196,15 @@ extension KeepTalkingPeerClient {
                     .mergeDirectTransactions(incoming)(database)
                 guard let self, !adopted.isEmpty else { return }
                 self.log("adopted \(adopted.count) transaction(s) from \(Self.short(nodeID))")
+                if adopted.contains(where: \.body.isPreference) { self.signals.preferenceChanges.send(()) }
                 self.publishTransactions(adopted, except: nodeID)
                 await self.processUnappliedTransactions()
             },
             send: { [weak self] transactions in
                 guard let self else { return }
                 do {
-                    try self.send(KeepTalkingDirectTransactionSyncEnvelope.push(transactions), to: nodeID)
+                    try self.send(
+                        KeepTalkingDirectTransactionSyncEnvelope.push(KeepTalkingLenientList(transactions)), to: nodeID)
                 } catch {
                     self.log("pushing transactions to \(Self.short(nodeID)) failed: \(error.localizedDescription)")
                 }

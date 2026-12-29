@@ -30,6 +30,25 @@ struct PushWakeTests {
         }
     }
 
+    @Test("the user's own devices get no push for what they typed, nor for their agents once that's off")
+    func ownDevicesSkipped() async throws {
+        let fixture = try await ContextWakeFixture.make(relationship: .owner)
+        let typed = KeepTalkingContextMessage.Sender.node(node: fixture.localNodeID)
+        let agent = KeepTalkingContextMessage.Sender.autonomous(name: "ai", node: fixture.localNodeID)
+
+        await fixture.wake(from: typed)
+        #expect(await fixture.wake.sent.isEmpty)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.count == 1)
+
+        try await KeepTalkingPreferenceActuator.setPreference(
+            KeepTalkingNotificationSettings.Change.ownAgentReplies(false).preference,
+            by: fixture.localNodeID
+        )(fixture.store.database)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.count == 1)
+    }
+
     @Test("a message that fits rides the push whole, and the receiver stores it once")
     func fittingMessageRidesThePushWhole() async throws {
         let fixture = try await ContextWakeFixture.make()
@@ -445,7 +464,7 @@ private struct ContextWakeFixture {
     let wake: FakeWakeServer
     let sealedHandle = Data("sealed-handle".utf8)
 
-    static func make() async throws -> ContextWakeFixture {
+    static func make(relationship: KeepTalkingRelationship = .trusted) async throws -> ContextWakeFixture {
         let localNodeID = UUID()
         let remoteNodeID = UUID()
         let contextID = UUID()
@@ -468,7 +487,7 @@ private struct ContextWakeFixture {
         try await KeepTalkingNodeRelation(
             from: localNode,
             to: remoteNode,
-            relationship: .trusted
+            relationship: relationship
         ).save(on: store.database)
 
         let wake = FakeWakeServer()
@@ -488,6 +507,16 @@ private struct ContextWakeFixture {
             client: client,
             wake: wake
         )
+    }
+
+    func wake(from sender: KeepTalkingContextMessage.Sender) async {
+        await withKeepTalkingClient(client) { kt in
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: context,
+                message: KeepTalkingContextMessage(context: context, sender: sender, content: "Done"),
+                carriesAttachments: false
+            )(kt)
+        }
     }
 
     func sentContextEnvelopes() async throws -> [KeepTalkingPushWakeContextEnvelope] {

@@ -1699,6 +1699,51 @@ struct PeerClientTests {
         await carol.stop()
     }
 
+    @Test("a setting changed on one owner device reaches the other over the link and by push")
+    func preferencesReachOwners() async throws {
+        let sfu = FakePairSFU()
+        let wake = FakeWakeServer()
+        let alice = try await Node.started(on: sfu, wakeService: wake.service)
+        let bob = try await Node.started(on: sfu)
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        bob.client.setDeviceWakeHandles([
+            KeepTalkingPushWakeHandle(
+                id: UUID(), purpose: .contextMessage,
+                opaqueValue: "apns:" + Data("bob".utf8).base64EncodedString())
+        ])
+        #expect(try await eventually { alice.client.ownedDeviceStates[bob.id]?.deviceWakeHandles?.count == 1 })
+        let signalled = NIOLockedValueBox(false)
+        let subscription = bob.client.signals.preferenceChanges.observe { signalled.withLockedValue { $0 = true } }
+        defer { subscription.cancel() }
+
+        let contextID = UUID()
+        let row = try await KeepTalkingPreferenceActuator.setPreference(
+            KeepTalkingNotificationSettings.Change.contextLevel(contextID, .muted).preference,
+            by: alice.id
+        )(alice.store.database)
+        alice.client.publishPreferences([row])
+
+        #expect(try await eventually { signalled.withLockedValue { $0 } })
+        let settings = try await KeepTalkingPreferenceActuator.notificationSettings(
+            localNodeID: bob.id)(bob.store.database)
+        #expect(settings.level(in: contextID) == .muted)
+
+        #expect(try await eventually { await wake.sent.contains { $0.kind == .revocation } })
+        let push = try #require(await wake.sent.first { $0.kind == .revocation })
+        let sealed = try JSONDecoder().decode(KeepTalkingAsymmetricCipherEnvelope.self, from: push.payload)
+        try await KeepTalkingDirectTransaction.query(on: bob.store.database).delete()
+        let taken = try await KeepTalkingPreferenceActuator.receivePushedPreferences(
+            sealed, localNodeID: bob.id, keychain: bob.keychain)(bob.store.database)
+        #expect(taken)
+        let pushed = try await KeepTalkingPreferenceActuator.notificationSettings(
+            localNodeID: bob.id)(bob.store.database)
+        #expect(pushed.level(in: contextID) == .muted)
+
+        await alice.stop()
+        await bob.stop()
+    }
+
     @Test("a trusted peer that isn't an owner device can't push transactions")
     func nonOwnerCannotPushTransactions() async throws {
         let sfu = FakePairSFU()

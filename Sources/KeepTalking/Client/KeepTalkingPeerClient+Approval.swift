@@ -12,7 +12,12 @@ extension KeepTalkingPeerClient {
     }
 
     func approvalAsked(_ ask: KeepTalkingApprovalAsk) {
-        spawn { await $0.pushToOwners(.actionAuthorisation, kind: .action, sealing: ask, as: Self.askPurpose) }
+        spawn { client in
+            let settings = try? await KeepTalkingPreferenceActuator.notificationSettings(
+                localNodeID: client.localNodeID)(client.localStore.database)
+            guard settings?.alertsForRemoteApprovals ?? true else { return }
+            await client.pushToOwners(.actionAuthorisation, kind: .action, sealing: ask, as: Self.askPurpose)
+        }
     }
 
     func approvalSettled(_ settlement: KeepTalkingApprovalSettlement) {
@@ -35,8 +40,9 @@ extension KeepTalkingPeerClient {
 
     static let askPurpose = "push-wake-approval"
     static let settlePurpose = "push-wake-approval-settle"
+    static let preferencesPurpose = "push-wake-preferences"
 
-    private func pushToOwners(
+    func pushToOwners(
         _ purpose: KeepTalkingPushWakePurpose,
         kind: KeepTalkingPushWakeKind,
         sealing payload: some Encodable & Sendable,
