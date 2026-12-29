@@ -31,7 +31,8 @@ extension KeepTalkingEnvelopeKind {
                 .ownedContextJoinBundle,
                 .directTransactionSync,
                 .ownedDeviceExecutions,
-                .remoteAction:
+                .remoteAction,
+                .planShare:
                 return .interactive
             case .node,
                 .nodeStatus,

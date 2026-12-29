@@ -136,6 +136,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 try container.encode(try cast(KeepTalkingOneTimeBlobChunk.self), forKey: .payload)
             case .blobChunk:
                 try container.encode(try cast(KeepTalkingBlobChunkEnvelope.self), forKey: .payload)
+            case .planShare:
+                try container.encode(try cast(KeepTalkingPlanShareEnvelope.self), forKey: .payload)
         }
     }
 
@@ -269,6 +271,8 @@ public struct KeepTalkingEnvelopePacket: Codable, Sendable {
                 return try container.decode(KeepTalkingOneTimeBlobChunk.self, forKey: .payload)
             case .blobChunk:
                 return try container.decode(KeepTalkingBlobChunkEnvelope.self, forKey: .payload)
+            case .planShare:
+                return try container.decode(KeepTalkingPlanShareEnvelope.self, forKey: .payload)
         }
     }
 }

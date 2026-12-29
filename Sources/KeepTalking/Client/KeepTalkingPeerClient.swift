@@ -401,6 +401,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 receiveActionRuns(executions, from: nodeID)
             case let remoteAction as KeepTalkingRemoteActionEnvelope:
                 spawn { await $0.receiveRemoteAction(remoteAction, from: nodeID) }
+            case let share as KeepTalkingPlanShareEnvelope:
+                signals.planShares.send(KeepTalkingPlanShareDelivery(nodeID: nodeID, envelope: share))
             default:
                 log("no direct handler for \(envelope.kind.rawValue) via \(path.rawValue)")
         }

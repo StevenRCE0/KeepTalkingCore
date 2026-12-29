@@ -38,5 +38,6 @@ public final class KeepTalkingPeerSignals: Sendable {
     /// An action of this device whose settings another of the user's changed.
     public let hostedActionChanges = KeepTalkingSignal<UUID>()
     public let approvalSettlements = KeepTalkingSignal<KeepTalkingApprovalSettlement>()
+    public let planShares = KeepTalkingSignal<KeepTalkingPlanShareDelivery>()
     public let log = KeepTalkingSignal<String>()
 }

@@ -16,7 +16,7 @@ struct EnvelopeDeliveryTests {
             KeepTalkingEnvelopeKind.message, .attachment, .voiceCallTranscriptLine, .actionCallRequest,
             .actionCallResult, .actionCatalogRequest, .actionCatalogResult, .encryptedAgentTurnContinuationResponse,
             .workspaceDelta, .ownedContextJoinRequest, .ownedContextJoinBundle, .directTransactionSync,
-            .ownedDeviceExecutions, .remoteAction,
+            .ownedDeviceExecutions, .remoteAction, .planShare,
         ] {
             #expect(kind.lane == .interactive, "\(kind)")
         }
@@ -89,6 +89,24 @@ struct EnvelopeDeliveryTests {
         #expect(chunk.kind.lane == .bulk)
         #expect(pull.kind.directPeerGate == .anyTrusted)
         #expect(chunk.kind.directPeerGate == .anyTrusted)
+    }
+
+    @Test("Plan share offers and answers survive the envelope packet and may come from any trusted peer")
+    func planSharePacket() throws {
+        let offer = KeepTalkingPlanShareEnvelope.offer(
+            KeepTalkingPlanShareOffer(
+                endpoint: URL(string: "https://plans.example/v1")!, inviteID: UUID(), secret: "s", tier: "extra",
+                monthlyCap: 500, expiresAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        for envelope in [
+            offer, .response(inviteID: UUID(), accepted: false), .revoke(inviteID: UUID()),
+            .membershipChanged(endpoint: URL(string: "https://plans.example/v1")!),
+        ] {
+            let decoded = try JSONDecoder().decode(
+                KeepTalkingEnvelopePacket.self, from: JSONEncoder().encode(KeepTalkingEnvelopePacket(envelope))
+            ).envelope
+            #expect(decoded as? KeepTalkingPlanShareEnvelope == envelope)
+        }
+        #expect(KeepTalkingEnvelopeKind.planShare.directPeerGate == .anyTrusted)
     }
 
     @Test("Chunk envelopes travel as raw bytes behind a JSON header, a few hundred bytes over their data")

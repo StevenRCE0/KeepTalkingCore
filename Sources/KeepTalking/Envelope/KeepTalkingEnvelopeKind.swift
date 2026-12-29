@@ -41,4 +41,5 @@ public enum KeepTalkingEnvelopeKind: String, Codable, Sendable {
     case oneTimeBlob
     case oneTimeBlobChunk
     case blobChunk
+    case planShare
 }

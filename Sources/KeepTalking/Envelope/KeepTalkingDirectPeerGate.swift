@@ -16,7 +16,7 @@ extension KeepTalkingEnvelopeKind {
     public var directPeerGate: KeepTalkingDirectPeerGate? {
         switch self {
             case .actionCatalogRequest, .actionCatalogResult, .actionCallRequest, .requestAck, .actionCallResult,
-                .oneTimeBlob, .oneTimeBlobChunk:
+                .oneTimeBlob, .oneTimeBlobChunk, .planShare:
                 return .anyTrusted
             case .ownedContextJoinRequest, .ownedContextJoinBundle, .directTransactionSync, .ownedDeviceState,
                 .ownedDeviceExecutions, .remoteAction:
