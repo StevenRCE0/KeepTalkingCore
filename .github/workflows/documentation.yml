@@ -10,9 +10,7 @@ name: Documentation
 #
 # iroh-ffi's Iroh.xcframework is a gitignored local build (see its
 # KEEPTALKING.md), so this job builds the macOS slice from the checkout and
-# caches it by iroh-ffi commit. Bluetooth stays off: it doesn't change the
-# Swift API, but cargo still reads iroh-ble-transport's manifest, which is why
-# that repository is checked out too.
+# caches it by iroh-ffi commit.
 
 on:
   push:
@@ -59,13 +57,6 @@ jobs:
         with:
           repository: StevenRCE0/iroh-ffi
           path: iroh-ffi
-
-      - name: Check out iroh-ble-transport
-        uses: actions/checkout@v4
-        with:
-          repository: mcginty/iroh-ble-transport
-          ref: 77b5eb9405d235cf5afd7fe1e76ec77f6edfd474
-          path: iroh-ble-transport
 
       - name: Report toolchain
         run: |

@@ -56,8 +56,7 @@ struct KeepTalkingIrohLinkTable: Sendable {
     private var lastToken: UInt64 = 0
 
     /// Whose turn it is: on the network the lower id dials; over Bluetooth
-    /// the higher one, since `iroh-ble-transport` keeps the connection whose
-    /// central holds the higher id.
+    /// the higher one.
     static func shouldDial(_ remote: Data, kind: Kind, myID: Data) -> Bool {
         kind == .network ? myID.lexicographicallyPrecedes(remote) : remote.lexicographicallyPrecedes(myID)
     }
