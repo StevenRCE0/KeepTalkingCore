@@ -128,7 +128,7 @@ public final class KeepTalkingAIQueueEntry: Model, @unchecked Sendable {
     }
 }
 
-/// One model turn of a run, its tool calls included. A run takes as many as it needs.
+/// One reply of the model in a run, sent before the tools it calls. A run takes as many as it needs.
 public struct KeepTalkingAgentTurnCompletion: Sendable, Equatable {
     public let runID: UUID
     public let contextID: UUID
@@ -140,6 +140,15 @@ public struct KeepTalkingAgentTurnCompletion: Sendable, Equatable {
         self.contextID = contextID
         self.turnCount = turnCount
         self.isLast = isLast
+    }
+
+    /// Nil for the checkpoints that follow a reply: one per tool call, and one when they're all done.
+    init?(runID: UUID, contextID: UUID, repliedAt checkpoint: AIAgentCheckpoint) {
+        let isCallingTools = checkpoint.hasActiveToolTurn && checkpoint.completedToolCallIndexes.isEmpty
+        guard checkpoint.isComplete || isCallingTools else { return nil }
+        self.init(
+            runID: runID, contextID: contextID,
+            turnCount: checkpoint.completedTurnCount + (isCallingTools ? 1 : 0), isLast: checkpoint.isComplete)
     }
 }
 

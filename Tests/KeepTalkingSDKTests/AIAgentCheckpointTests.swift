@@ -53,6 +53,26 @@ struct AIAgentCheckpointTests {
         #expect(await probe.turnCount == 2)
     }
 
+    @Test("a reply is announced before its tools run, and once however many it calls")
+    func announcesRepliesBeforeTheirTools() async throws {
+        let probe = Probe()
+        let runID = UUID()
+        let contextID = UUID()
+        _ = try await makeOrchestrator(probe: probe).run(
+            messages: [.user("go")],
+            tools: [],
+            model: "test",
+            onCheckpoint: { checkpoint in
+                if let turn = KeepTalkingAgentTurnCompletion(
+                    runID: runID, contextID: contextID, repliedAt: checkpoint)
+                {
+                    await probe.note("reply \(turn.turnCount)\(turn.isLast ? " last" : "")")
+                }
+            }
+        )
+        #expect(await probe.events == ["reply 1", "first", "second", "reply 2 last"])
+    }
+
     private func makeOrchestrator(probe: Probe) -> AIOrchestrator {
         AIOrchestrator(
             dependencies: .init(
@@ -74,7 +94,10 @@ struct AIAgentCheckpointTests {
     private actor Probe {
         var checkpoint: AIAgentCheckpoint?
         var turnCount = 0
+        private(set) var events: [String] = []
         private var executionCounts: [String: Int] = [:]
+
+        func note(_ event: String) { events.append(event) }
 
         func nextTurn() -> AITurnResult {
             turnCount += 1
@@ -93,6 +116,7 @@ struct AIAgentCheckpointTests {
         func execute(_ calls: [AIToolCall]) -> [AIOrchestrator.ToolExecution] {
             calls.map { call in
                 executionCounts[call.name, default: 0] += 1
+                note(call.name)
                 return .init(
                     toolCall: call,
                     messages: [.tool("ok", toolCallID: call.id)]
