@@ -27,7 +27,8 @@ import Logging
 ///   direct when hole punching works; the lower id dials. Rooms on the mesh
 ///   dial every member; rooms on the SFU open no peer links.
 /// - **Bluetooth** — optional, on the process-wide Bluetooth-only endpoint
-///   (`KeepTalkingIrohBluetoothRadio`), lent to one host at a time. Its
+///   (`KeepTalkingBluetoothRadio`), which every host in the process
+///   shares: one session per nearby device, joined by each host. Its
 ///   handshakes must run over Bluetooth, so it can't share the relay
 ///   endpoint; the higher id dials. Without the SFU, nearby devices are
 ///   found by reading the full key their advert only half-carries.
@@ -173,6 +174,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     static let identityRetryAfter: Duration = .seconds(30)
 
     public let configuration: Configuration
+    let radio: KeepTalkingBluetoothRadio
     /// Whether the SFU speaks a newer protocol than this build, which leaves
     /// only links to members it can still reach. Yields on change; for one
     /// reader.
@@ -181,14 +183,19 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
     let state = NIOLockedValueBox(State())
     let clock = SuspendingClock()
 
-    public init(configuration: Configuration, policy: DeliveryPolicy = .standard) {
+    public convenience init(configuration: Configuration, policy: DeliveryPolicy = .standard) {
+        self.init(configuration: configuration, policy: policy, radio: .shared)
+    }
+
+    init(configuration: Configuration, policy: DeliveryPolicy, radio: KeepTalkingBluetoothRadio) {
         self.configuration = configuration
+        self.radio = radio
         (outdated, outdatedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         state.withLockedValue { state in
             state.policy = policy
             state.sfu.resolvedID = configuration.configuredSFU
             if configuration.bluetooth != .off {
-                state.bluetooth.myID = KeepTalkingIrohBluetoothRadio.shared.endpointID
+                state.bluetooth.myID = radio.endpointID
             }
         }
     }
@@ -228,7 +235,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             state.tasks = []
             state.io = [:]
             state.table = KeepTalkingIrohLinkTable()
-            state.bluetooth.endpoint = nil
+            state.bluetooth.isHeld = false
             state.sfu = SFUState()
             return (state.endpoint, tasks, ios, sfu)
         }
@@ -238,7 +245,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
         sfu.1.forEach { $0.finish() }
         try? sfu.0?.close(errorCode: 0, reason: Data("shutdown".utf8))
         try? await endpoint?.close()
-        KeepTalkingIrohBluetoothRadio.shared.release(from: self)
+        radio.release(from: self)
         log("host shut down")
     }
 
@@ -265,7 +272,7 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
             state.endpoint = endpoint
             state.myEndpointID = myID
             state.tasks += [
-                Task { await self.acceptLoop(endpoint, kind: .network) },
+                Task { await self.acceptLoop(endpoint) },
                 Task { await self.sfuLoop(endpoint) },
                 Task { await self.maintenanceLoop() },
             ]
@@ -575,10 +582,16 @@ public final class KeepTalkingIrohTransportHost: @unchecked Sendable {
 
     /// Finishes a link's doorbell, cancels its tasks and closes its
     /// connection.
+    /// Ends our use of a link: a network connection closes; a Bluetooth
+    /// session is shared, so we only leave it.
     static func tearDown(_ io: LinkIO, reason: String) {
         io.doorbells.values.forEach { $0.finish() }
         io.tasks.forEach { $0.cancel() }
-        try? io.connection?.close(errorCode: 0, reason: Data(reason.utf8))
+        if let leave = io.leave {
+            leave(reason)
+        } else {
+            try? io.connection?.close(errorCode: 0, reason: Data(reason.utf8))
+        }
     }
 
     // MARK: - Log
@@ -689,7 +702,7 @@ extension KeepTalkingIrohTransportHost {
 
     struct BluetoothState {
         var myID: Data?
-        var endpoint: Endpoint?
+        var isHeld = false
         var starting = false
         var wanted = false
         var generation: UInt64 = 0
@@ -748,6 +761,8 @@ extension KeepTalkingIrohTransportHost {
         var doorbells: [Lane: AsyncStream<Void>.Continuation] = [:]
         var tasks: [Task<Void, Never>] = []
         var watch: WatchHandle?
+        var bluetoothLink: KeepTalkingBluetoothLink?
+        var leave: (@Sendable (String) -> Void)?
     }
 
     struct MemberKey: Hashable {
@@ -835,6 +850,12 @@ extension KeepTalkingIrohTransportHost {
 
         var connectedLinks: [Data] {
             table.links.filter(\.value.isConnected).map(\.key)
+        }
+
+        var helloContexts: [HelloContext] {
+            membership.contexts.map { topic, context in
+                (context.nodeID, context.key, attachments[topic]?.isListening == true)
+            }
         }
 
         /// A member, or a nearby device whose hello we haven't seen refused.

@@ -91,7 +91,6 @@ public struct KeepTalkingIrohInstruments: Sendable {
         public var radioPaused: Bool
         public var txBytes: UInt64
         public var rxBytes: UInt64
-        public var retransmits: UInt64
         public var devices: [BluetoothDevice]
         public var nearby: [String]
         public var strangers: Int
@@ -100,10 +99,8 @@ public struct KeepTalkingIrohInstruments: Sendable {
     public struct BluetoothDevice: Sendable, Identifiable {
         public var id: String
         public var phase: String
-        public var connectPath: String?
         public var endpointID: String?
         public var prefix: String?
-        public var failures: Int
     }
 
     public struct Event: Sendable, Identifiable {

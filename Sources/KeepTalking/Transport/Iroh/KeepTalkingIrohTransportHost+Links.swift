@@ -11,14 +11,48 @@ extension KeepTalkingIrohTransportHost {
 
     // MARK: - Dialling
 
+    /// What a link runs on: an iroh connection of our own, or the radio's
+    /// session with a nearby device, which other hosts may be on too.
+    enum Carrier {
+        case network(Connection)
+        case bluetooth(KeepTalkingBluetoothLink)
+
+        var kind: LinkKind {
+            switch self {
+                case .network: return .network
+                case .bluetooth: return .bluetooth
+            }
+        }
+
+        /// Tells one connection to an endpoint from the next.
+        var stableID: UInt64 {
+            switch self {
+                case .network(let connection): return connection.stableId()
+                case .bluetooth(let link): return link.id
+            }
+        }
+    }
+
     /// Dials `endpointID` when a link is wanted (its room is on the mesh), it's
     /// our turn and backoff allows; the other side waits for us.
     func ensureLink(to endpointID: Data, kind: LinkKind) {
         let now = clock.now
+        // Another host may already hold the session with this device, and
+        // then neither side dials again: join it, whoever's turn it is.
+        if kind == .bluetooth, let link = radio.openLink(to: endpointID) {
+            let joins = state.withLockedValue { state in
+                !state.isShutDown && state.bluetooth.isHeld && state.table.links[endpointID] == nil
+                    && state.wantsDial(endpointID, now: now)
+            }
+            if joins {
+                acceptBluetooth(link)
+                return
+            }
+        }
         let token = state.withLockedValue { state -> UInt64? in
             let myID = kind == .network ? state.myEndpointID : state.bluetooth.myID
-            let endpoint = kind == .network ? state.endpoint : state.bluetooth.endpoint
-            guard !state.isShutDown, endpoint != nil, let myID, state.wantsDial(endpointID, now: now) else {
+            let ready = kind == .network ? state.endpoint != nil : state.bluetooth.isHeld
+            guard !state.isShutDown, ready, let myID, state.wantsDial(endpointID, now: now) else {
                 return nil
             }
             return state.table.beginDial(to: endpointID, kind: kind, myID: myID, now: now)
@@ -35,26 +69,29 @@ extension KeepTalkingIrohTransportHost {
         var attempt = 0
         while !Task.isCancelled {
             let now = clock.now
-            let endpoint = state.withLockedValue { state -> Endpoint? in
+            let (dials, endpoint) = state.withLockedValue { state -> (Bool, Endpoint?) in
                 guard state.table.ownsDial(endpointID, token: token), state.wantsDial(endpointID, now: now) else {
-                    return nil
+                    return (false, nil)
                 }
                 state.table.noteDialAttempt(endpointID, token: token)
-                return kind == .network ? state.endpoint : state.bluetooth.endpoint
+                return kind == .network ? (state.endpoint != nil, state.endpoint) : (state.bluetooth.isHeld, nil)
             }
-            guard let endpoint else { break }
+            guard dials else { break }
             let started = clock.now
             do {
-                let addr = EndpointAddr(
-                    id: try EndpointId.fromBytes(bytes: endpointID),
-                    relayUrl: kind == .network ? configuration.relayURL : nil,
-                    addresses: []
-                )
-                let connection =
-                    kind == .bluetooth
-                    ? try await Self.connect(endpoint, to: addr, within: Self.bluetoothDialTimeout)
-                    : try await endpoint.connect(addr: addr, alpn: Self.peerALPN)
-                install(connection, endpointID: endpointID, side: .dialed, kind: kind, token: token, started: started)
+                let carrier: Carrier
+                if let endpoint {
+                    let addr = EndpointAddr(
+                        id: try EndpointId.fromBytes(bytes: endpointID),
+                        relayUrl: configuration.relayURL,
+                        addresses: []
+                    )
+                    carrier = .network(try await endpoint.connect(addr: addr, alpn: Self.peerALPN))
+                } else {
+                    carrier = .bluetooth(
+                        try await radio.link(to: endpointID, for: self, within: Self.bluetoothDialTimeout))
+                }
+                install(carrier, endpointID: endpointID, side: .dialed, token: token, started: started)
                 return
             } catch {
                 attempt += 1
@@ -62,51 +99,34 @@ extension KeepTalkingIrohTransportHost {
                     "dial \(kind.rawValue) \(Self.hex(endpointID).prefix(10)) failed (#\(attempt)): \(error.localizedDescription)"
                 )
                 // A Bluetooth dial fails at once while the other side's radio
-                // is paused, and that side may claim it any second.
+                // is off, and that side may claim it any second.
                 try? await Task.sleep(for: kind == .bluetooth ? .seconds(3) : .seconds(min(1 << min(attempt, 4), 16)))
             }
         }
         state.withLockedValue { state in
             guard state.table.ownsDial(endpointID, token: token) else { return }
             state.table.endDial(endpointID, token: token)
-            if state.io[endpointID]?.connection == nil { state.io[endpointID] = nil }
-        }
-    }
-
-    /// `endpoint.connect`, given up on after `timeout`. iroh can't cancel it
-    /// from Swift, so a connection that arrives too late is closed.
-    private static func connect(
-        _ endpoint: Endpoint,
-        to addr: EndpointAddr,
-        within timeout: Duration
-    ) async throws -> Connection {
-        try await withDetachedTimeout(
-            timeout,
-            cancelOperationOnSettle: false,
-            onTimeout: { HostError.dialTimedOut(timeout) },
-            onLateSuccess: { connection in
-                try? connection.close(errorCode: 0, reason: Data("dial timed out".utf8))
+            if state.io[endpointID]?.connection == nil, state.io[endpointID]?.bluetoothLink == nil {
+                state.io[endpointID] = nil
             }
-        ) {
-            try await endpoint.connect(addr: addr, alpn: peerALPN)
         }
     }
 
     // MARK: - Accepting
 
-    func acceptLoop(_ endpoint: Endpoint, kind: LinkKind) async {
+    func acceptLoop(_ endpoint: Endpoint) async {
         while !Task.isCancelled, let incoming = await endpoint.acceptNext() {
-            handleIncoming(incoming, kind: kind)
+            handleIncoming(incoming)
         }
     }
 
-    /// An incoming connection on the process-wide Bluetooth endpoint while
-    /// this host holds it.
-    func acceptBluetooth(_ incoming: Incoming) {
-        handleIncoming(incoming, kind: .bluetooth)
+    /// A session on the process-wide Bluetooth radio that this host may
+    /// join: one the radio just took in, or one that was up when we claimed.
+    func acceptBluetooth(_ link: KeepTalkingBluetoothLink) {
+        install(.bluetooth(link), endpointID: link.remoteID, side: .accepted, token: nil, started: clock.now)
     }
 
-    private func handleIncoming(_ incoming: Incoming, kind: LinkKind) {
+    private func handleIncoming(_ incoming: Incoming) {
         Task {
             let started = clock.now
             do {
@@ -117,33 +137,32 @@ extension KeepTalkingIrohTransportHost {
                 }
                 let connection = try await accepting.connect()
                 install(
-                    connection,
+                    .network(connection),
                     endpointID: connection.remoteId().toBytes(),
                     side: .accepted,
-                    kind: kind,
                     token: nil,
                     started: started
                 )
             } catch {
-                log("accept \(kind.rawValue) failed: \(error.localizedDescription)")
+                log("accept failed: \(error.localizedDescription)")
             }
         }
     }
 
     // MARK: - Installing
 
-    /// Takes in a connection. Refused — and closed — when the host stopped,
-    /// a Bluetooth link arrives after we let the radio go, or the dial that
-    /// made it no longer owns its slot.
+    /// Takes in a link. Refused — and closed, or left when it's the radio's
+    /// — when the host stopped, a Bluetooth link arrives after we let the
+    /// radio go, or the dial that made it no longer owns its slot.
     private func install(
-        _ connection: Connection,
+        _ carrier: Carrier,
         endpointID: Data,
         side: KeepTalkingIrohLinkTable.Side,
-        kind: LinkKind,
         token: UInt64?,
         started: Instant
     ) {
-        let stableID = connection.stableId()
+        let kind = carrier.kind
+        let stableID = carrier.stableID
         let now = clock.now
         var doorbells: [Lane: AsyncStream<Void>] = [:]
         var bells: [Lane: AsyncStream<Void>.Continuation] = [:]
@@ -152,9 +171,33 @@ extension KeepTalkingIrohTransportHost {
             doorbells[lane] = doorbell
             bells[lane] = bell
         }
-        let outcome = mutateLinks(touching: [endpointID]) { state -> (installed: Bool, replaced: LinkIO?) in
-            guard !state.isShutDown, kind == .network || state.bluetooth.endpoint != nil else {
-                return (false, nil)
+        var connection: Connection?
+        var bluetoothLink: KeepTalkingBluetoothLink?
+        var leave: (@Sendable (String) -> Void)?
+        switch carrier {
+            case .network(let own):
+                connection = own
+            case .bluetooth(let link):
+                guard link.join(self) else {
+                    bells.values.forEach { $0.finish() }
+                    return
+                }
+                bluetoothLink = link
+                leave = { [weak self] reason in
+                    guard let self else { return }
+                    link.leave(self, reason: reason)
+                }
+        }
+        let io = LinkIO(connection: connection, doorbells: bells, bluetoothLink: bluetoothLink, leave: leave)
+        let outcome = mutateLinks(touching: [endpointID]) {
+            state -> (installed: Bool, replaced: LinkIO?, holds: Bool) in
+            guard !state.isShutDown, kind == .network || state.bluetooth.isHeld else {
+                return (false, nil, false)
+            }
+            // The radio offers a link to every host, and a host's own dial
+            // returns it too: whichever came first stands.
+            if let bluetoothLink, state.io[endpointID]?.bluetoothLink === bluetoothLink {
+                return (false, nil, true)
             }
             let result = state.table.install(
                 endpointID,
@@ -165,41 +208,43 @@ extension KeepTalkingIrohTransportHost {
                 now: now,
                 latency: now - started
             )
-            guard case .installed(let replacedID) = result else { return (false, nil) }
+            guard case .installed(let replacedID) = result else { return (false, nil, false) }
             let previous = state.io[endpointID]
             let replaced = replacedID == nil ? nil : previous
-            state.io[endpointID] = LinkIO(connection: connection, doorbells: bells)
-            return (true, replaced)
+            state.io[endpointID] = io
+            return (true, replaced, false)
         }
         guard outcome.installed else {
             bells.values.forEach { $0.finish() }
-            try? connection.close(errorCode: 0, reason: Data("unwanted".utf8))
+            if let leave {
+                if !outcome.holds { leave("unwanted") }
+            } else {
+                try? connection?.close(errorCode: 0, reason: Data("unwanted".utf8))
+            }
             return
         }
         if let replaced = outcome.replaced { Self.tearDown(replaced, reason: "superseded") }
 
-        // Two long-lived lanes plus a stream per bulk frame in flight.
-        try? connection.setMaxConcurrentUniStreams(count: 64)
-        let watcher = LinkPathWatcher(host: self, endpointID: endpointID, stableID: stableID)
-        let watch = connection.watchPathEvents(callback: watcher)
         let laneDoorbells = doorbells
         var tasks = Lane.allCases.map { lane in
             let doorbell = laneDoorbells[lane]!
             return Task {
-                await self.lanePump(
-                    endpointID,
-                    stableID: stableID,
-                    connection: connection,
-                    lane: lane,
-                    doorbell: doorbell
-                )
+                await self.lanePump(endpointID, carrier: carrier, lane: lane, doorbell: doorbell)
             }
         }
-        tasks += [
-            Task { await self.acceptStreams(endpointID, connection: connection) },
-            Task { await self.datagramLoop(endpointID, connection: connection) },
-            Task { await self.watchClosed(endpointID, connection: connection) },
-        ]
+        tasks.append(Task { await self.watchClosed(endpointID, carrier: carrier) })
+        var watch: WatchHandle?
+        // The radio reads a Bluetooth session once, for every host on it.
+        if let connection {
+            // Two long-lived lanes plus a stream per bulk frame in flight.
+            try? connection.setMaxConcurrentUniStreams(count: 64)
+            let watcher = LinkPathWatcher(host: self, endpointID: endpointID, stableID: stableID)
+            watch = connection.watchPathEvents(callback: watcher)
+            tasks += [
+                Task { await self.acceptStreams(endpointID, connection: connection) },
+                Task { await self.datagramLoop(endpointID, connection: connection) },
+            ]
+        }
         let current = state.withLockedValue { state -> Bool in
             guard state.table.isCurrent(endpointID, stableID: stableID) else { return false }
             state.io[endpointID]?.tasks = tasks
@@ -210,26 +255,29 @@ extension KeepTalkingIrohTransportHost {
             tasks.forEach { $0.cancel() }
             return
         }
+        let path = connection.map(Self.selectedPath) ?? "bluetooth"
         log(
-            "\(kind.rawValue) peer \(Self.hex(endpointID).prefix(10)) \(side.rawValue) in \(Self.ms(now - started)) via \(Self.selectedPath(connection))"
+            "\(kind.rawValue) peer \(Self.hex(endpointID).prefix(10)) \(side.rawValue) in \(Self.ms(now - started)) via \(path)"
         )
         bells.values.forEach { $0.yield() }
         sendHello(to: [endpointID])
+        if let hello = bluetoothLink?.heardHello { handlePeerFrame(hello, from: endpointID) }
     }
 
     // MARK: - Pumps, streams, datagrams
 
     /// Writes one lane of this link: control carries the link's own frames
     /// (hellos) first, then each lane carries the queues of the members this
-    /// link carries. Control and interactive ride one long-lived stream each;
-    /// every bulk frame gets a stream of its own.
+    /// link carries. On a connection control and interactive ride one
+    /// long-lived stream each and every bulk frame gets a stream of its own;
+    /// a Bluetooth session has the lanes built in.
     private func lanePump(
         _ endpointID: Data,
-        stableID: UInt64,
-        connection: Connection,
+        carrier: Carrier,
         lane: Lane,
         doorbell: AsyncStream<Void>
     ) async {
+        let stableID = carrier.stableID
         let streamType = KeepTalkingIrohPeerFrame.StreamType.lane(lane)
         var stream: SendStream?
         do {
@@ -250,13 +298,18 @@ extension KeepTalkingIrohTransportHost {
                     }
                     guard let batch else { return }
                     if batch.isEmpty { break }
-                    try await Self.writeLaneBatch(
-                        batch,
-                        lane: lane,
-                        streamType: streamType,
-                        on: connection,
-                        stream: &stream
-                    )
+                    switch carrier {
+                        case .network(let connection):
+                            try await Self.writeLaneBatch(
+                                batch,
+                                lane: lane,
+                                streamType: streamType,
+                                on: connection,
+                                stream: &stream
+                            )
+                        case .bluetooth(let link):
+                            try await link.write(batch, lane: lane)
+                    }
                     let bytes = batch.reduce(0) { $0 + $1.count }
                     state.withLockedValue { state in
                         state.table.update(endpointID) {
@@ -268,9 +321,17 @@ extension KeepTalkingIrohTransportHost {
             }
             try? await stream?.finish()
         } catch {
-            if connection.closeReason() == nil {
-                log("peer \(Self.hex(endpointID).prefix(10)) write: \(error.localizedDescription)")
-                try? connection.close(errorCode: 1, reason: Data("write failed".utf8))
+            switch carrier {
+                case .network(let connection):
+                    if connection.closeReason() == nil {
+                        log("peer \(Self.hex(endpointID).prefix(10)) write: \(error.localizedDescription)")
+                        try? connection.close(errorCode: 1, reason: Data("write failed".utf8))
+                    }
+                case .bluetooth(let link):
+                    if link.isOpen {
+                        log("peer \(Self.hex(endpointID).prefix(10)) write: \(error.localizedDescription)")
+                        link.close()
+                    }
             }
         }
     }
@@ -314,25 +375,72 @@ extension KeepTalkingIrohTransportHost {
     private func datagramLoop(_ endpointID: Data, connection: Connection) async {
         while !Task.isCancelled {
             guard let datagram = try? await connection.readDatagram() else { return }
-            noteHeard(endpointID)
-            guard let split = KeepTalkingIrohSFUFrame.splitDatagram(datagram) else { continue }
-            let (topic, payload) = split
-            let route = state.withLockedValue { state -> (KeepTalkingIrohAttachment, UUID?)? in
-                state.table.update(endpointID) { $0.datagramsReceived += 1 }
-                guard let sink = state.attachments[topic]?.sink else { return nil }
-                return (sink, state.membership.nodeID(for: endpointID, in: topic))
-            }
-            if let route {
-                route.0.deliverRealtime(payload, from: route.1)
-            }
+            handleDatagram(datagram, from: endpointID)
+        }
+    }
+
+    private func handleDatagram(_ datagram: Data, from endpointID: Data) {
+        noteHeard(endpointID)
+        guard let split = KeepTalkingIrohSFUFrame.splitDatagram(datagram) else { return }
+        let (topic, payload) = split
+        let route = state.withLockedValue { state -> (KeepTalkingIrohAttachment, UUID?)? in
+            state.table.update(endpointID) { $0.datagramsReceived += 1 }
+            guard let sink = state.attachments[topic]?.sink else { return nil }
+            return (sink, state.membership.nodeID(for: endpointID, in: topic))
+        }
+        if let route {
+            route.0.deliverRealtime(payload, from: route.1)
+        }
+    }
+
+    // MARK: - The radio's links
+
+    /// A frame that arrived on a Bluetooth session we joined.
+    func bluetoothFrame(_ body: Data, from endpointID: Data) {
+        handlePeerFrame(body, from: endpointID)
+    }
+
+    func isMember(_ endpointID: Data) -> Bool {
+        state.withLockedValue { $0.membership.isMember(endpointID) }
+    }
+
+    /// Our part of a Bluetooth session's hello: freshly sealed presence
+    /// for every context attached to this host.
+    func bluetoothHelloBlobs() -> [Data] {
+        let snapshot = state.withLockedValue { state -> (Data, Data?, [HelloContext])? in
+            state.myEndpointID.map { ($0, state.bluetooth.myID, state.helloContexts) }
+        }
+        guard let (myID, bluetoothID, contexts) = snapshot else { return [] }
+        return Self.helloBlobs(contexts, myID: myID, bluetoothID: bluetoothID)
+    }
+
+    typealias HelloContext = (nodeID: UUID, key: KeepTalkingIrohPresenceSeal.Key, isListening: Bool)
+
+    static func helloBlobs(_ contexts: [HelloContext], myID: Data, bluetoothID: Data?) -> [Data] {
+        contexts.compactMap { nodeID, key, isListening in
+            try? KeepTalkingIrohPresenceSeal.seal(
+                nodeID: nodeID,
+                endpointID: myID,
+                bluetoothEndpointID: bluetoothID,
+                isListening: isListening,
+                key: key
+            )
         }
     }
 
     // MARK: - Closing and paths
 
-    private func watchClosed(_ endpointID: Data, connection: Connection) async {
-        let reason = await connection.closed()
-        let stableID = connection.stableId()
+    private func watchClosed(_ endpointID: Data, carrier: Carrier) async {
+        let reason: String
+        switch carrier {
+            case .network(let connection):
+                let cause = await connection.closed()
+                reason = "\(cause)"
+            case .bluetooth(let link):
+                await link.closed()
+                reason = "bluetooth session ended"
+        }
+        let stableID = carrier.stableID
         let now = clock.now
         let closed = mutateLinks(touching: [endpointID]) { state -> (LinkIO?, LinkKind?)? in
             guard state.table.isCurrent(endpointID, stableID: stableID) else { return nil }
@@ -402,7 +510,7 @@ extension KeepTalkingIrohTransportHost {
 
     /// Delivered for any attached topic: the payload only opens for holders
     /// of the topic's key.
-    private func handlePeerFrame(_ body: Data, from endpointID: Data) {
+    func handlePeerFrame(_ body: Data, from endpointID: Data) {
         guard let frame = KeepTalkingIrohPeerFrame.decode(body) else { return }
         noteHeard(endpointID)
         if frame.kind == .ping { return }
@@ -430,17 +538,19 @@ extension KeepTalkingIrohTransportHost {
 
     /// Says hello on the given links: freshly sealed presence for every
     /// attached context, so it can't be tied to what the SFU stored. A link
-    /// that had one a moment ago gets the next after `helloSpacing`.
+    /// that had one a moment ago gets the next after `helloSpacing`. On a
+    /// Bluetooth link the radio's session says it, for every host on it.
     func sendHello(to endpointIDs: [Data]) {
         let now = clock.now
+        state.withLockedValue { state in endpointIDs.compactMap { state.io[$0]?.bluetoothLink } }
+            .forEach { $0.helloChanged() }
         let snapshot = state.withLockedValue {
-            state -> (
-                Data, Data?, [(UUID, KeepTalkingIrohPresenceSeal.Key, Bool)], now: [Data], later: [(Data, Duration)]
-            )? in
+            state -> (Data, Data?, [HelloContext], now: [Data], later: [(Data, Duration)])? in
             guard let myID = state.myEndpointID else { return nil }
             var due: [Data] = []
             var later: [(Data, Duration)] = []
-            for id in endpointIDs where state.table.links[id]?.isConnected == true {
+            for id in endpointIDs
+            where state.table.links[id]?.isConnected == true && state.io[id]?.bluetoothLink == nil {
                 if let last = state.helloSentAt[id], now - last < Self.helloSpacing {
                     if state.helloPending.insert(id).inserted { later.append((id, Self.helloSpacing - (now - last))) }
                 } else {
@@ -448,10 +558,7 @@ extension KeepTalkingIrohTransportHost {
                     due.append(id)
                 }
             }
-            let contexts = state.membership.contexts.map { topic, context in
-                (context.nodeID, context.key, state.attachments[topic]?.isListening == true)
-            }
-            return (myID, state.bluetooth.myID, contexts, due, later)
+            return (myID, state.bluetooth.myID, state.helloContexts, due, later)
         }
         guard let (myID, bluetoothID, contexts, endpointIDs, later) = snapshot else { return }
         for (id, delay) in later {
@@ -463,16 +570,8 @@ extension KeepTalkingIrohTransportHost {
             }
         }
         guard !endpointIDs.isEmpty else { return }
-        let blobs = contexts.compactMap { nodeID, key, isListening in
-            try? KeepTalkingIrohPresenceSeal.seal(
-                nodeID: nodeID,
-                endpointID: myID,
-                bluetoothEndpointID: bluetoothID,
-                isListening: isListening,
-                key: key
-            )
-        }
-        let frame = KeepTalkingIrohPeerFrame.Hello.frame(blobs)
+        let frame = KeepTalkingIrohPeerFrame.Hello.frame(
+            Self.helloBlobs(contexts, myID: myID, bluetoothID: bluetoothID))
         let doorbells = state.withLockedValue { state in
             endpointIDs.compactMap { id -> AsyncStream<Void>.Continuation? in
                 guard state.table.links[id]?.isConnected == true else { return nil }
@@ -502,10 +601,12 @@ extension KeepTalkingIrohTransportHost {
             log("malformed hello from \(Self.hex(endpointID).prefix(10))")
             return
         }
+        // Every blob a context opens, not the first: a device running two
+        // identities in one context lists both on its one Bluetooth link.
         var opened: [(topic: Data, presence: KeepTalkingIrohPresenceSeal.Presence)] = []
         for (topic, key) in keys {
-            if let presence = blobs.lazy.compactMap({ KeepTalkingIrohPresenceSeal.open($0, key: key) }).first {
-                opened.append((topic, presence))
+            for blob in blobs {
+                if let presence = KeepTalkingIrohPresenceSeal.open(blob, key: key) { opened.append((topic, presence)) }
             }
         }
         let source: KeepTalkingIrohMembership.Source =

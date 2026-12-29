@@ -3,7 +3,7 @@ import Foundation
 import IrohLib
 
 /// Upkeep and Bluetooth: the once-a-second maintenance pass, the network
-/// gate, lending and returning the process-wide Bluetooth endpoint, and
+/// gate, claiming and releasing the process-wide Bluetooth radio, and
 /// finding nearby devices without the SFU.
 extension KeepTalkingIrohTransportHost {
     // MARK: - Maintenance
@@ -102,7 +102,7 @@ extension KeepTalkingIrohTransportHost {
             let wanted = gated || discovering
             state.bluetooth.discovering = discovering
             state.bluetooth.wanted = wanted
-            let running = state.bluetooth.endpoint != nil || state.bluetooth.starting
+            let running = state.bluetooth.isHeld || state.bluetooth.starting
             var startGeneration: UInt64?
             if wanted, !running, !state.isShutDown {
                 state.bluetooth.starting = true
@@ -125,14 +125,14 @@ extension KeepTalkingIrohTransportHost {
 
     private func startBluetooth(generation: UInt64) async {
         let proceed = state.withLockedValue { state -> Bool in
-            !state.isShutDown && state.bluetooth.endpoint == nil
+            !state.isShutDown && !state.bluetooth.isHeld
                 && state.bluetooth.starting
                 && state.bluetooth.wanted
                 && state.bluetooth.generation == generation
         }
         guard proceed else { return }
         do {
-            let endpoint = try await KeepTalkingIrohBluetoothRadio.shared.claim(for: self)
+            try await radio.claim(for: self)
             let targets = state.withLockedValue { state -> Set<Data>? in
                 if state.bluetooth.generation == generation {
                     state.bluetooth.starting = false
@@ -142,16 +142,17 @@ extension KeepTalkingIrohTransportHost {
                     state.bluetooth.wanted,
                     state.bluetooth.generation == generation
                 else { return nil }
-                state.bluetooth.endpoint = endpoint
+                state.bluetooth.isHeld = true
                 state.bluetooth.failure = nil
                 state.bluetooth.starts += 1
                 return state.membership.bluetoothIDs
             }
             guard let targets else {
-                KeepTalkingIrohBluetoothRadio.shared.release(from: self)
+                radio.release(from: self)
                 return
             }
-            log("bluetooth endpoint \(Self.hex(endpoint.id().toBytes()).prefix(10)) claimed")
+            log("bluetooth radio claimed")
+            for link in radio.openLinks() { acceptBluetooth(link) }
             for target in targets { ensureLink(to: target, kind: .bluetooth) }
         } catch {
             let changed = state.withLockedValue { state -> Bool in
@@ -165,13 +166,13 @@ extension KeepTalkingIrohTransportHost {
         }
     }
 
-    /// Drops our Bluetooth links and lends the endpoint back; with no other
-    /// holder the radio pauses.
+    /// Leaves our Bluetooth links and releases the radio; with no other
+    /// holder it pauses.
     private func stopBluetooth() {
         let closing = mutateLinks(touching: nil) { state -> [LinkIO] in
             state.bluetooth.generation &+= 1
             state.bluetooth.starting = false
-            state.bluetooth.endpoint = nil
+            state.bluetooth.isHeld = false
             let ids = state.table.links.filter { $0.value.kind == .bluetooth }.map(\.key)
             return ids.compactMap { id in
                 state.table.remove(id)
@@ -180,30 +181,21 @@ extension KeepTalkingIrohTransportHost {
             }
         }
         closing.forEach { Self.tearDown($0, reason: "bluetooth off") }
-        KeepTalkingIrohBluetoothRadio.shared.release(from: self)
-        log("bluetooth endpoint released")
+        radio.release(from: self)
+        log("bluetooth radio released")
     }
 
     // MARK: - Offline discovery
 
     /// Finds nearby KeepTalking devices without the SFU. Adverts carry a
-    /// 12-byte key prefix, which can't be dialled, so the full id is read
-    /// from the device (`KeepTalkingIrohBluetoothIdentityReader`) — only for
-    /// devices we're due to dial, whose prefix sorts below ours (the higher
-    /// Bluetooth id dials). A dialled device is wanted until its hello shows
-    /// we share no context. One read at a time.
+    /// 12-byte key prefix; the radio proves the whole key by a handshake
+    /// with the device — only for devices we're due to dial, whose prefix
+    /// sorts below ours (the higher Bluetooth id dials). A dialled device is
+    /// wanted until its hello shows we share no context. One at a time.
     private func discoverNearby(at now: Instant) {
-        guard
-            let bluetooth = state.withLockedValue({ state -> (endpoint: Endpoint, myID: Data)? in
-                guard let endpoint = state.bluetooth.endpoint, let myID = state.bluetooth.myID else { return nil }
-                return (endpoint, myID)
-            })
-        else { return }
-        let devices: [(deviceID: String, prefix: Data)] = (bluetooth.endpoint.bleStatus()?.peers ?? []).compactMap {
-            peer in
-            peer.prefix.flatMap(Self.bytes(fromHex:)).map { (peer.deviceId, $0) }
-        }
-        let myPrefix = bluetooth.myID.prefix(Self.bluetoothPrefixLength)
+        guard let myID = state.withLockedValue({ $0.bluetooth.isHeld ? $0.bluetooth.myID : nil }) else { return }
+        let devices = radio.nearby()
+        let myPrefix = myID.prefix(Self.bluetoothPrefixLength)
         let (probe, redial) = state.withLockedValue { state -> ((String, Data)?, [Data]) in
             let present = Set(devices.map(\.prefix))
             for id in state.bluetooth.nearby.keys where !present.contains(id.prefix(Self.bluetoothPrefixLength)) {
@@ -228,7 +220,7 @@ extension KeepTalkingIrohTransportHost {
         guard let probe else { return }
         let (deviceID, prefix) = probe
         Task { [self] in
-            let id = await KeepTalkingIrohBluetoothRadio.shared.readIdentity(deviceID: deviceID)
+            let id = await radio.readIdentity(deviceID: deviceID)
             let verified = id.flatMap { $0.prefix(Self.bluetoothPrefixLength) == prefix ? $0 : nil }
             let retryAt = clock.now + Self.identityRetryAfter
             state.withLockedValue { state in

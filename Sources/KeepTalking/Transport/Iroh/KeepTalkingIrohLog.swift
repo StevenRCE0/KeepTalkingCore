@@ -3,17 +3,16 @@ import Foundation
 import IrohLib
 import NIOConcurrencyHelpers
 
-/// Process-wide sink for the Rust side's `tracing` output (iroh, the
-/// Bluetooth transport), filtered per crate, so a lab can show what the
-/// radio layer is doing on a device without a debugger attached.
+/// Process-wide sink for the Rust side's `tracing` output (iroh), filtered
+/// per crate, so a lab can show what the network layer is doing on a device
+/// without a debugger attached.
 ///
 /// Rust allows one global subscriber per process: the first `install`
 /// wins and later calls return false.
 @_spi(TransportLab)
 public final class KeepTalkingIrohLog: LogSink, Sendable {
     public static let shared = KeepTalkingIrohLog()
-    public static let bluetoothDirectives =
-        "iroh_ble_transport=debug,blew=debug,blew::platform::apple::central=info,warn"
+    public static let defaultDirectives = "iroh=info,warn"
 
     private static let capacity = 600
     private struct Buffer {
@@ -54,7 +53,7 @@ public final class KeepTalkingIrohLog: LogSink, Sendable {
     /// Installs the Rust subscriber with `directives` (`EnvFilter` syntax),
     /// also echoing to stderr (Xcode's console). Once per process.
     @discardableResult
-    public func install(directives: String = KeepTalkingIrohLog.bluetoothDirectives, stderr: Bool = true) -> Bool {
+    public func install(directives: String = KeepTalkingIrohLog.defaultDirectives, stderr: Bool = true) -> Bool {
         guard !isInstalled else { return false }
         let installed = setLogSink(directives: directives, sink: self, stderr: stderr)
         // A concurrent install that lost the race must not mark us

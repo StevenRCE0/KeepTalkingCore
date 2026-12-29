@@ -29,7 +29,9 @@ extension KeepTalkingIrohTransportHost {
                 }
             }
             let status: String
-            if connection == nil {
+            if link.kind == .bluetooth, link.isConnected {
+                status = "connected"
+            } else if connection == nil {
                 status = "dialing (#\(link.dialAttempts))"
             } else if let reason = connection?.closeReason() {
                 status = "closed: \(reason)"
@@ -45,8 +47,8 @@ extension KeepTalkingIrohTransportHost {
                 connectLatencyMs: link.connectLatency.map(Self.milliseconds),
                 timeToDirectMs: link.timeToDirect.map(Self.milliseconds),
                 isDirect: selected.map { !$0.isRelay } ?? false,
-                isBluetooth: selected.map { !$0.isRelay && !$0.isIp } ?? false,
-                selectedPath: connection.map(Self.selectedPath),
+                isBluetooth: link.kind == .bluetooth,
+                selectedPath: connection.map(Self.selectedPath) ?? (link.isConnected ? "bluetooth" : nil),
                 rttMs: connection?.rtt(),
                 paths: paths.map { path in
                     KeepTalkingIrohInstruments.Path(
@@ -122,9 +124,9 @@ extension KeepTalkingIrohTransportHost {
     }
 
     private func bluetoothInstruments(_ bluetooth: BluetoothState) -> KeepTalkingIrohInstruments.Bluetooth {
-        let status = bluetooth.endpoint?.bleStatus()
+        let status = radio.status
         let state: String
-        if bluetooth.endpoint != nil {
+        if bluetooth.isHeld {
             state = bluetooth.discovering ? "running (looking around)" : "running"
         } else if bluetooth.starting {
             state = "starting"
@@ -138,19 +140,16 @@ extension KeepTalkingIrohTransportHost {
             state: state,
             endpointID: bluetooth.myID.map(Self.hex),
             starts: bluetooth.starts,
-            powered: status?.powered ?? false,
-            radioPaused: status?.radioPaused ?? true,
-            txBytes: status?.txBytes ?? 0,
-            rxBytes: status?.rxBytes ?? 0,
-            retransmits: status?.retransmits ?? 0,
-            devices: (status?.peers ?? []).map { peer in
+            powered: status.isPoweredOn,
+            radioPaused: !status.isActive,
+            txBytes: status.bytesSent,
+            rxBytes: status.bytesReceived,
+            devices: status.devices.map { device in
                 KeepTalkingIrohInstruments.BluetoothDevice(
-                    id: peer.deviceId,
-                    phase: peer.phase,
-                    connectPath: peer.connectPath,
-                    endpointID: peer.verifiedEndpoint,
-                    prefix: peer.prefix,
-                    failures: Int(peer.consecutiveFailures)
+                    id: device.id,
+                    phase: device.isLinked ? "linked" : "seen",
+                    endpointID: device.endpointID.map(Self.hex),
+                    prefix: Self.hex(device.prefix)
                 )
             },
             nearby: bluetooth.nearby.keys.map(Self.hex).sorted(),

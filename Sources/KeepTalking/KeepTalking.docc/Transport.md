@@ -1,10 +1,11 @@
 # Transport
 
-How KeepTalking moves envelopes, presence, sync traffic, blob bytes, and voice between nodes over one process-wide iroh transport: an SFU for larger rooms, a peer mesh for small ones, and Bluetooth when the network fails.
+How KeepTalking moves envelopes, presence, sync traffic, blob bytes, and voice between nodes: a transport host on iroh with an SFU for larger rooms and a peer mesh for small ones, and its own Bluetooth networking when the network fails.
 
 ## Overview
 
-A process has one transport, and the host app owns it. ``KeepTalkingFollowedConversations``
+A transport host belongs to whoever builds it: the app keeps one per identity, each on that
+identity's own relay. ``KeepTalkingFollowedConversations``
 *attaches* each conversation to it as a room, for as long as it's followed. A
 ``KeepTalkingClient`` only becomes active in a room that is already there.
 Everything below the attachment is shared by every attached context and outlives any one
@@ -150,10 +151,15 @@ twenty-second window every two minutes, and at once when a context attaches or t
 changes. A window links only to devices whose hello it hasn't seen and members the network
 doesn't reach; finding one of those opens the gate, which keeps the radio.
 
-The Bluetooth endpoint is process-wide and lent to one host at a time, and on it the higher
-ID dials, retrying every three seconds while the link is wanted. Nearby devices are found
-even without the SFU: an advert carries only a prefix of a device's key, so the host reads
-the full key from the device before it dials.
+Bluetooth is the SDK's own networking, not iroh's. A process shows the others one Bluetooth
+key, so a nearby device keeps a single session with it, and the process-wide radio shares
+that session between every host that has a use for it: each host writes its own frames, each
+arriving frame goes to all of them, and the session closes when its last host leaves. A
+session is an L2CAP channel between the two devices with a handshake that proves each side's
+key and encrypts everything after it, carrying the same three lanes a connection does. The
+higher ID dials, retrying every three seconds while the link is wanted. Nearby devices are
+found even without the SFU: an advert carries only a prefix of a device's key, and the
+handshake proves the rest. With no host holding the radio it neither advertises nor scans.
 
 ### Membership
 
