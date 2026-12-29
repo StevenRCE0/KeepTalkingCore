@@ -958,22 +958,6 @@ public actor MCPManager {
         return Self.httpTransport(endpoint: url, authorizer: authorizer, headers: sanitizedHeaders)
     }
 
-    /// How long the HTTP pre-flight handshake may take.
-    ///
-    /// On Linux the stream-only authorization probe is skipped (see
-    /// `resolveStreamAuthorizationChallenge`), so a server's sign-in runs
-    /// inside this handshake — a 401, the authorizer, the browser — and it
-    /// gets the budget the live connect does. Elsewhere the probe meets the
-    /// challenge first, and the handshake keeps the short connect timeout, so
-    /// a server that never answers still fails fast.
-    private nonisolated func preflightTimeoutSeconds(hasAuthorizer: Bool) -> TimeInterval {
-        #if canImport(FoundationNetworking)
-        return hasAuthorizer ? interactiveConnectTimeoutSeconds : connectTimeoutSeconds
-        #else
-        return connectTimeoutSeconds
-        #endif
-    }
-
     /// The Streamable HTTP transport for this platform.
     ///
     /// On Linux, swift-sdk's `HTTPClientTransport` cannot stream: corelibs
@@ -1292,41 +1276,6 @@ public actor MCPManager {
         await onActionToolsChanged(actionID)
     }
 
-    /// Performs any required HTTP authentication flow ahead of tool invocation.
-    public func preflightHTTPAuthentication(action: KeepTalkingAction) async throws {
-        guard let actionID = action.id else {
-            throw MCPManagerError.missingActionID
-        }
-        guard case .mcpBundle(let bundle) = action.payload else {
-            throw MCPManagerError.invalidAction
-        }
-        guard case .http(let endpoint, _, let headers, _) = bundle.service else {
-            return
-        }
-
-        try await registerMCPAction(action)
-
-        let authorizer = await authorizerProvider?(actionID, endpoint)
-        if let authorizer {
-            try await resolveStreamAuthorizationChallenge(
-                actionID: actionID,
-                url: endpoint,
-                bundleHeaders: headers,
-                authorizer: authorizer
-            )
-        }
-        try await preflightHTTPAuthenticationViaMCP(
-            actionID: actionID,
-            endpoint: endpoint,
-            headers: await injectedHTTPHeaders(
-                actionID: actionID,
-                bundleHeaders: headers,
-                excludingAuthorization: authorizer != nil
-            ),
-            authorizer: authorizer
-        )
-    }
-
     /// Resolves the request headers for an HTTP MCP action by overlaying the
     /// keychain-stored credential headers (bearer tokens, API keys) onto any
     /// headers still carried in the bundle. Credentials take precedence; in the
@@ -1373,54 +1322,6 @@ public actor MCPManager {
         let actionIDLabel = actionID.uuidString.lowercased()
         for line in text.split(whereSeparator: \.isNewline) where !line.isEmpty {
             log("[ACT/mcp/stderr] action=\(actionIDLabel) \(line)")
-        }
-    }
-
-    private func preflightHTTPAuthenticationViaMCP(
-        actionID: UUID,
-        endpoint: URL,
-        headers: [String: String],
-        authorizer: (any HTTPClientAuthorizer)? = nil
-    ) async throws {
-        // Two attempts at most: the first handshake may come back 200 with an
-        // authorization challenge in its `_meta`, in which case OAuth runs and
-        // the probe repeats — authenticated — on a fresh client.
-        for attempt in 0..<2 {
-            let client = Self.makeClient(
-                name:
-                    "KeepTalking:preflight:\(nodeConfig.node.uuidString):\(actionID.uuidString)"
-            )
-            let transport = Self.httpTransport(
-                endpoint: endpoint, authorizer: authorizer, headers: headers)
-
-            do {
-                let initialization = try await Self.connectClient(
-                    client,
-                    transport: IncrementingRequestIDTransport(base: transport),
-                    timeoutSeconds: preflightTimeoutSeconds(hasAuthorizer: authorizer != nil)
-                )
-                if attempt == 0, let authorizer,
-                    let challenge = Self.authorizationChallenge(
-                        in: initialization._meta
-                    ),
-                    try await runAuthorizationChallenge(
-                        actionID: actionID,
-                        challenge: challenge,
-                        authorizer: authorizer,
-                        endpoint: endpoint,
-                        operationKey: Initialize.name
-                    )
-                {
-                    await client.disconnect()
-                    continue
-                }
-                _ = try await client.listTools()
-                await client.disconnect()
-                return
-            } catch {
-                await client.disconnect()
-                throw error
-            }
         }
     }
 

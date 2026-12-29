@@ -158,7 +158,6 @@ extension KeepTalkingActionsActuator {
                     guard case .mcpBundle = action.payload else {
                         throw KeepTalkingClientError.unsupportedActionPayload
                     }
-                    try await preflightHTTPMCPAuthentication(action: action)(kt)
                     let tools = try await kt.mcpManager.listActionTools(action: action)
                     let allowedTools = grant.allowedNames(classWildcard: .callTool).map(Set.init)
                     let projectedTools = tools.compactMap { tool -> KeepTalkingActionCatalogMCPTool? in

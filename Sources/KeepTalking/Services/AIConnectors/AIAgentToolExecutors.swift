@@ -1174,9 +1174,6 @@ extension KeepTalkingOrchestrationActuator {
             return []
         }
         do {
-            try await KeepTalkingActionsActuator.preflightHTTPMCPAuthentication(
-                action: action
-            )(kt)
             let definitions = try await mcpProxyDefinitions(
                 for: action,
                 ownerNodeID: stub.ownerNodeID,

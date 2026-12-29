@@ -57,39 +57,6 @@ extension KeepTalkingActionsActuator {
         return try await saveConstructedAction(action)(kt)
     }
 
-    @KeepTalkingOperation(.public)
-    private static func preflightHTTPMCPAuthentication(
-        _ kt: any KeepTalkingActionContext,
-        actionID: UUID
-    ) async throws {
-        guard
-            let action = try await KeepTalkingAction.query(on: kt.database)
-                .filter(\.$id, .equal, actionID)
-                .filter(\.$node.$id, .equal, kt.node)
-                .first()
-        else {
-            throw KeepTalkingClientError.actionNotHostedLocally(actionID)
-        }
-
-        guard case .mcpBundle(let bundle) = action.payload, case .http = bundle.service else {
-            return
-        }
-
-        try await preflightHTTPMCPAuthentication(action: action)(kt)
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func preflightHTTPMCPAuthentication(
-        _ kt: any KeepTalkingActionContext,
-        action: KeepTalkingAction
-    ) async throws {
-        guard case .mcpBundle(let bundle) = action.payload, case .http = bundle.service else {
-            return
-        }
-
-        try await kt.mcpManager.preflightHTTPAuthentication(action: action)
-    }
-
     private static func relocateHTTPMCPCredentials(
         _ kt: any KeepTalkingActionContext,
         from action: KeepTalkingAction
