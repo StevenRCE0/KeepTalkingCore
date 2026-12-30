@@ -160,8 +160,8 @@ struct KeepTalkingSignalTests {
         signal.observe { recorder.record($0) }
         await recorder.waitForCount(1)
 
-        #expect(signal.send(ifChanged: "a") == false)
-        #expect(signal.send(ifChanged: "b") == true)
+        #expect(signal.send("a") == false)
+        #expect(signal.send("b") == true)
         await recorder.waitForCount(2)
         await recorder.settle()
         #expect(recorder.snapshot == ["a", "b"])

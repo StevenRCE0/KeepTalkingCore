@@ -2,23 +2,25 @@ import FluentKit
 import Foundation
 import NIOConcurrencyHelpers
 
-public enum KeepTalkingRowChange: Sendable, Equatable {
+enum KeepTalkingRowChange: Sendable, Equatable {
     case rows(Set<UUID>)
     case all
 
-    public var isEmpty: Bool { self == .rows([]) }
+    var isEmpty: Bool { self == .rows([]) }
 
-    public func union(_ other: Self) -> Self {
+    func union(_ other: Self) -> Self {
         guard case .rows(let mine) = self, case .rows(let theirs) = other else { return .all }
         return .rows(mine.union(theirs))
     }
 }
 
-public struct KeepTalkingRowChanges: Sendable, Equatable {
-    public private(set) var tables: [String: KeepTalkingRowChange] = [:]
+struct KeepTalkingRowChanges: Sendable, Equatable {
+    private(set) var tables: [String: KeepTalkingRowChange] = [:]
     var deletedFrom: Set<String> = []
 
-    public subscript(_ model: any Model.Type) -> KeepTalkingRowChange? { tables[model.schema] }
+    var isEmpty: Bool { tables.isEmpty }
+
+    subscript(_ model: any Model.Type) -> KeepTalkingRowChange { tables[model.schema] ?? .rows([]) }
 
     mutating func insert(_ change: KeepTalkingRowChange, in table: String) {
         guard !change.isEmpty else { return }
@@ -26,10 +28,10 @@ public struct KeepTalkingRowChanges: Sendable, Equatable {
     }
 }
 
-/// Every committed write to a store: pushed as it lands, and kept so a reader can ask what it has missed.
-public final class KeepTalkingRowSignal: KeepTalkingObservable, Sendable {
-    public struct Cursor: Sendable {
-        fileprivate let signal: ObjectIdentifier
+/// Which rows each committed write touched, kept so that `KeepTalkingStored` can ask what it has missed. Nothing else
+/// reads it.
+public final class KeepTalkingRowLog: Sendable {
+    struct Cursor: Sendable {
         fileprivate let version: Int
     }
 
@@ -45,7 +47,8 @@ public final class KeepTalkingRowSignal: KeepTalkingObservable, Sendable {
         var dependents: [String: Set<String>] = [:]
     }
 
-    private let signal = KeepTalkingSignal<KeepTalkingRowChanges>()
+    /// The tables of each commit.
+    let writes = KeepTalkingSignal<Set<String>>()
     private let state = NIOLockedValueBox(State())
     private let rowLimit: Int
 
@@ -53,30 +56,26 @@ public final class KeepTalkingRowSignal: KeepTalkingObservable, Sendable {
         self.rowLimit = rowLimit
     }
 
-    @discardableResult
-    public func observe(
-        _ handler: @escaping @Sendable (KeepTalkingRowChanges) -> Void
-    ) -> KeepTalkingSignalSubscription {
-        signal.observe(handler)
-    }
-
-    public var values: AsyncStream<KeepTalkingRowChanges> { signal.values }
-
-    public func changes(
-        in models: [any Model.Type],
+    func missed(
+        in tables: Set<String>,
         since cursor: Cursor?
-    ) -> (change: KeepTalkingRowChange, cursor: Cursor) {
+    ) -> (changes: KeepTalkingRowChanges, cursor: Cursor) {
         state.withLockedValue { state in
-            let now = Cursor(signal: ObjectIdentifier(self), version: state.version)
-            guard let cursor, cursor.signal == now.signal, cursor.version >= state.everythingVersion else {
-                return (.all, now)
+            var changes = KeepTalkingRowChanges()
+            for name in tables {
+                guard let cursor, cursor.version >= state.everythingVersion else {
+                    changes.insert(.all, in: name)
+                    continue
+                }
+                guard let table = state.tables[name] else { continue }
+                guard table.wholeVersion <= cursor.version else {
+                    changes.insert(.all, in: name)
+                    continue
+                }
+                changes.insert(
+                    .rows(Set(table.rowVersions.lazy.filter { $0.value > cursor.version }.map(\.key))), in: name)
             }
-            let change = models.reduce(KeepTalkingRowChange.rows([])) { change, model in
-                guard let table = state.tables[model.schema] else { return change }
-                guard table.wholeVersion <= cursor.version else { return .all }
-                return change.union(.rows(Set(table.rowVersions.lazy.filter { $0.value > cursor.version }.map(\.key))))
-            }
-            return (change, now)
+            return (changes, Cursor(version: state.version))
         }
     }
 
@@ -88,12 +87,13 @@ public final class KeepTalkingRowSignal: KeepTalkingObservable, Sendable {
         state.withLockedValue { state in
             state.version += 1
             state.everythingVersion = state.version
+            writes.send(Set(state.tables.keys))
             state.tables = [:]
         }
     }
 
     func record(_ changes: KeepTalkingRowChanges) {
-        guard !changes.tables.isEmpty else { return }
+        guard !changes.isEmpty else { return }
         state.withLockedValue { state in
             let changes = Self.addingDependents(to: changes, of: state.dependents)
             state.version += 1
@@ -107,7 +107,7 @@ public final class KeepTalkingRowSignal: KeepTalkingObservable, Sendable {
                 }
                 state.tables[name] = table
             }
-            signal.send(changes)
+            writes.send(Set(changes.tables.keys))
         }
     }
 

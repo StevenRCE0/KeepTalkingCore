@@ -2,81 +2,79 @@ import Foundation
 import NIOConcurrencyHelpers
 import Observation
 
+/// One current value. Sending a value that is the same as the current one does nothing.
 public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservable, Observable, Sendable {
     public typealias Subscription = KeepTalkingSignalSubscription
 
-    private let signal = KeepTalkingSignal<Value>()
-    private let state: NIOLockedValueBox<Value>
+    private struct State {
+        var value: Value
+        var hub: KeepTalkingSignal<Value>?
+
+        mutating func subscribers() -> KeepTalkingSignal<Value> {
+            if let hub { return hub }
+            let created = KeepTalkingSignal<Value>()
+            hub = created
+            return created
+        }
+    }
+
+    private let state: NIOLockedValueBox<State>
+    private let isSame: @Sendable (Value, Value) -> Bool
     private let registrar = ObservationRegistrar()
 
-    public init(_ initial: Value) {
-        state = NIOLockedValueBox(initial)
+    public init(_ initial: Value, isSame: @escaping @Sendable (Value, Value) -> Bool) {
+        state = NIOLockedValueBox(State(value: initial))
+        self.isSame = isSame
+    }
+
+    public convenience init(_ initial: Value) where Value: Equatable {
+        self.init(initial, isSame: ==)
     }
 
     public var current: Value {
         registrar.access(self, keyPath: \.current)
-        return state.withLockedValue { $0 }
-    }
-
-    // Call only after releasing the lock: onChange runs inline on the producer and may read current.
-    private func notifyObservers() {
-        registrar.willSet(self, keyPath: \.current)
-        registrar.didSet(self, keyPath: \.current)
+        return state.withLockedValue { $0.value }
     }
 
     @discardableResult
     public func observe(
         _ handler: @escaping @Sendable (Value) -> Void
     ) -> Subscription {
-        state.withLockedValue { current in
-            signal.register(
-                .init(id: UUID(), handler: handler, finish: nil, replay: current)
-            )
+        state.withLockedValue { state in
+            state.subscribers().register(.init(id: UUID(), handler: handler, finish: nil, replay: state.value))
         }
     }
 
     public var values: AsyncStream<Value> {
-        state.withLockedValue { current in
-            signal.makeStream(replay: current)
+        state.withLockedValue { state in
+            state.subscribers().makeStream(replay: state.value)
         }
     }
 
-    func send(_ value: Value) {
-        state.withLockedValue { current in
-            current = value
-            signal.send(value)
-        }
-        notifyObservers()
+    /// Whether `value` differed from the current one.
+    @discardableResult
+    func send(_ value: Value) -> Bool {
+        change { $0 = value }.changed
     }
 
     @discardableResult
-    func mutate<Result>(
-        _ body: (inout Value) -> (result: Result, emit: Bool)
-    ) -> Result {
-        let outcome = state.withLockedValue { current -> (result: Result, emit: Bool) in
-            let (result, emit) = body(&current)
-            if emit {
-                signal.send(current)
-            }
-            return (result, emit)
-        }
-        if outcome.emit {
-            notifyObservers()
-        }
-        return outcome.result
+    func mutate<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+        try change(body).result
     }
-}
 
-extension KeepTalkingStateSignal where Value: Equatable {
-    @discardableResult
-    func send(ifChanged value: Value) -> Bool {
-        let changed: Bool = state.withLockedValue { current in
-            guard current != value else { return false }
-            current = value
-            signal.send(value)
-            return true
+    private func change<Result>(_ body: (inout Value) throws -> Result) rethrows -> (result: Result, changed: Bool) {
+        let outcome = try state.withLockedValue { state -> (result: Result, changed: Bool) in
+            let old = state.value
+            let result = try body(&state.value)
+            guard !isSame(old, state.value) else { return (result, false) }
+            state.hub?.send(state.value)
+            return (result, true)
         }
-        if changed { notifyObservers() }
-        return changed
+        // After the lock: an observer's onChange runs inline on the producer and may read `current`.
+        if outcome.changed {
+            registrar.willSet(self, keyPath: \.current)
+            registrar.didSet(self, keyPath: \.current)
+        }
+        return outcome
     }
 }

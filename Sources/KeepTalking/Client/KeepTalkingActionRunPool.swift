@@ -72,10 +72,8 @@ public final class KeepTalkingActionRunPool: Sendable {
     private func change(_ body: (inout [KeepTalkingActionRun]) -> Void) {
         let cutoff = Date().addingTimeInterval(-Self.keepsEnded)
         runs.mutate { runs in
-            let before = runs
             body(&runs)
             runs.removeAll { $0.call.endedAt.map { $0 < cutoff } ?? false }
-            return ((), runs != before)
         }
     }
 }

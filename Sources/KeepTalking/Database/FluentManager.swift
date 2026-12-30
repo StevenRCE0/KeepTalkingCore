@@ -10,7 +10,7 @@ public final class FluentManager: Sendable {
     /// The process's own threads, however many stores are open.
     private let eventLoopGroup = MultiThreadedEventLoopGroup.singleton
     let gate: DatabaseGate
-    let rowChanges = KeepTalkingRowSignal()
+    let rowLog = KeepTalkingRowLog()
     private let migrationLogLevelBox: NIOLockedValueBox<Logger.Level>
     private let logger: Logger
 
@@ -54,7 +54,7 @@ public final class FluentManager: Sendable {
             fatalError("Database \(id?.string ?? "default") is not an SQLDatabase")
         }
         return ActivityReportingDatabase(
-            base: RowRecordingDatabase(base: sqlDatabase, record: rowChanges.record),
+            base: RowRecordingDatabase(base: sqlDatabase, record: rowLog.record),
             gate: gate
         )
     }
@@ -90,7 +90,7 @@ public final class FluentManager: Sendable {
             let parent = try row.decode(column: "parent", as: String.self)
             dependents[parent, default: []].insert(try row.decode(column: "child", as: String.self))
         }
-        rowChanges.setDependents(dependents)
+        rowLog.setDependents(dependents)
     }
 
     /// Reverts all applied migration batches without prompting.

@@ -95,7 +95,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
             return room
         }
         room?.attachment?.detach()
-        statuses.mutate { ((), $0.removeValue(forKey: contextID) != nil) }
+        statuses.mutate { $0[contextID] = nil }
     }
 
     /// Leaves every room, for good.
@@ -140,10 +140,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
             }
             guard isNew else { continue }
             replaced?.detach()
-            statuses.mutate { statuses in
-                statuses[contextID] = KeepTalkingConversationStatus()
-                return ((), true)
-            }
+            statuses.mutate { $0[contextID] = KeepTalkingConversationStatus() }
             rooms.append(KeepTalkingTransportRoom(contextID: contextID, nodeID: identity.node, secret: secret))
         }
         guard !rooms.isEmpty else { return }
@@ -225,11 +222,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
     }
 
     private func noteStatus(_ status: KeepTalkingTransportStatus, in contextID: UUID) {
-        statuses.mutate { statuses in
-            guard let previous = statuses[contextID], previous.transport != status else { return ((), false) }
-            statuses[contextID]?.transport = status
-            return ((), true)
-        }
+        statuses.mutate { $0[contextID]?.transport = status }
     }
 
     private func notePresence(_ presence: KeepTalkingRoomPresence, in contextID: UUID) {
@@ -241,13 +234,7 @@ public final class KeepTalkingFollowedConversations: Sendable {
             return (presence.online.subtracting(room.presence.online).subtracting([identity.node]), room)
         }
         guard let room else { return }
-        statuses.mutate { statuses in
-            guard let previous = statuses[contextID], previous.onlineNodeIDs != presence.online else {
-                return ((), false)
-            }
-            statuses[contextID]?.onlineNodeIDs = presence.online
-            return ((), true)
-        }
+        statuses.mutate { $0[contextID]?.onlineNodeIDs = presence.online }
         identity.voiceCallPresence.retainOnline(presence.online.union([identity.node]), in: contextID)
         guard !arrived.isEmpty else { return }
         bringUpToDate(room, with: arrived)

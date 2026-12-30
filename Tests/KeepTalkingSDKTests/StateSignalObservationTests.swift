@@ -25,7 +25,7 @@ struct StateSignalObservationTests {
         #expect(signal.current == 1)
     }
 
-    @Test("an unchanged send(ifChanged:) leaves observers alone; a changed one fires")
+    @Test("an unchanged send leaves observers alone; a changed one fires")
     func ifChangedInvalidatesOnlyOnChange() async {
         let signal = KeepTalkingStateSignal<Int>(3)
         let fired = SignalRecorder<Bool>()
@@ -35,11 +35,11 @@ struct StateSignalObservationTests {
             fired.record(true)
         }
 
-        #expect(signal.send(ifChanged: 3) == false)
+        #expect(signal.send(3) == false)
         await fired.settle()
         #expect(fired.snapshot.isEmpty)
 
-        #expect(signal.send(ifChanged: 4) == true)
+        #expect(signal.send(4) == true)
         await fired.waitForCount(1)
         #expect(fired.snapshot == [true])
     }
@@ -102,7 +102,7 @@ struct StateSignalObservationTests {
 
         let signals = KeepTalkingClientSignals()
         #expect(signals.workspaceFollowMode.current == .free)
-        signals.workspaceFollowMode.send(ifChanged: .broadcasting)
+        signals.workspaceFollowMode.send(.broadcasting)
         #expect(signals.workspaceFollowMode.current == .broadcasting)
 
         #if os(macOS) || os(Linux)

@@ -185,12 +185,12 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         self.manager.db(self.databaseID, logger: self.logger)
     }
 
-    public var rowChanges: KeepTalkingRowSignal { manager.rowChanges }
+    public var rowLog: KeepTalkingRowLog { manager.rowLog }
 
     public func reset() async throws {
         try await self.manager.autoRevert()
         try await self.manager.autoMigrate()
-        manager.rowChanges.recordEverything()
+        manager.rowLog.recordEverything()
     }
 
     public static func defaultDatabaseURL(for fileName: String? = nil) -> URL {
@@ -367,11 +367,11 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
         manager.db(databaseID)
     }
 
-    public var rowChanges: KeepTalkingRowSignal { manager.rowChanges }
+    public var rowLog: KeepTalkingRowLog { manager.rowLog }
 
     public func reset() async throws {
         try await manager.autoRevert()
         try await manager.autoMigrate()
-        manager.rowChanges.recordEverything()
+        manager.rowLog.recordEverything()
     }
 }
