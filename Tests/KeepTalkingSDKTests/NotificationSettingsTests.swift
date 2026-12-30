@@ -11,10 +11,10 @@ struct NotificationSettingsTests {
     private let context = UUID()
 
     private func settings(
-        _ changes: KeepTalkingNotificationSettings.Change...
+        _ preferences: KeepTalkingPreference...
     ) -> KeepTalkingNotificationSettings {
         KeepTalkingNotificationSettings(
-            localNodeID: phone, ownedNodeIDs: [mac], preferences: changes.map(\.preference))
+            localNodeID: phone, ownedNodeIDs: [mac], preferences: preferences)
     }
 
     private func agent(on node: UUID?) -> KeepTalkingNotificationEvent {
@@ -37,18 +37,19 @@ struct NotificationSettingsTests {
 
     @Test("a conversation's level sits on top of the account's, and clearing it brings the account's back")
     func layering() {
-        var settings = settings(.level(.muted), .contextLevel(context, .peopleOnly))
+        var settings = settings(
+            .init(.notificationLevel(.muted)), .init(.notificationLevel(.peopleOnly), for: .context(context)))
         #expect(settings.delivery(of: person(friend), in: context) == .alert)
         #expect(settings.delivery(of: agent(on: friend), in: context) == .quiet)
         #expect(settings.delivery(of: person(friend), in: UUID()) == .quiet)
 
-        settings.apply(KeepTalkingNotificationSettings.Change.contextLevel(context, nil).preference)
+        settings.apply(KeepTalkingPreference(.notificationLevel(nil), for: .context(context)))
         #expect(settings.delivery(of: person(friend), in: context) == .quiet)
     }
 
     @Test("own agents can be ignored without touching anyone else's")
     func ownAgents() {
-        let settings = settings(.ownAgentReplies(false))
+        let settings = settings(.init(.ownAgentReplyNotifications(false)))
         #expect(settings.delivery(of: agent(on: mac), in: context) == .ignored)
         #expect(settings.delivery(of: agent(on: phone), in: context) == .ignored)
         #expect(settings.delivery(of: agent(on: nil), in: context) == .ignored)
@@ -57,7 +58,9 @@ struct NotificationSettingsTests {
 
     @Test("a muted person is quiet everywhere, and so is their agent")
     func mutedPerson() {
-        let settings = settings(.nodeMuted(friend, true), .contextLevel(context, .everything))
+        let settings = settings(
+            .init(.notificationsMuted(true), for: .node(friend)),
+            .init(.notificationLevel(.everything), for: .context(context)))
         #expect(settings.delivery(of: person(friend), in: context) == .quiet)
         #expect(settings.delivery(of: agent(on: friend), in: context) == .quiet)
         #expect(settings.delivery(of: person(UUID()), in: context) == .alert)
@@ -65,7 +68,9 @@ struct NotificationSettingsTests {
 
     @Test("remote approvals are an option; a request to this device always alerts")
     func approvals() {
-        let settings = settings(.remoteApprovals(false), .level(.muted), .nodeMuted(friend, true))
+        let settings = settings(
+            .init(.remoteApprovalNotifications(false)), .init(.notificationLevel(.muted)),
+            .init(.notificationsMuted(true), for: .node(friend)))
         #expect(settings.delivery(of: .approval(host: mac), in: context) == .ignored)
         #expect(settings.delivery(of: .approval(host: phone), in: context) == .alert)
     }
@@ -76,9 +81,9 @@ struct NotificationSettingsTests {
         for id in [phone, mac] { try await KeepTalkingNode(id: id).save(on: store.database) }
         try await KeepTalkingNodeRelation(fromID: phone, toID: mac, relationship: .owner).save(on: store.database)
         try await KeepTalkingPreferenceActuator.setPreference(
-            KeepTalkingNotificationSettings.Change.level(.peopleOnly).preference, by: phone)(store.database)
+            KeepTalkingPreference(.notificationLevel(.peopleOnly)), by: phone)(store.database)
         let remote = KeepTalkingDirectTransactionDTO(
-            body: .preference(KeepTalkingNotificationSettings.Change.contextLevel(context, .muted).preference),
+            body: .preference(KeepTalkingPreference(.notificationLevel(.muted), for: .context(context))),
             versionCounter: 5,
             versionWriter: mac
         )

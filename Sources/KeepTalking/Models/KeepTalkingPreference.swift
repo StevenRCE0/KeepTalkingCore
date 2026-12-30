@@ -1,31 +1,46 @@
 import Foundation
 
-public enum KeepTalkingPreferenceScope: Codable, Sendable, Hashable {
-    case account
-    case context(UUID)
-    case node(UUID)
+/// One setting shared between the user's devices. Without a scope it applies
+/// everywhere.
+public struct KeepTalkingPreference: Codable, Sendable, Hashable {
+    public enum Setting: Codable, Sendable, Hashable {
+        /// Nil follows the wider setting; the row stays, or an older one could return.
+        case notificationLevel(KeepTalkingNotificationLevel?)
+        case ownAgentReplyNotifications(Bool)
+        case remoteApprovalNotifications(Bool)
+        case notificationsMuted(Bool)
 
-    func subject(for key: String) -> String {
-        switch self {
-            case .account: "preference/\(key)"
-            case .context(let contextID): "context/\(contextID.uuidString.lowercased())/preference/\(key)"
-            case .node(let nodeID): "node/\(nodeID.uuidString.lowercased())/preference/\(key)"
+        var name: String {
+            switch self {
+                case .notificationLevel: "notification-level"
+                case .ownAgentReplyNotifications: "own-agent-reply-notifications"
+                case .remoteApprovalNotifications: "remote-approval-notifications"
+                case .notificationsMuted: "notifications-muted"
+            }
         }
     }
-}
 
-/// One setting shared between the user's devices. A nil `value` clears it, so
-/// the wider scope applies again; the row stays, or an older one could return.
-public struct KeepTalkingPreference: Codable, Sendable, Hashable {
-    public let scope: KeepTalkingPreferenceScope
-    public let key: String
-    public let value: String?
+    public enum Scope: Codable, Sendable, Hashable {
+        case context(UUID)
+        case node(UUID)
 
-    public init(scope: KeepTalkingPreferenceScope, key: String, value: String?) {
-        self.scope = scope
-        self.key = key
-        self.value = value
+        var path: String {
+            switch self {
+                case .context(let contextID): "context/\(contextID.uuidString.lowercased())"
+                case .node(let nodeID): "node/\(nodeID.uuidString.lowercased())"
+            }
+        }
     }
 
-    var subject: String { scope.subject(for: key) }
+    public let setting: Setting
+    public let scope: Scope?
+
+    public init(_ setting: Setting, for scope: Scope? = nil) {
+        self.setting = setting
+        self.scope = scope
+    }
+
+    var subject: String {
+        [scope?.path, "preference", setting.name].compactMap(\.self).joined(separator: "/")
+    }
 }

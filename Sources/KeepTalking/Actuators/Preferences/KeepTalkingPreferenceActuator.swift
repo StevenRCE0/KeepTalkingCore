@@ -26,7 +26,7 @@ public enum KeepTalkingPreferenceActuator {
             .all()
             .map(\.$to.id)
         let preferences = try await KeepTalkingDirectTransaction.query(on: database)
-            .filter(\.$subject ~~ "preference/notifications.")
+            .filter(\.$subject ~~ "preference/")
             .all()
             .compactMap { row -> KeepTalkingPreference? in
                 guard case .preference(let preference) = row.body else { return nil }

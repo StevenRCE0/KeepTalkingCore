@@ -1719,7 +1719,7 @@ struct PeerClientTests {
 
         let contextID = UUID()
         let row = try await KeepTalkingPreferenceActuator.setPreference(
-            KeepTalkingNotificationSettings.Change.contextLevel(contextID, .muted).preference,
+            KeepTalkingPreference(.notificationLevel(.muted), for: .context(contextID)),
             by: alice.id
         )(alice.store.database)
         alice.client.publishPreferences([row])
