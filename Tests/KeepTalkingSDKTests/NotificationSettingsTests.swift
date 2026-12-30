@@ -97,7 +97,7 @@ struct NotificationSettingsTests {
         }
         let newer = remote(.muted, version: 6)
         try await KeepTalkingDirectTransactionActuator.mergeDirectTransactions([newer])(store.database)
-        #expect(try await current().preferences.contextLevels.isEmpty)
+        #expect(try await current().contextLevels.isEmpty)
 
         #expect(try await KeepTalkingDirectTransactionActuator.applyDirectTransaction(newer, to: phone)(store.database))
         let older = remote(.everything, version: 5)
@@ -105,12 +105,25 @@ struct NotificationSettingsTests {
             try await !KeepTalkingDirectTransactionActuator.applyDirectTransaction(older, to: phone)(store.database))
 
         let settings = try await current()
-        #expect(settings.preferences.level == .peopleOnly)
-        #expect(settings.preferences.level(in: context) == .muted)
+        #expect(settings.level == .peopleOnly)
+        #expect(settings.level(in: context) == .muted)
         #expect(settings.ownedNodeIDs == [mac])
         #expect(try await KeepTalkingPreferences.query(on: store.database).count() == 1)
         let unapplied = try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(store.database)
         #expect(unapplied.isEmpty)
+    }
+
+    @Test("a row stored before a field existed still reads, with that field's default")
+    func missingFields() throws {
+        let row = Data(#"{"level":"peopleOnly","addedLater":1}"#.utf8)
+        let settings = KeepTalkingNotificationSettings(
+            localNodeID: phone,
+            preferences: try JSONDecoder().decode(KeepTalkingNotificationPreferences.self, from: row))
+        #expect(settings.level == .peopleOnly)
+        #expect(settings.alertsForOwnAgentReplies)
+        #expect(settings.alertsForRemoteApprovals)
+        #expect(settings.contextLevels.isEmpty)
+        #expect(settings.mutedNodeIDs.isEmpty)
     }
 
     @Test("a row of a kind this build doesn't know is skipped, not the whole batch")

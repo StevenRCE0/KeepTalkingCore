@@ -1727,7 +1727,7 @@ struct PeerClientTests {
         #expect(try await eventually { signalled.withLockedValue { $0 } })
         let settings = try await KeepTalkingPreferenceActuator.notificationSettings(
             localNodeID: bob.id)(bob.store.database)
-        #expect(settings.preferences.level(in: contextID) == .muted)
+        #expect(settings.level(in: contextID) == .muted)
 
         #expect(try await eventually { await wake.sent.contains { $0.kind == .revocation } })
         let push = try #require(await wake.sent.first { $0.kind == .revocation })
@@ -1739,7 +1739,7 @@ struct PeerClientTests {
         #expect(taken)
         let pushed = try await KeepTalkingPreferenceActuator.notificationSettings(
             localNodeID: bob.id)(bob.store.database)
-        #expect(pushed.preferences.level(in: contextID) == .muted)
+        #expect(pushed.level(in: contextID) == .muted)
 
         await alice.stop()
         await bob.stop()

@@ -1,33 +1,33 @@
 import FluentKit
 import Foundation
 
+/// What the user has chosen. Every field is optional, so rows stored before a
+/// field existed still decode; `KeepTalkingNotificationSettings` has the defaults.
 public struct KeepTalkingNotificationPreferences: Codable, Sendable, Equatable {
-    public private(set) var level = KeepTalkingNotificationLevel.everything
-    public private(set) var alertsForOwnAgentReplies = true
-    public private(set) var alertsForRemoteApprovals = true
-    public private(set) var contextLevels: [UUID: KeepTalkingNotificationLevel] = [:]
-    public private(set) var mutedNodeIDs: Set<UUID> = []
+    public private(set) var level: KeepTalkingNotificationLevel?
+    public private(set) var ownAgentReplies: Bool?
+    public private(set) var remoteApprovals: Bool?
+    public private(set) var contextLevels: [UUID: KeepTalkingNotificationLevel]?
+    public private(set) var mutedNodeIDs: Set<UUID>?
 
     public init() {}
-
-    public func level(in contextID: UUID) -> KeepTalkingNotificationLevel {
-        contextLevels[contextID] ?? level
-    }
 
     public mutating func apply(_ change: KeepTalkingPreferenceChange) {
         switch (change.setting, change.scope) {
             case (.notificationLevel(let level), nil):
-                self.level = level ?? .everything
+                self.level = level
             case (.notificationLevel(let level), .context(let contextID)):
-                contextLevels[contextID] = level
+                var levels = contextLevels ?? [:]
+                levels[contextID] = level
+                contextLevels = levels
             case (.ownAgentReplyNotifications(let on), nil):
-                alertsForOwnAgentReplies = on
+                ownAgentReplies = on
             case (.remoteApprovalNotifications(let on), nil):
-                alertsForRemoteApprovals = on
+                remoteApprovals = on
             case (.notificationsMuted(true), .node(let nodeID)):
-                mutedNodeIDs.insert(nodeID)
+                mutedNodeIDs = (mutedNodeIDs ?? []).union([nodeID])
             case (.notificationsMuted(false), .node(let nodeID)):
-                mutedNodeIDs.remove(nodeID)
+                mutedNodeIDs?.remove(nodeID)
             default:
                 break
         }
@@ -41,13 +41,12 @@ public final class KeepTalkingPreferences: Model, @unchecked Sendable {
     @ID(custom: "node", generatedBy: .user)
     public var id: UUID?
 
-    @Field(key: "notifications")
-    public internal(set) var notifications: KeepTalkingNotificationPreferences
+    @OptionalField(key: "notifications")
+    public internal(set) var notifications: KeepTalkingNotificationPreferences?
 
     public init() {}
 
     init(nodeID: UUID) {
         self.id = nodeID
-        self.notifications = .init()
     }
 }

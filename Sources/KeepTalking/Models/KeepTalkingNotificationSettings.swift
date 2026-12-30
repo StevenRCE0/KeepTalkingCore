@@ -33,19 +33,29 @@ public struct KeepTalkingNotificationSettings: Sendable, Equatable {
         self.preferences = preferences
     }
 
+    public var level: KeepTalkingNotificationLevel { preferences.level ?? .everything }
+    public var alertsForOwnAgentReplies: Bool { preferences.ownAgentReplies ?? true }
+    public var alertsForRemoteApprovals: Bool { preferences.remoteApprovals ?? true }
+    public var contextLevels: [UUID: KeepTalkingNotificationLevel] { preferences.contextLevels ?? [:] }
+    public var mutedNodeIDs: Set<UUID> { preferences.mutedNodeIDs ?? [] }
+
+    public func level(in contextID: UUID) -> KeepTalkingNotificationLevel {
+        contextLevels[contextID] ?? level
+    }
+
     public func delivery(of event: KeepTalkingNotificationEvent, in contextID: UUID) -> KeepTalkingNotificationDelivery
     {
         switch event {
             case .approval(let host):
-                return host == localNodeID || preferences.alertsForRemoteApprovals ? .alert : .ignored
+                return host == localNodeID || alertsForRemoteApprovals ? .alert : .ignored
             case .message(.node(let nodeID)):
                 guard !isOwn(nodeID) else { return .ignored }
-                guard !preferences.mutedNodeIDs.contains(nodeID) else { return .quiet }
-                return preferences.level(in: contextID) == .muted ? .quiet : .alert
+                guard !mutedNodeIDs.contains(nodeID) else { return .quiet }
+                return level(in: contextID) == .muted ? .quiet : .alert
             case .message(.autonomous(_, let nodeID, _)):
-                if nodeID.map(isOwn) ?? true, !preferences.alertsForOwnAgentReplies { return .ignored }
-                if let nodeID, preferences.mutedNodeIDs.contains(nodeID) { return .quiet }
-                return preferences.level(in: contextID) == .everything ? .alert : .quiet
+                if nodeID.map(isOwn) ?? true, !alertsForOwnAgentReplies { return .ignored }
+                if let nodeID, mutedNodeIDs.contains(nodeID) { return .quiet }
+                return level(in: contextID) == .everything ? .alert : .quiet
         }
     }
 

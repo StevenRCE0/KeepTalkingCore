@@ -49,7 +49,9 @@ extension KeepTalkingDirectTransactionActuator {
                     matching: { $0.filter(\.$id == nodeID) },
                     create: { KeepTalkingPreferences(nodeID: nodeID) }
                 )
-                preferences.notifications.apply(change)
+                var notifications = preferences.notifications ?? .init()
+                notifications.apply(change)
+                preferences.notifications = notifications
                 try await preferences.save(on: database)
             case .contextMembership:
                 return false
