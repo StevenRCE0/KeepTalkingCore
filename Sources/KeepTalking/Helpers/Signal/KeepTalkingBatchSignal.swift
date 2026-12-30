@@ -42,10 +42,13 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
 
     public var version: Int { batches.current }
 
-    public func signal(for key: Key) -> KeepTalkingStateSignal<Value?>? {
-        if let entry = state.withLockedValue({ $0.entries[key] }) { return entry }
-        _ = order.current
-        return nil
+    public func signal(for key: Key) -> KeepTalkingStateSignal<Value?> {
+        state.withLockedValue { state in
+            if let entry = state.entries[key] { return entry }
+            let waiting = KeepTalkingStateSignal<Value?>(nil) { _, _ in false }
+            state.entries[key] = waiting
+            return waiting
+        }
     }
 
     @discardableResult
@@ -53,14 +56,14 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
         _ handler: @escaping @Sendable (Batch) -> Void
     ) -> KeepTalkingSignalSubscription {
         state.withLockedValue { state in
-            let replay = state.entries.mapValues { $0.current }
+            let replay: Batch = state.entries.compactMapValues { $0.current }.mapValues { $0 }
             return state.subscribers().register(.init(id: UUID(), handler: handler, finish: nil, replay: replay))
         }
     }
 
     public var values: AsyncStream<Batch> {
         state.withLockedValue { state in
-            let replay = state.entries.mapValues { $0.current }
+            let replay: Batch = state.entries.compactMapValues { $0.current }.mapValues { $0 }
             return state.subscribers().makeStream(replay: replay)
         }
     }
@@ -69,6 +72,21 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
     /// entries keep their places and new ones go last.
     func send(_ batch: Batch, order newOrder: [Key]? = nil) {
         writing.withLock { apply(batch, order: newOrder) }
+    }
+
+    /// Edits the entries as a dictionary. What differs afterwards is sent as one batch.
+    @discardableResult
+    func mutate<Result>(_ body: (inout [Key: Value]) throws -> Result) rethrows -> Result {
+        try writing.withLock {
+            let old = state.withLockedValue { $0.entries.compactMapValues { $0.current } }
+            var entries = old
+            let result = try body(&entries)
+            var batch: Batch = [:]
+            for key in old.keys where entries[key] == nil { batch.updateValue(nil, forKey: key) }
+            for (key, value) in entries { batch.updateValue(value, forKey: key) }
+            apply(batch, order: nil)
+            return result
+        }
     }
 
     /// Changes one entry.
@@ -84,25 +102,29 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
         var changed: Batch = [:]
         var updates: [(entry: KeepTalkingStateSignal<Value?>, value: Value?)] = []
         var arrived: [Key] = []
-        let keys = state.withLockedValue { state -> [Key] in
+        var gone: Set<Key> = []
+        state.withLockedValue { state in
             for (key, value) in batch {
-                switch (state.entries[key], value) {
+                let entry = state.entries[key]
+                switch (entry?.current ?? nil, value) {
                     case (nil, nil):
                         continue
-                    case (nil, let value?):
-                        state.entries[key] = KeepTalkingStateSignal<Value?>(value) { _, _ in false }
+                    case (let old?, let value?) where isSame(old, value):
+                        continue
+                    case (nil, _):
                         arrived.append(key)
-                    case (let entry?, nil):
+                        if entry == nil { state.entries[key] = KeepTalkingStateSignal<Value?>(value) { _, _ in false } }
+                    case (_, nil):
                         state.entries[key] = nil
-                        updates.append((entry, nil))
-                    case (let entry?, let value?):
-                        if let old = entry.current, isSame(old, value) { continue }
-                        updates.append((entry, value))
+                        gone.insert(key)
+                    default:
+                        break
                 }
+                if let entry { updates.append((entry, value)) }
                 changed.updateValue(value, forKey: key)
             }
-            return (newOrder ?? order.current + arrived).filter { state.entries[$0] != nil }
         }
+        let keys = (newOrder ?? order.current + arrived).filter { !gone.contains($0) }
         guard !changed.isEmpty || keys != order.current else { return }
         // Each entry's readers first, outside the state lock: a reader woken here may read this signal.
         for update in updates { update.entry.send(update.value) }

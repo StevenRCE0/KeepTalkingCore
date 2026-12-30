@@ -63,24 +63,26 @@ struct KeepTalkingBatchSignalTests {
         #expect(woken.snapshot == ["all", "a"])
 
         watch("missing") { _ = signal["c"] }
+        watch("absent") { _ = signal["z"] }
         watch("b") { _ = signal["b"] }
         signal.send(["c": 9, "b": nil])
         #expect(Set(woken.snapshot.dropFirst(2)) == ["missing", "b", "keys"])
     }
 
     @Test("an entry's own signal sends its values, then nil when it goes")
-    func entriesAreSignals() async throws {
+    func entriesAreSignals() async {
         let signal = KeepTalkingBatchSignal<String, Int>()
         signal.send(["a": 1])
         let values = SignalRecorder<Int?>()
-        try #require(signal.signal(for: "a")).observe(values.record)
+        signal.signal(for: "a").observe(values.record)
 
         signal.send(["a": 2])
         signal.send(["a": nil])
 
         await values.waitForCount(3)
         #expect(values.snapshot == [1, 2, nil])
-        #expect(signal.signal(for: "a") == nil)
+        #expect(signal["a"] == nil)
+        #expect(signal.keys.isEmpty)
     }
 
     @Test("a state signal says nothing when sent the value it has")
@@ -94,5 +96,28 @@ struct KeepTalkingBatchSignalTests {
         await values.waitForCount(2)
         await values.settle()
         #expect(values.snapshot == [["a": 1], ["a": 2]])
+    }
+}
+
+extension KeepTalkingBatchSignalTests {
+    @Test("a call in one conversation wakes that conversation's readers only")
+    func callPresenceIsPerConversation() {
+        let presence = KeepTalkingVoiceCallPresenceRegistry()
+        let (here, there, me, peer) = (UUID(), UUID(), UUID(), UUID())
+        let woken = SignalRecorder<Bool>()
+        withObservationTracking {
+            _ = presence.hasJoinableCall(in: here, excluding: me)
+        } onChange: {
+            woken.record(true)
+        }
+
+        presence.recordStarted(contextID: there, nodeID: peer)
+        presence.recordEnded(contextID: there, nodeID: peer)
+        #expect(woken.snapshot.isEmpty)
+        #expect(presence.state.keys.isEmpty)
+
+        presence.recordStarted(contextID: here, nodeID: peer)
+        #expect(woken.snapshot == [true])
+        #expect(presence.hasJoinableCall(in: here, excluding: me))
     }
 }

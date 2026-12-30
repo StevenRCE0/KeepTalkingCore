@@ -137,7 +137,7 @@ extension KeepTalkingStored: KeepTalkingObservable, KeepTalkingDifferential wher
     public var current: [Signal.Value] { signal.current }
     public var version: Int { signal.version }
 
-    public func signal(for key: Signal.Key) -> KeepTalkingStateSignal<Signal.Value?>? {
+    public func signal(for key: Signal.Key) -> KeepTalkingStateSignal<Signal.Value?> {
         signal.signal(for: key)
     }
 

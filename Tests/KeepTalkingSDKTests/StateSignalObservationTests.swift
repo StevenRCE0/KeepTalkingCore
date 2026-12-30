@@ -84,10 +84,10 @@ struct StateSignalObservationTests {
         let me = UUID()
         #expect(presence.state.current.isEmpty)
         presence.recordStarted(contextID: ctx, nodeID: peer)
-        #expect(presence.state.current[ctx]?.contains(.init(nodeID: peer)) == true)
+        #expect(presence.state[ctx]?.contains(.init(nodeID: peer)) == true)
         #expect(presence.hasJoinableCall(in: ctx, excluding: me))
         presence.recordEnded(contextID: ctx, nodeID: peer)
-        #expect(presence.state.current[ctx] == nil)
+        #expect(presence.state[ctx] == nil)
 
         let session = KeepTalkingVoiceSession(
             config: KeepTalkingConfig(contextID: ctx, node: me),

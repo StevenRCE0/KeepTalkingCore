@@ -13,15 +13,14 @@ public protocol KeepTalkingDifferential<Key, Value>: KeepTalkingObservable where
     var current: [Value] { get }
     /// How many batches have been sent.
     var version: Int { get }
-    /// One entry's own signal: its value, then nil once it has gone. Nil for a key that isn't here, and the reader is
-    /// woken when the keys change.
-    func signal(for key: Key) -> KeepTalkingStateSignal<Value?>?
+    /// One entry's own signal: its value, and nil while there is none.
+    func signal(for key: Key) -> KeepTalkingStateSignal<Value?>
 }
 
 extension KeepTalkingDifferential {
     /// One entry. A reader is woken by that entry alone.
     public subscript(key: Key) -> Value? {
-        signal(for: key)?.current ?? nil
+        signal(for: key).current
     }
 
     public subscript(key: Key?) -> Value? {

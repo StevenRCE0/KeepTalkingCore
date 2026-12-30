@@ -17,24 +17,21 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
         }
     }
 
-    public let state: KeepTalkingStateSignal<[UUID: Set<Participant>]>
+    /// Who is in each conversation's call, by conversation.
+    public let state = KeepTalkingBatchSignal<UUID, Set<Participant>>()
 
-    public init(
-        state: KeepTalkingStateSignal<[UUID: Set<Participant>]> = .init([:])
-    ) {
-        self.state = state
-    }
+    public init() {}
 
     /// Current participants in `contextID`. Returns an empty set when
     /// nothing is known.
     public func participants(in contextID: UUID) -> Set<Participant> {
-        state.current[contextID] ?? []
+        state[contextID] ?? []
     }
 
     /// True if any peer (other than `localNodeID`) has announced an active
     /// call in `contextID`. Convenience for the toolbar button glow.
     public func hasJoinableCall(in contextID: UUID, excluding localNodeID: UUID) -> Bool {
-        guard let entries = state.current[contextID] else { return false }
+        guard let entries = state[contextID] else { return false }
         return entries.contains { $0.nodeID != localNodeID }
     }
 
