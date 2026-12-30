@@ -49,6 +49,7 @@ public protocol KeepTalkingKVService: Sendable {
 
 public protocol KeepTalkingLocalStore: Sendable {
     var database: any Database { get }
+    var rowChanges: KeepTalkingRowSignal { get }
     /// Applies outstanding migrations. Construction does not do this, so a
     /// store must be migrated before it is queried.
     func migrate() async throws

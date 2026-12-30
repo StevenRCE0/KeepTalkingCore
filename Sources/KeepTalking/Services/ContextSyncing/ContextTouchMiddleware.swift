@@ -56,9 +56,10 @@ private func touchContext(
     to date: Date,
     on db: any Database
 ) async throws {
-    try await KeepTalkingContext.query(on: db)
+    let olderContext = KeepTalkingContext.query(on: db)
         .filter(\.$id == contextID)
         .filter(\.$updatedAt < date)
-        .set(\.$updatedAt, to: date)
-        .update()
+    // An update that matches nothing is still reported as a change to the row.
+    guard try await olderContext.copy().count() > 0 else { return }
+    try await olderContext.set(\.$updatedAt, to: date).update()
 }

@@ -10,6 +10,7 @@ public final class FluentManager: Sendable {
     /// The process's own threads, however many stores are open.
     private let eventLoopGroup = MultiThreadedEventLoopGroup.singleton
     let gate: DatabaseGate
+    let rowChanges = KeepTalkingRowSignal()
     private let migrationLogLevelBox: NIOLockedValueBox<Logger.Level>
     private let logger: Logger
 
@@ -52,7 +53,10 @@ public final class FluentManager: Sendable {
         guard let sqlDatabase = db as? any Database & SQLDatabase else {
             fatalError("Database \(id?.string ?? "default") is not an SQLDatabase")
         }
-        return ActivityReportingDatabase(base: sqlDatabase, gate: gate)
+        return ActivityReportingDatabase(
+            base: RowRecordingDatabase(base: sqlDatabase, record: rowChanges.record),
+            gate: gate
+        )
     }
 
     /// Runs pending forward migrations without prompting.
@@ -70,6 +74,23 @@ public final class FluentManager: Sendable {
         try await migrator.setupIfNeeded().flatMap {
             migrator.prepareBatch()
         }.get()
+    }
+
+    func learnDependents(on id: DatabaseID) async throws {
+        guard let sql = db(id) as? any SQLDatabase else { throw KeepTalkingStoreError.notSQL }
+        let rows = try await sql.raw(
+            """
+            SELECT child.name AS child, key."table" AS parent
+            FROM sqlite_master AS child, pragma_foreign_key_list(child.name) AS key
+            WHERE child.type = 'table' AND key.on_delete IN ('CASCADE', 'SET NULL', 'SET DEFAULT')
+            """
+        ).all()
+        var dependents: [String: Set<String>] = [:]
+        for row in rows {
+            let parent = try row.decode(column: "parent", as: String.self)
+            dependents[parent, default: []].insert(try row.decode(column: "child", as: String.self))
+        }
+        rowChanges.setDependents(dependents)
     }
 
     /// Reverts all applied migration batches without prompting.

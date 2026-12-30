@@ -110,7 +110,6 @@ extension KeepTalkingNodesActuator {
                 blobStore: kt.blobStore
             )(database)
         else { return false }
-        kt.mappingChanges.send(())
         return true
     }
 

@@ -12,7 +12,6 @@ public final class KeepTalkingIdentity: Sendable {
     public let queues: KeepTalkingQueues
     public let actionRuns = KeepTalkingActionRunPool()
     public let grantCommits = KeepTalkingSignal<[KeepTalkingGrantCommit]>()
-    public let mappingChanges = KeepTalkingSignal<Void>()
     /// Why this device's shared state changed, for whoever tells others.
     public let localNodeChanges = KeepTalkingSignal<String>()
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
@@ -67,6 +66,7 @@ public final class KeepTalkingIdentity: Sendable {
     }
 
     public var database: any Database { localStore.database }
+    public var rowChanges: KeepTalkingRowSignal { localStore.rowChanges }
 
     /// The conversation's one exchange, whoever has it open.
     func syncExchange(for contextID: UUID) -> KeepTalkingSyncExchange {

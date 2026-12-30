@@ -84,7 +84,7 @@ client.lifecycle.observeOnMain { [weak client] state in
     guard let client, model.isCurrent(client) else { return }
     model.connection = state
 }
-client.threadChanges.observeOnMain { _ in try? await model.threads.refresh() }
+client.threadChanges.observeOnMain { contextID in model.boundaries.invalidate(contextID) }
 ```
 
 **Off-main work — `observe`.** Hot or heavy signals stay off the main actor. The handler
@@ -282,12 +282,15 @@ while a conversation has no client. Bind it once with the handlers you bind to c
 
 ## Threads, mappings, and notes
 
-**Invalidation pings** carry little. ``KeepTalkingIdentity/mappingChanges`` says "that
-table moved" and expects the host to re-read — sent when threading names a thread and when a
-member shares an alias; ``KeepTalkingClientSignals/threadChanges``
-names the context whose threads changed, so a host re-reads that context's thread rows
-and boundaries and nothing else. The SDK does not diff Fluent models across a
-concurrency domain.
+**Rows** are covered by one signal. ``KeepTalkingIdentity/rowChanges`` sends every commit's
+rows by table, whoever wrote them, so no feature announces its own writes. A transaction
+sends once, after it commits. A write that names no row IDs, and a table whose rows a
+deletion cascades into, arrive as ``KeepTalkingRowChange/all``. The signal also remembers:
+``KeepTalkingRowSignal/changes(in:since:)`` answers what a reader has missed since its last
+read, so a list re-reads those rows and nothing else. Raw SQL writes are not seen.
+
+``KeepTalkingClientSignals/threadChanges`` names the context whose thread boundaries moved,
+which a thread row alone does not say.
 
 **Scoped invalidations** narrow that to one context: ``KeepTalkingClientSignals/sideNoteChanges``
 and ``KeepTalkingClientSignals/semanticIndexReconciliations`` carry a context `UUID` — enough
@@ -365,7 +368,7 @@ they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
 ### Threads, mappings, and notes
 
 - ``KeepTalkingClientSignals/threadChanges``
-- ``KeepTalkingIdentity/mappingChanges``
+- ``KeepTalkingIdentity/rowChanges``
 - ``KeepTalkingClientSignals/sideNoteChanges``
 - ``KeepTalkingClientSignals/semanticIndexReconciliations``
 
