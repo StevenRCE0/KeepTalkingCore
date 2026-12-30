@@ -7,7 +7,7 @@ extension KeepTalkingPassKVSocket {
         self.init(open: { try await WebSocket.open(url: url, cookie: cookie) })
     }
 
-    private struct WebSocket: KeepTalkingPassKVSocketStream {
+    struct WebSocket: KeepTalkingPassKVSocketStream {
         static let keepAlive: Duration = .seconds(25)
         static let pongLimit: Duration = .seconds(10)
 
@@ -117,6 +117,16 @@ extension KeepTalkingPassKVSocket {
             didOpenWithProtocol _: String?
         ) {
             settle(.success(()))
+        }
+
+        // Following a redirect would hand the session cookie to another host.
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            nil
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
