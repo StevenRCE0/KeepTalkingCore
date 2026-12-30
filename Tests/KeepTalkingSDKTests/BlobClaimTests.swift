@@ -69,6 +69,42 @@ struct BlobClaimTests {
         }
     }
 
+    @Test("a stray file stays on disk while another identity uses it, or when that can't be told")
+    func filesHeldElsewhereStay() async throws {
+        try await withStore { other, _ in
+            try await withStore { database, blobStore in
+                let mine = Data("mine".utf8)
+                let shared = Data("shared".utf8)
+                func store(_ data: Data) async throws -> (blobID: String, url: URL) {
+                    let blobID = try await KeepTalkingTransferActuator.storeBlob(
+                        data, mimeType: "text/plain", blobStore: blobStore)(database)
+                    return (blobID, try blobStore.fileURL(for: blobID))
+                }
+                func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+                _ = try await KeepTalkingTransferActuator.storeBlob(
+                    shared, mimeType: "text/plain", blobStore: blobStore)(other)
+                let sharing = KeepTalkingBlobStore(baseURL: blobStore.baseURL) {
+                    try await KeepTalkingBlobReferenceIndex.storedBlobIDs(on: other)
+                }
+
+                let (own, held) = (try await store(mine), try await store(shared))
+                #expect(
+                    Set(try await KeepTalkingTransferActuator.pruneAllStrayBlobs(blobStore: sharing)(database))
+                        == [own.blobID, held.blobID])
+                #expect(try await blobRecordIDs(on: database).isEmpty)
+                #expect(!exists(own.url))
+                #expect(exists(held.url))
+
+                let unknown = try await store(mine)
+                let unreadable = KeepTalkingBlobStore(baseURL: blobStore.baseURL) { throw CancellationError() }
+                try await KeepTalkingTransferActuator.pruneStrayBlobs(
+                    among: [unknown.blobID], blobStore: unreadable)(database)
+                #expect(try await blobRecordIDs(on: database).isEmpty)
+                #expect(exists(unknown.url))
+            }
+        }
+    }
+
     @Test("a mapping's claims follow its avatar, and a context delete reports what it held")
     func mappingClaimsFollowAvatar() async throws {
         try await withStore { database, blobStore in
