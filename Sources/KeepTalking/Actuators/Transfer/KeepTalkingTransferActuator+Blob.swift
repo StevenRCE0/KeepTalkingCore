@@ -118,6 +118,7 @@ extension KeepTalkingTransferActuator {
         var seen = Set<String>()
         var missing: [String] = []
         for attachment in attachments where seen.insert(attachment.blobID).inserted {
+            guard try await blobRecord(for: attachment.blobID)(kt)?.availability != .removed else { continue }
             if try await !isBlobReady(blobID: attachment.blobID)(kt) {
                 missing.append(attachment.blobID)
             }
@@ -142,6 +143,15 @@ extension KeepTalkingTransferActuator {
         } catch {
             kt.debug("blob request failed error=\(error.localizedDescription)")
         }
+    }
+
+    /// The record stays `.removed` until bytes arrive, so an unanswered request can be repeated.
+    @KeepTalkingOperation(.public)
+    private static func requestRemovedFile(
+        _ kt: any KeepTalkingReceivingContext,
+        blobID: String
+    ) async throws {
+        try await announceWantedBlobs([blobID], in: kt.config.contextID)(kt)
     }
 
     @KeepTalkingOperation

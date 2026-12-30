@@ -31,6 +31,9 @@ public struct AIAgentCheckpoint: Codable, Sendable, Equatable {
         self.isComplete = isComplete
         self.refusal = refusal
     }
+
+    /// False for the checkpoints that follow a reply: one per tool call, and one when they're all done.
+    var isReply: Bool { isComplete || hasActiveToolTurn && completedToolCallIndexes.isEmpty }
 }
 
 public struct AIOrchestrator: Sendable {

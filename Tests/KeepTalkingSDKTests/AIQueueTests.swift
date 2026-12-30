@@ -17,11 +17,15 @@ struct AIQueueTests {
         private var failures: Set<String> = []
         private var open: Set<String> = []
         private var toolTurns: [String: Int] = [:]
+        private var tool = "unknown"
 
         func fail(_ prompt: String) { failures.insert(prompt) }
         func succeed(_ prompt: String) { failures.remove(prompt) }
         func release(_ prompt: String) { open.insert(prompt) }
-        func callTools(_ prompt: String, turns: Int) { toolTurns[prompt] = turns }
+        func callTools(_ prompt: String, turns: Int, named name: String = "unknown") {
+            toolTurns[prompt] = turns
+            tool = name
+        }
 
         func completeTurn(
             messages: [AIMessage], tools: [KeepTalkingActionToolDefinition], model: String, toolChoice: AIToolChoice?,
@@ -37,7 +41,11 @@ struct AIQueueTests {
                 toolTurns[prompt] = turns - 1
                 return AITurnResult(
                     assistantText: nil,
-                    toolCalls: ["a", "b"].map { .init(id: "\($0)\(turns)", name: "unknown", argumentsJSON: "{}") })
+                    toolCalls: ["a", "b"].map {
+                        .init(
+                            id: "\($0)\(turns)", name: tool,
+                            argumentsJSON: #"{"query":"q","url":"https://example.com"}"#)
+                    })
             }
             return AITurnResult(assistantText: "done \(prompt)", toolCalls: [])
         }
@@ -140,11 +148,33 @@ struct AIQueueTests {
         await fixture.model.release("first")
         let id = try await fixture.ask("first")
         #expect(try await eventually { seen.withLockedValue { $0.last?.isLast == true } })
-        #expect(
-            seen.withLockedValue { $0 }
-                == (1...3).map {
-                    .init(runID: id, contextID: fixture.contexts[0], turnCount: $0, isLast: $0 == 3)
-                })
+        #expect(seen.withLockedValue { $0.map(\.isLast) } == [false, false, true])
+        #expect(seen.withLockedValue { $0.allSatisfy { $0.runID == id && $0.contextID == fixture.contexts[0] } })
+        #expect(try await eventually { fixture.runs.isEmpty })
+        await fixture.shutdown()
+    }
+
+    @Test("a web search or fetch is announced while it's still running", arguments: ["web_search", "web_fetch"])
+    func webToolsAreAnnouncedAtOnce(tool: String) async throws {
+        let fixture = try await Fixture()
+        let seen = NIOLockedValueBox(0)
+        let seenByTool = NIOLockedValueBox<[Bool]>([])
+        let subscription = fixture.identity.queues.turnCompletions.observe { _ in seen.withLockedValue { $0 += 1 } }
+        defer { subscription.cancel() }
+        let answer: @Sendable (String) async throws -> String = { _ in
+            let isAnnounced = await eventually(within: .seconds(5)) { seen.withLockedValue { $0 == 1 } }
+            seenByTool.withLockedValue { $0.append(isAnnounced) }
+            return "found"
+        }
+        let client = try #require(fixture.clients[fixture.contexts[0]])
+        client.setWebSearchProvider(answer)
+        client.setWebFetchProvider(answer)
+        await fixture.start()
+        await fixture.model.callTools("first", turns: 1, named: tool)
+        await fixture.model.release("first")
+        try await fixture.ask("first")
+        #expect(try await eventually { seen.withLockedValue { $0 == 2 } })
+        #expect(seenByTool.withLockedValue { $0 } == [true, true])
         #expect(try await eventually { fixture.runs.isEmpty })
         await fixture.shutdown()
     }

@@ -217,6 +217,28 @@ struct ActionRefusalTests {
         }
     }
 
+    @Test("an action's own agent announces its replies too, on the run that called it")
+    func nestedRepliesAreAnnounced() async throws {
+        try await withAgents(asking: false, raw: []) { surface, _, config, _ in
+            try await withKeepTalkingClient(surface.client) { kt in
+                try await KeepTalkingNodesActuator.persistMyNode()(kt)
+                let seen = NIOLockedValueBox<[KeepTalkingAgentTurnCompletion]>([])
+                let subscription = kt.queues.turnCompletions.observe { turn in seen.withLockedValue { $0.append(turn) }
+                }
+                defer { subscription.cancel() }
+                await KeepTalkingAIQueueActuator.startQueues(
+                    .init(
+                        waitUntilActive: {}, client: { [kt] _ in kt }, configuration: { _, _, _ in config },
+                        messagesChanged: { _ in }))(kt)
+                let entry = KeepTalkingAIQueueEntry(contextID: surface.contextID, kind: .prompt, text: "open it")
+                for await _ in try await KeepTalkingAIQueueActuator.enqueueAndFollow(entry)(kt) {}
+                #expect(try await eventually { seen.withLockedValue { $0.last?.isLast == true } })
+                #expect(seen.withLockedValue { $0.map(\.isLast) } == [false, false, true])
+                #expect(try seen.withLockedValue { try $0.allSatisfy { try $0.runID == entry.requireID() } })
+            }
+        }
+    }
+
     private func longResult(
         main: AIModelProfile?, act: AIModelProfile?
     ) async throws -> (action: [String], report: String) {

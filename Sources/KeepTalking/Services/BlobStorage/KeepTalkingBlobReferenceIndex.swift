@@ -202,6 +202,19 @@ public enum KeepTalkingBlobReferenceIndex {
         return digests
     }
 
+    /// The blobs whose bytes `database` has on disk, whole or still arriving.
+    public static func storedBlobIDs(on database: any Database) async throws -> Set<String> {
+        Set(
+            try await KeepTalkingBlobRecord.query(on: database)
+                .group(.or) { group in
+                    group.filter(\.$relativePath != nil)
+                    group.filter(\.$availability == .partial)
+                }
+                .all(\.$id)
+                .compactMap { $0 }
+        )
+    }
+
     /// Removes from `candidates` every digest `database` still references.
     ///
     /// Call once per surviving identity, releasing each store before opening the

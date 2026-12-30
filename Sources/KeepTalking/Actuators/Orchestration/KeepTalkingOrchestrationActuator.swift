@@ -320,6 +320,15 @@ public enum KeepTalkingOrchestrationActuator {
                                 agentTurnID: agentTurnID
                             )
                         }
+                        var announcingExecutor: AIOrchestrator.NativeToolExecutor?
+                        if let nativeExecutor {
+                            announcingExecutor = { [weak client] calls in
+                                if let client {
+                                    await client.queues.aiRunner.announceReply(in: agentTurnID, client)
+                                }
+                                return try await nativeExecutor(calls)
+                            }
+                        }
                         let result = try await aiConnector.completeTurn(
                             messages: messages,
                             tools: tools,
@@ -327,7 +336,7 @@ public enum KeepTalkingOrchestrationActuator {
                             toolChoice: toolChoice,
                             stage: stage,
                             configuration: configuration,
-                            toolExecutor: nativeExecutor
+                            toolExecutor: announcingExecutor
                         )
                         if let usage = result.usage {
                             client?.onLog?(

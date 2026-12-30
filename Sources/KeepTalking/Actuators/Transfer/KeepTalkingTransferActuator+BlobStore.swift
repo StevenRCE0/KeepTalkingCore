@@ -167,6 +167,8 @@ extension KeepTalkingTransferActuator {
         return blobID
     }
 
+    /// Drops the records no owner in `database` claims and returns their blob IDs. A file
+    /// goes with its record unless another database still uses it.
     @discardableResult
     @KeepTalkingOperation(.public)
     private static func pruneStrayBlobs(
@@ -178,19 +180,17 @@ extension KeepTalkingTransferActuator {
 
         return try await withDatabase(database, lane: .background) { database in
             let claimed = try await KeepTalkingBlobClaim.claimed(among: candidateBlobIDs, on: database)
-            var pruned: [String] = []
-            for blobID in candidateBlobIDs.subtracting(claimed).sorted() {
+            let strayBlobIDs = candidateBlobIDs.subtracting(claimed).sorted()
+            var files: [(blobID: String, relativePath: String?)] = []
+            for blobID in strayBlobIDs {
                 let record = try await KeepTalkingBlobRecord.query(on: database)
                     .filter(\.$id, .equal, blobID)
                     .first()
-                try? blobStore.remove(
-                    blobID: blobID,
-                    relativePath: record?.relativePath
-                )
+                files.append((blobID, record?.relativePath))
                 try await record?.delete(on: database)
-                pruned.append(blobID)
             }
-            return pruned
+            await blobStore.removeUnshared(files)
+            return strayBlobIDs
         }
     }
 
