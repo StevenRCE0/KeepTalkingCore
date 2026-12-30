@@ -38,13 +38,7 @@ public struct KeepTalkingConfig: Sendable {
 public protocol KeepTalkingKVService: Sendable {
     func storeNodeID(_ node: UUID) async throws
     func loadNodeIDs() async throws -> [UUID]
-    func storeNodeMetadata(
-        nodeID: String,
-        name: String,
-        purposes: [String],
-        publicKey: String?,
-        trustedNodeID: String?
-    ) async throws
+    func storeNodeMetadata(nodeID: String, name: String, purposes: [String]) async throws
 }
 
 public protocol KeepTalkingLocalStore: Sendable {

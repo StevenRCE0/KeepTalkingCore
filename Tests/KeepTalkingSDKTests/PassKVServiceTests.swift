@@ -52,17 +52,18 @@ struct PassKVServiceTests {
     @Test("storing what the account already holds writes nothing")
     func unchangedSyncWritesNothing() async throws {
         let (service, recorder) = try await Self.service(listing: Self.syncedAccount)
-        try await service.storeNodeMetadata(
-            nodeID: Self.node, name: "node", purposes: [], publicKey: "node-to-other", trustedNodeID: Self.other)
+        try await service.storeNodeMetadata(nodeID: Self.node, name: "node", purposes: [])
+        _ = try await service.loadOwnedNodeRegistry()
+        try await service.storePairPublicKey("node-to-other", from: try Self.id(Self.node), to: try Self.id(Self.other))
         let sent = await recorder.requests.map { "\($0.method) \($0.path)" }
-        #expect(sent == ["GET /api/kv"])
+        #expect(sent == ["GET /api/kv", "GET /api/kv"])
     }
 
     @Test("only the keys whose value changed are written")
     func changedKeysAreWritten() async throws {
         let (service, recorder) = try await Self.service(listing: Self.syncedAccount)
-        try await service.storeNodeMetadata(
-            nodeID: Self.node, name: "node", purposes: [], publicKey: "rotated", trustedNodeID: Self.other)
+        _ = try await service.loadOwnedNodeRegistry()
+        try await service.storePairPublicKey("rotated", from: try Self.id(Self.node), to: try Self.id(Self.other))
         try await service.storeNodeMetadata(nodeID: Self.third, name: "third", purposes: [])
 
         let requests = await recorder.requests

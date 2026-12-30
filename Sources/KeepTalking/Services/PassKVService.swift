@@ -219,13 +219,7 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         }
     }
 
-    public func storeNodeMetadata(
-        nodeID: String,
-        name: String,
-        purposes: [String],
-        publicKey: String? = nil,
-        trustedNodeID: String? = nil
-    ) async throws {
+    public func storeNodeMetadata(nodeID: String, name: String, purposes: [String]) async throws {
         let normalizedID = normalizedNodeID(nodeID)
         guard !normalizedID.isEmpty else { return }
 
@@ -240,26 +234,6 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
                 purposes: purposes
             )
 
-        if let normalizedPublicKey = normalizedName(publicKey) {
-            guard let trustedNodeID = trustedNodeID else {
-                try await saveDocument(document)
-                return
-            }
-
-            let normalizedTrustedID = normalizedNodeID(trustedNodeID)
-            guard !normalizedTrustedID.isEmpty else {
-                try await saveDocument(document)
-                return
-            }
-
-            document.pairPublicKeys[
-                pairPublicKey(
-                    nodeID: normalizedID,
-                    trustedNodeID: normalizedTrustedID
-                )
-            ] = normalizedPublicKey
-        }
-
         try await saveDocument(document)
     }
 
@@ -268,8 +242,7 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         try await storeNodeMetadata(
             nodeID: nodeID,
             name: normalizedName(userID) ?? normalizedNodeID(nodeID),
-            purposes: defaultNodePurposes,
-            publicKey: nil
+            purposes: defaultNodePurposes
         )
     }
 
@@ -469,11 +442,6 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         let normalizedRecords = normalizeNodeRecords(document.nodeRecords)
         for (key, metadata) in normalizedRecords {
             try await saveIfChanged(metadata, forKey: key, in: document)
-        }
-
-        let normalizedPairs = normalizePairPublicKeys(document.pairPublicKeys)
-        for (key, publicKey) in normalizedPairs where document.stored[key] != publicKey {
-            try await upsertValue(publicKey, forKey: key)
         }
     }
 
