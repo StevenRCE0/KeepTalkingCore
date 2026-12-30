@@ -14,7 +14,10 @@ public final class KeepTalkingStoredSignals: Sendable {
     /// Each conversation's thread boundaries, read for the conversations that are asked for.
     public let threadBoundaries: KeepTalkingStored<KeepTalkingBatchSignal<UUID, [KeepTalkingThreadBoundary]>>
 
+    private let store: any KeepTalkingLocalStore
+
     init(store: any KeepTalkingLocalStore) {
+        self.store = store
         nodes = .table(in: store, related: [KeepTalkingNodeRelation.self]) { $0.with(\.$outgoingNodeRelations) }
         contexts = .table(in: store)
         threads = .table(in: store)
@@ -32,5 +35,18 @@ public final class KeepTalkingStoredSignals: Sendable {
             },
             read: { try await KeepTalkingMessagingActuator.threadBoundaries(in: $0)(store.database) }
         )
+    }
+
+    /// A window onto a conversation's messages, or onto the `scope` of it that a thread covers. Each call makes one;
+    /// it follows the database for as long as it is kept.
+    public func messages(
+        in contextID: UUID,
+        scope: KeepTalkingMessageRange = .all,
+        docking: KeepTalkingMessageWindow.Docking = .bottom,
+        pageSize: Int = 50,
+        maxLoaded: Int = 200
+    ) -> KeepTalkingMessageWindow {
+        KeepTalkingMessageWindow(
+            contextID: contextID, scope: scope, docking: docking, pageSize: pageSize, maxLoaded: maxLoaded, in: store)
     }
 }
