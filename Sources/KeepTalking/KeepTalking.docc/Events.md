@@ -231,8 +231,8 @@ to return something, it is a handler — see the request/response seams listed a
 ## Lifecycle
 
 Whether a client is active is ``KeepTalkingClient/isActive``. How a conversation's room is
-doing and who is online in it are in ``KeepTalkingFollowedConversations/statuses``, a state
-signal covering every followed conversation, open or not;
+doing and who is online in it are in ``KeepTalkingFollowedConversations/statuses``, a batch
+signal with an entry for every followed conversation, open or not;
 ``KeepTalkingFollowedConversations/arrivals`` reports each member who comes online. There is
 no transport to restart from here: recovery belongs to the process-wide transport. See
 <doc:Transport>.

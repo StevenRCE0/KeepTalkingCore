@@ -22,7 +22,8 @@ public final class KeepTalkingFollowedConversations: Sendable {
     public let identity: KeepTalkingIdentity
     /// What arrives for conversations without a client.
     public let signals = KeepTalkingClientSignals()
-    public let statuses = KeepTalkingStateSignal<[UUID: KeepTalkingConversationStatus]>([:])
+    /// How each followed conversation is doing, by conversation. The identity owns it, so it outlives this object.
+    public var statuses: KeepTalkingBatchSignal<UUID, KeepTalkingConversationStatus> { identity.conversationStatuses }
     public let arrivals = KeepTalkingSignal<KeepTalkingConversationArrival>()
 
     private let upstream: KeepTalkingTransport
