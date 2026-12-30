@@ -122,6 +122,17 @@ public final class KeepTalkingMapping: Model, @unchecked Sendable {
     }
 }
 
+extension KeepTalkingMapping: Equatable {
+    public static func == (lhs: KeepTalkingMapping, rhs: KeepTalkingMapping) -> Bool {
+        lhs.id == rhs.id && lhs.$node.id == rhs.$node.id && lhs.$context.id == rhs.$context.id
+            && lhs.thread == rhs.thread && lhs.$action.id == rhs.$action.id
+            && lhs.$scopeContext.id == rhs.$scopeContext.id && lhs.kind == rhs.kind && lhs.namespace == rhs.namespace
+            && lhs.value == rhs.value && lhs.normalizedValue == rhs.normalizedValue
+            && lhs.appearance == rhs.appearance && lhs.suggestion == rhs.suggestion
+            && lhs.createdAt == rhs.createdAt && lhs.updatedAt == rhs.updatedAt && lhs.deletedAt == rhs.deletedAt
+    }
+}
+
 extension KeepTalkingMapping {
     public var target: KeepTalkingMappingTarget? {
         if let node = $node.id {

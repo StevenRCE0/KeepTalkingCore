@@ -31,6 +31,18 @@ struct KeepTalkingRowChanges: Sendable, Equatable {
 /// Which rows each committed write touched, kept so that `KeepTalkingStored` can ask what it has missed. Nothing else
 /// reads it.
 public final class KeepTalkingRowLog: Sendable {
+    enum Written: Sendable, Equatable {
+        case tables(Set<String>)
+        case everything
+
+        func touches(_ watched: Set<String>) -> Bool {
+            switch self {
+                case .tables(let names): !names.isDisjoint(with: watched)
+                case .everything: true
+            }
+        }
+    }
+
     struct Cursor: Sendable {
         fileprivate let version: Int
     }
@@ -48,7 +60,7 @@ public final class KeepTalkingRowLog: Sendable {
     }
 
     /// The tables of each commit.
-    let writes = KeepTalkingSignal<Set<String>>()
+    let writes = KeepTalkingSignal<Written>()
     private let state = NIOLockedValueBox(State())
     private let rowLimit: Int
 
@@ -87,8 +99,8 @@ public final class KeepTalkingRowLog: Sendable {
         state.withLockedValue { state in
             state.version += 1
             state.everythingVersion = state.version
-            writes.send(Set(state.tables.keys))
             state.tables = [:]
+            writes.send(.everything)
         }
     }
 
@@ -107,7 +119,7 @@ public final class KeepTalkingRowLog: Sendable {
                 }
                 state.tables[name] = table
             }
-            writes.send(Set(changes.tables.keys))
+            writes.send(.tables(Set(changes.tables.keys)))
         }
     }
 

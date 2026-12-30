@@ -24,3 +24,10 @@ public final class KeepTalkingPeerIntent: Model, @unchecked Sendable {
         self.nodeID = nodeID
     }
 }
+
+extension KeepTalkingPeerIntent: Equatable {
+    public static func == (lhs: KeepTalkingPeerIntent, rhs: KeepTalkingPeerIntent) -> Bool {
+        lhs.id == rhs.id && lhs.$context.id == rhs.$context.id && lhs.nodeID == rhs.nodeID
+            && lhs.createdAt == rhs.createdAt
+    }
+}

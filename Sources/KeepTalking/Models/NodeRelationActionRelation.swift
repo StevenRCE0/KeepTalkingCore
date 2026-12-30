@@ -61,3 +61,14 @@ public final class KeepTalkingNodeRelationActionRelation: Model,
     }
 
 }
+
+extension KeepTalkingNodeRelationActionRelation: Equatable {
+    public static func == (
+        lhs: KeepTalkingNodeRelationActionRelation,
+        rhs: KeepTalkingNodeRelationActionRelation
+    ) -> Bool {
+        lhs.id == rhs.id && lhs.$relation.id == rhs.$relation.id && lhs.$action.id == rhs.$action.id
+            && lhs.approvingContext == rhs.approvingContext && lhs.wakeHandles == rhs.wakeHandles
+            && lhs.permission == rhs.permission && lhs.allowRemoteConfirmation == rhs.allowRemoteConfirmation
+    }
+}

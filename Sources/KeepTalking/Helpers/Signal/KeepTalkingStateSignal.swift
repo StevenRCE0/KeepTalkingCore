@@ -36,6 +36,27 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
         return state.withLockedValue { $0.value }
     }
 
+    /// Reads the value without registering an observation dependency.
+    var rawValue: Value {
+        state.withLockedValue { $0.value }
+    }
+
+    /// Updates the value and notifies subscribers without firing `ObservationRegistrar` yet.
+    @discardableResult
+    func replace(_ value: Value) -> Bool {
+        state.withLockedValue { state in
+            guard !isSame(state.value, value) else { return false }
+            state.value = value
+            state.hub?.send(value)
+            return true
+        }
+    }
+
+    func notifyObservers() {
+        registrar.willSet(self, keyPath: \.current)
+        registrar.didSet(self, keyPath: \.current)
+    }
+
     @discardableResult
     public func observe(
         _ handler: @escaping @Sendable (Value) -> Void

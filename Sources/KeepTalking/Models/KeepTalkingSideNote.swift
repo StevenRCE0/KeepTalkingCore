@@ -62,6 +62,15 @@ public final class KeepTalkingSideNote: Model, @unchecked Sendable {
     }
 }
 
+extension KeepTalkingSideNote: Equatable {
+    public static func == (lhs: KeepTalkingSideNote, rhs: KeepTalkingSideNote) -> Bool {
+        lhs.id == rhs.id && lhs.$context.id == rhs.$context.id && lhs.key == rhs.key && lhs.value == rhs.value
+            && lhs.isArchived == rhs.isArchived && lhs.versionCounter == rhs.versionCounter
+            && lhs.versionWriter == rhs.versionWriter && lhs.createdAt == rhs.createdAt
+            && lhs.updatedAt == rhs.updatedAt
+    }
+}
+
 // MARK: - DTO
 
 /// The wire shape of a side note.

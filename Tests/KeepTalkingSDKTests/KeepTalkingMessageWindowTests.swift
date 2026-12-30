@@ -201,5 +201,50 @@ struct KeepTalkingMessageWindowTests {
         try await record.save(on: fixture.store.database)
         try await window.messages.caughtUp()
         #expect(window.blobRecords["blob-1"]?.availability == .ready)
+
+        // A blob update in the same batch as a message write (even in another context) is not dropped.
+        let other = KeepTalkingContext(id: UUID())
+        try await other.save(on: fixture.store.database)
+        try await fixture.add("elsewhere", at: 50, in: other)
+        record.availability = .missing
+        try await record.save(on: fixture.store.database)
+        try await window.messages.caughtUp()
+        #expect(window.blobRecords["blob-1"]?.availability == .missing)
+
+        // Removing the message cleans up its unreferenced blob record.
+        try await fixture.rows[2].delete(on: fixture.store.database)
+        try await window.messages.caughtUp()
+        #expect(window.blobRecords["blob-1"] == nil)
+    }
+
+    @Test("extending still loads older rows after every held row is deleted")
+    func extendRecoversWhenHeldRowsAreDeleted() async throws {
+        let fixture = try await Fixture(messages: 8)
+        let window = fixture.stored.messages(in: fixture.contextID, pageSize: 3)
+        try await window.showFirstPage()
+        #expect(Self.contents(window) == ["m5", "m6", "m7"])
+        #expect(window.edges.current.hasOlder)
+
+        for row in fixture.rows[5...7] { try await row.delete(on: fixture.store.database) }
+        try await window.messages.caughtUp()
+        #expect(window.messages.current.isEmpty)
+
+        try await window.extendAway()
+        #expect(Self.contents(window) == ["m2", "m3", "m4"])
+        #expect(window.edges.current == .init(hasOlder: true, hasNewer: false))
+    }
+
+    @Test("concurrent extends in the same direction coalesce into one page")
+    func concurrentExtendsCoalesce() async throws {
+        let fixture = try await Fixture(messages: 15)
+        let window = fixture.stored.messages(in: fixture.contextID, pageSize: 4)
+        try await window.showFirstPage()
+        #expect(Self.contents(window) == ["m11", "m12", "m13", "m14"])
+
+        async let first: Void = window.extendAway()
+        async let second: Void = window.extendAway()
+        _ = try await (first, second)
+
+        #expect(Self.contents(window) == ["m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14"])
     }
 }

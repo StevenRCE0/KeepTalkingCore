@@ -1,5 +1,6 @@
 import FluentKit
 import Foundation
+import NIOConcurrencyHelpers
 import Observation
 import Testing
 
@@ -59,7 +60,7 @@ struct KeepTalkingStoredSignalTests {
     @Test("a transaction is logged once, and only when it commits")
     func transactionsLogOnCommit() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
-        let written = SignalRecorder<Set<String>>()
+        let written = SignalRecorder<KeepTalkingRowLog.Written>()
         store.rowLog.writes.observe(written.record)
         let start = Self.missed(KeepTalkingContext.self, in: store, since: nil).cursor
 
@@ -79,7 +80,7 @@ struct KeepTalkingStoredSignalTests {
         #expect(Self.missed(KeepTalkingContext.self, in: store, since: start).change == .rows(Set(ids)))
         await written.waitForCount(1)
         await written.settle()
-        #expect(written.snapshot == [[KeepTalkingContext.schema]])
+        #expect(written.snapshot == [.tables([KeepTalkingContext.schema])])
     }
 
     @Test("bulk writes name their rows when they can and the table when they can't; deletions reach cascades")
@@ -327,5 +328,165 @@ struct KeepTalkingStoredSignalTests {
         let notes = KeepTalkingStoredSignals(store: store).sideNotes
         try await notes.caughtUp()
         #expect(notes.current.isEmpty)
+    }
+
+    @Test("recordEverything wakes even untouched tables, and keeps waking on repeated calls")
+    func recordEverythingWakesAllTables() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let reads = SignalRecorder<KeepTalkingRowChange>()
+        let table = Self.contexts(in: store, reads: reads, settle: .milliseconds(20))
+        try await table.caughtUp()
+        #expect(reads.snapshot == [.all])
+
+        store.rowLog.recordEverything()
+        await reads.waitForCount(2)
+        #expect(reads.snapshot == [.all, .all])
+
+        store.rowLog.recordEverything()
+        await reads.waitForCount(3)
+        #expect(reads.snapshot == [.all, .all, .all])
+    }
+
+    @Test("thread boundaries update when a boundary message changes, and ignore ordinary messages")
+    func boundariesFollowBoundaryMessages() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let boundaries = KeepTalkingStoredSignals(store: store).threadBoundaries
+        let context = KeepTalkingContext(id: UUID())
+        try await context.save(on: store.database)
+        let contextID = try context.requireID()
+
+        let start = KeepTalkingContextMessage(
+            id: UUID(), context: context, sender: .node(node: UUID()),
+            content: "start", timestamp: Date(timeIntervalSince1970: 10))
+        try await start.save(on: store.database)
+        let thread = KeepTalkingThread(context: context, startMessage: start, endMessage: nil, state: .contextMain)
+        try await thread.save(on: store.database)
+
+        let initial = try await boundaries.value(for: contextID)
+        #expect(initial?.first?.start?.timestamp == 10)
+
+        let woken = SignalRecorder<Bool>()
+        withObservationTracking {
+            _ = boundaries[contextID]
+        } onChange: {
+            woken.record(true)
+        }
+
+        // An unrelated message does not wake boundaries.
+        try await KeepTalkingContextMessage(
+            id: UUID(), context: context, sender: .node(node: UUID()),
+            content: "ordinary", timestamp: Date(timeIntervalSince1970: 20)
+        ).save(on: store.database)
+        try await boundaries.caughtUp()
+        #expect(woken.snapshot.isEmpty)
+
+        // Updating a boundary message's timestamp wakes boundaries with the new key.
+        start.timestamp = Date(timeIntervalSince1970: 15)
+        try await start.save(on: store.database)
+        try await boundaries.caughtUp()
+        #expect(woken.snapshot == [true])
+        #expect(boundaries[contextID]?.first?.start?.timestamp == 15)
+    }
+
+    @Test("on-demand entries retry a wanted key if its first read throws")
+    func entriesRetryWantedAfterError() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let shouldFail = NIOLockedValueBox(true)
+        let entries: KeepTalkingStored<KeepTalkingBatchSignal<String, Int>> = .entries(
+            in: store, watching: [KeepTalkingContext.self], isSame: ==, touched: { _ in nil }
+        ) { _ in
+            if shouldFail.withLockedValue({ $0 }) { throw Refused() }
+            return 42
+        }
+        try await entries.caughtUp()
+
+        await #expect(throws: Refused.self) {
+            _ = try await entries.value(for: "k")
+        }
+        #expect(entries["k"] == nil)
+
+        shouldFail.withLockedValue { $0 = false }
+        #expect(try await entries.value(for: "k") == 42)
+    }
+
+    @Test("a relation write on one node does not wake an unrelated node's reader")
+    func relationWriteWakesOnlyAffectedNode() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let stored = KeepTalkingStoredSignals(store: store)
+        let (me, peer, bystander) = (
+            KeepTalkingNode(id: UUID(), lastSeenAt: Date(timeIntervalSince1970: 10)),
+            KeepTalkingNode(id: UUID(), lastSeenAt: Date(timeIntervalSince1970: 10)),
+            KeepTalkingNode(id: UUID(), lastSeenAt: Date(timeIntervalSince1970: 10))
+        )
+        for node in [me, peer, bystander] { try await node.create(on: store.database) }
+        try await stored.nodes.caughtUp()
+
+        let woken = SignalRecorder<String>()
+        withObservationTracking {
+            _ = stored.nodes[me.id]
+        } onChange: {
+            woken.record("me")
+        }
+        withObservationTracking {
+            _ = stored.nodes[bystander.id]
+        } onChange: {
+            woken.record("bystander")
+        }
+
+        try await KeepTalkingNodeRelation(from: me, to: peer, relationship: .trusted).create(on: store.database)
+        try await stored.nodes.caughtUp()
+        #expect(woken.snapshot == ["me"])
+        #expect(stored.nodes[me.id]?.outgoingNodeRelations.map(\.$to.id) == [try peer.requireID()])
+    }
+
+    @Test("inserting a peer intent does not wake an existing peer intent's reader")
+    func peerIntentInsertDoesNotWakeExistingRow() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let stored = KeepTalkingStoredSignals(store: store)
+        let context = KeepTalkingContext(id: UUID())
+        try await context.save(on: store.database)
+        let first = KeepTalkingPeerIntent(contextID: try context.requireID(), nodeID: UUID())
+        try await first.create(on: store.database)
+        try await stored.peerIntents.caughtUp()
+
+        let woken = SignalRecorder<Bool>()
+        withObservationTracking {
+            _ = stored.peerIntents[first.id]
+        } onChange: {
+            woken.record(true)
+        }
+
+        let second = KeepTalkingPeerIntent(contextID: try context.requireID(), nodeID: UUID())
+        try await second.create(on: store.database)
+        try await stored.peerIntents.caughtUp()
+        #expect(woken.snapshot.isEmpty)
+        #expect(stored.peerIntents.keys.count == 2)
+    }
+
+    @Test("re-reading a removed on-demand entry does not trigger a duplicate fetch")
+    func removedEntryDoesNotRefetchWhenReRead() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let reads = SignalRecorder<String>()
+        let present = NIOLockedValueBox(true)
+        let entries: KeepTalkingStored<KeepTalkingBatchSignal<String, Int>> = .entries(
+            in: store, watching: [KeepTalkingContext.self], isSame: ==, touched: { _ in nil }
+        ) { key in
+            reads.record(key)
+            return present.withLockedValue { $0 } ? 1 : nil
+        }
+
+        #expect(try await entries.value(for: "k") == 1)
+        #expect(reads.snapshot == ["k"])
+
+        present.withLockedValue { $0 = false }
+        try await KeepTalkingContext(id: UUID()).save(on: store.database)
+        try await entries.caughtUp()
+        #expect(entries["k"] == nil)
+        #expect(reads.snapshot == ["k", "k"])
+
+        // Re-reading the absent key must not schedule another read.
+        _ = entries["k"]
+        try await entries.caughtUp()
+        #expect(reads.snapshot == ["k", "k"])
     }
 }

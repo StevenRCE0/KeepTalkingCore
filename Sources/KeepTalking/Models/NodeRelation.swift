@@ -80,6 +80,13 @@ public final class KeepTalkingNodeRelation: Model, @unchecked Sendable {
     }
 }
 
+extension KeepTalkingNodeRelation: Equatable {
+    public static func == (lhs: KeepTalkingNodeRelation, rhs: KeepTalkingNodeRelation) -> Bool {
+        lhs.id == rhs.id && lhs.$from.id == rhs.$from.id && lhs.$to.id == rhs.$to.id
+            && lhs.relationship == rhs.relationship
+    }
+}
+
 /// A pair may hold rows of several kinds, and nothing in the schema stops a
 /// race from adding one more. Every read here is strongest first, so a pair
 /// with several rows answers the same way on every read.

@@ -15,7 +15,7 @@ struct ContextTrustRetirementTests {
             switch self {
                 case .pending: false
                 case .owner, .trustedInAllContext: true
-                case .trusted(let contexts): contexts.contains(context)
+                case .trusted(let contexts): contexts.contains { $0.id == context.id }
             }
         }
     }

@@ -96,7 +96,7 @@ public final class KeepTalkingMessageWindow: Sendable {
 
 extension KeepTalkingMessageWindow {
     fileprivate final class Reader: Sendable {
-        enum Move: Sendable, Equatable {
+        enum Move: Sendable, Hashable {
             case first
             case extend(Direction)
         }
@@ -104,6 +104,7 @@ extension KeepTalkingMessageWindow {
         private struct State {
             var keys: [UUID: KeepTalkingMessageKey] = [:]
             var moves: [Move] = []
+            var runningMoves: Set<Move> = []
             var hasShownFirst = false
         }
 
@@ -150,6 +151,7 @@ extension KeepTalkingMessageWindow {
                     case .first:
                         guard !state.hasShownFirst else { return false }
                     case .extend(let direction):
+                        if state.runningMoves.contains(move) { return true }
                         guard state.hasShownFirst, direction == .older ? edges.hasOlder : edges.hasNewer else {
                             return false
                         }
@@ -164,16 +166,27 @@ extension KeepTalkingMessageWindow {
         ) async throws {
             let moves = state.withLockedValue { state in
                 defer { state.moves = [] }
+                state.runningMoves = Set(state.moves)
                 return state.moves
             }
+            defer { state.withLockedValue { $0.runningMoves = [] } }
+            var didShowFirst = false
             for move in moves {
                 switch move {
-                    case .first: try await showFirstPage(in: rows)
-                    case .extend(let direction): try await extend(direction, in: rows)
+                    case .first:
+                        guard !state.withLockedValue({ $0.hasShownFirst }) else { continue }
+                        try await showFirstPage(in: rows)
+                        didShowFirst = true
+                    case .extend(let direction):
+                        let edges = edges.current
+                        guard state.withLockedValue({ $0.hasShownFirst }),
+                            direction == .older ? edges.hasOlder : edges.hasNewer
+                        else { continue }
+                        try await extend(direction, in: rows)
                 }
             }
             // The first page was read after every write in `missed`.
-            guard !missed.isEmpty, !moves.contains(.first), state.withLockedValue({ $0.hasShownFirst }) else { return }
+            guard !missed.isEmpty, !didShowFirst, state.withLockedValue({ $0.hasShownFirst }) else { return }
             try await follow(missed, in: rows)
         }
 
@@ -195,11 +208,13 @@ extension KeepTalkingMessageWindow {
             _ direction: Direction, in rows: KeepTalkingBatchSignal<UUID, KeepTalkingContextMessage>
         ) async throws {
             let held = state.withLockedValue { $0.keys.values.sorted() }
-            guard let head = held.first, let tail = held.last else { return }
+            let currentRange = range.current
             let beyond =
                 direction == .older
-                ? KeepTalkingMessageRange(lower: scope.lower, upper: .before(head))
-                : KeepTalkingMessageRange(lower: .after(tail), upper: scope.upper)
+                ? KeepTalkingMessageRange(
+                    lower: scope.lower, upper: held.first.map(KeepTalkingMessageBound.before) ?? currentRange.lower)
+                : KeepTalkingMessageRange(
+                    lower: held.last.map(KeepTalkingMessageBound.after) ?? currentRange.upper, upper: scope.upper)
             let page = try await page(of: beyond, toward: direction, limit: pageSize)
             publish(page, in: rows)
             var range = range.current
@@ -294,7 +309,8 @@ extension KeepTalkingMessageWindow {
                 publish(
                     page, removing: written.intersection(held).subtracting(page.messages.compactMap(\.id)), in: rows)
                 trim(docking == .bottom ? .older : .newer, in: rows)
-            } else if !missed[KeepTalkingBlobRecord.self].isEmpty {
+            }
+            if !missed[KeepTalkingBlobRecord.self].isEmpty {
                 try await readBlobRecords(of: rows.current)
             }
         }
@@ -348,7 +364,19 @@ extension KeepTalkingMessageWindow {
                 }
                 return state.keys.sorted { $0.value < $1.value }.map(\.key)
             }
-            blobRecords.send(page.blobRecords.mapValues { $0 })
+            var blobBatch: [String: KeepTalkingBlobRecord?] = page.blobRecords.mapValues { $0 }
+            if !removing.isEmpty {
+                let replaced = Set(page.messages.compactMap(\.id))
+                var referenced = Set(page.messages.flatMap { ($0.$attachments.value ?? []).map(\.blobID) })
+                for row in rows.current where row.id.map({ !removing.contains($0) && !replaced.contains($0) }) ?? false
+                {
+                    referenced.formUnion((row.$attachments.value ?? []).map(\.blobID))
+                }
+                for id in blobRecords.keys where !referenced.contains(id) && blobBatch[id] == nil {
+                    blobBatch.updateValue(nil, forKey: id)
+                }
+            }
+            blobRecords.send(blobBatch)
             rows.send(batch, order: order)
         }
     }

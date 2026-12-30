@@ -32,10 +32,12 @@ public final class KeepTalkingContext: Model, Equatable, Hashable,
     public static func == (lhs: KeepTalkingContext, rhs: KeepTalkingContext)
         -> Bool
     {
-        if lhs.id == nil && rhs.id == nil {
+        guard lhs.id != nil, rhs.id != nil else {
             return false
         }
-        return lhs.id == rhs.id
+        return lhs.id == rhs.id && lhs.updatedAt == rhs.updatedAt && lhs.consumedMarks == rhs.consumedMarks
+            && lhs.deletedMessages == rhs.deletedMessages && lhs.acceptDeletion == rhs.acceptDeletion
+            && lhs.syncRevision == rhs.syncRevision
     }
 
     public static let schema = "kt_contexts"

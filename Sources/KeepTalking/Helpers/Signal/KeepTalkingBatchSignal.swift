@@ -64,14 +64,14 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
         _ handler: @escaping @Sendable (Batch) -> Void
     ) -> KeepTalkingSignalSubscription {
         state.withLockedValue { state in
-            let replay: Batch = state.entries.compactMapValues { $0.current }.mapValues { $0 }
+            let replay: Batch = state.entries.compactMapValues { $0.rawValue }.mapValues { $0 }
             return state.subscribers().register(.init(id: UUID(), handler: handler, finish: nil, replay: replay))
         }
     }
 
     public var values: AsyncStream<Batch> {
         state.withLockedValue { state in
-            let replay: Batch = state.entries.compactMapValues { $0.current }.mapValues { $0 }
+            let replay: Batch = state.entries.compactMapValues { $0.rawValue }.mapValues { $0 }
             return state.subscribers().makeStream(replay: replay)
         }
     }
@@ -86,7 +86,7 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
     @discardableResult
     func mutate<Result>(_ body: (inout [Key: Value]) throws -> Result) rethrows -> Result {
         try writing.withLock {
-            let old = state.withLockedValue { $0.entries.compactMapValues { $0.current } }
+            let old = state.withLockedValue { $0.entries.compactMapValues { $0.rawValue } }
             var entries = old
             let result = try body(&entries)
             var batch: Batch = [:]
@@ -100,21 +100,22 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
     /// Changes one entry.
     func mutate(_ key: Key, _ body: (inout Value?) -> Void) {
         writing.withLock {
-            var value = state.withLockedValue { $0.entries[key]?.current } ?? nil
+            var value = state.withLockedValue { $0.entries[key]?.rawValue } ?? nil
             body(&value)
             apply([key: value], order: nil)
         }
     }
 
     private func apply(_ batch: Batch, order newOrder: [Key]?) {
-        var changed: Batch = [:]
-        var updates: [(entry: KeepTalkingStateSignal<Value?>, value: Value?)] = []
-        var arrived: [Key] = []
-        var gone: Set<Key> = []
-        state.withLockedValue { state in
+        let notifications = state.withLockedValue {
+            state -> (entries: [KeepTalkingStateSignal<Value?>], orderChanged: Bool, versionChanged: Bool) in
+            var changed: Batch = [:]
+            var updates: [(entry: KeepTalkingStateSignal<Value?>, value: Value?)] = []
+            var arrived: [Key] = []
+            var gone: Set<Key> = []
             for (key, value) in batch {
                 let entry = state.entries[key]
-                switch (entry?.current ?? nil, value) {
+                switch (entry?.rawValue ?? nil, value) {
                     case (nil, nil):
                         continue
                     case (let old?, let value?) where isSame(old, value):
@@ -131,16 +132,23 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
                 if let entry { updates.append((entry, value)) }
                 changed.updateValue(value, forKey: key)
             }
-        }
-        let keys = (newOrder ?? order.current + arrived).filter { !gone.contains($0) }
-        guard !changed.isEmpty || keys != order.current else { return }
-        // Each entry's readers first, outside the state lock: a reader woken here may read this signal.
-        for update in updates { update.entry.send(update.value) }
-        state.withLockedValue { state in
-            state.ordered = keys.compactMap { state.entries[$0]?.current ?? nil }
+            let keys = (newOrder ?? order.rawValue + arrived).filter { !gone.contains($0) }
+            let orderChanged = keys != order.rawValue
+            guard !changed.isEmpty || orderChanged else { return ([], false, false) }
+            var notifiedEntries: [KeepTalkingStateSignal<Value?>] = []
+            notifiedEntries.reserveCapacity(updates.count)
+            for update in updates {
+                if update.entry.replace(update.value) { notifiedEntries.append(update.entry) }
+            }
+            state.ordered = keys.compactMap { state.entries[$0]?.rawValue ?? nil }
             if !changed.isEmpty { state.hub?.send(changed) }
+            let didChangeOrder = order.replace(keys)
+            let didChangeVersion = batches.replace(batches.rawValue + 1)
+            return (notifiedEntries, didChangeOrder, didChangeVersion)
         }
-        order.send(keys)
-        batches.mutate { $0 += 1 }
+        // Outside the state lock: every value in the batch is already in place before any observer wakes.
+        for entry in notifications.entries { entry.notifyObservers() }
+        if notifications.orderChanged { order.notifyObservers() }
+        if notifications.versionChanged { batches.notifyObservers() }
     }
 }

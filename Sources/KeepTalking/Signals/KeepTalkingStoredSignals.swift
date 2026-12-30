@@ -27,11 +27,35 @@ public final class KeepTalkingStoredSignals: Sendable {
         peerIntents = .table(in: store) { $0.sort(\.$createdAt, .descending) }
         sideNotes = .table(in: store)
         threadBoundaries = .entries(
-            in: store, watching: [KeepTalkingThread.self], isSame: { $0 == $1 },
+            in: store, watching: [KeepTalkingThread.self, KeepTalkingContextMessage.self], isSame: { $0 == $1 },
             touched: { missed in
-                guard case .rows(let ids) = missed[KeepTalkingThread.self] else { return nil }
-                let threads = try await KeepTalkingThread.query(on: store.database).filter(\.$id ~~ ids).all()
-                return threads.count == ids.count ? Set(threads.map(\.$context.id)) : nil
+                var contexts: Set<UUID> = []
+                switch missed[KeepTalkingThread.self] {
+                    case .all:
+                        return nil
+                    case .rows(let ids) where !ids.isEmpty:
+                        let threads = try await KeepTalkingThread.query(on: store.database)
+                            .filter(\.$id ~~ ids).all()
+                        guard threads.count == ids.count else { return nil }
+                        contexts.formUnion(threads.map(\.$context.id))
+                    case .rows:
+                        break
+                }
+                switch missed[KeepTalkingContextMessage.self] {
+                    case .all:
+                        return nil
+                    case .rows(let ids) where !ids.isEmpty:
+                        let threads = try await KeepTalkingThread.query(on: store.database)
+                            .group(.or) { group in
+                                group.filter(\.$startMessage.$id ~~ ids)
+                                group.filter(\.$endMessage.$id ~~ ids)
+                            }
+                            .all()
+                        contexts.formUnion(threads.map(\.$context.id))
+                    case .rows:
+                        break
+                }
+                return contexts
             },
             read: { try await KeepTalkingMessagingActuator.threadBoundaries(in: $0)(store.database) }
         )

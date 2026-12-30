@@ -116,7 +116,7 @@ public final class KeepTalkingStored<Signal: Sendable>: Observable, Sendable {
         }
         guard starts else { return }
         let subscription = log.writes.observe { [weak self, tables] written in
-            guard !written.isDisjoint(with: tables) else { return }
+            guard written.touches(tables) else { return }
             self?.readAfterSettling()
         }
         reads.withLockedValue { $0.subscription = subscription }
@@ -176,35 +176,39 @@ extension KeepTalkingStored {
         let stored = KeepTalkingStored(
             entries, in: store, watching: tables, isWanted: { keys.withLockedValue { !$0.wanted.isEmpty } }
         ) { missed, entries in
-            let (wanted, known) = keys.withLockedValue { keys in
-                defer {
-                    keys.read.formUnion(keys.wanted)
-                    keys.wanted = []
-                }
-                return (keys.wanted, keys.read)
-            }
+            let (wanted, known) = keys.withLockedValue { ($0.wanted, $0.read) }
             var stale = wanted
-            if !missed.isEmpty { stale.formUnion(try await touched(missed)?.intersection(known) ?? known) }
+            if !missed.isEmpty, !known.isEmpty {
+                stale.formUnion(try await touched(missed)?.intersection(known) ?? known)
+            }
             var batch: [Key: Value?] = [:]
             for key in stale { batch.updateValue(try await read(key), forKey: key) }
+            keys.withLockedValue { keys in
+                keys.read.formUnion(wanted)
+                keys.wanted.subtract(wanted)
+            }
             entries.send(batch)
         }
         entries.whenWanted { [weak stored] key in
-            keys.withLockedValue { _ = $0.wanted.insert(key) }
+            let needsRead = keys.withLockedValue { keys in
+                guard !keys.read.contains(key) else { return false }
+                return keys.wanted.insert(key).inserted
+            }
+            guard needsRead else { return }
             Task { try? await stored?.caughtUp(lane: .utility) }
         }
         return stored
     }
 
     /// The rows of `Row`'s table that `query` keeps, by ID. A change to a `related` table reads them all again.
-    static func table<Row: Model & Sendable>(
+    static func table<Row: Model & Equatable & Sendable>(
         _ row: Row.Type = Row.self,
         in store: any KeepTalkingLocalStore,
         related: [any Model.Type] = [],
         query: @escaping @Sendable (QueryBuilder<Row>) -> QueryBuilder<Row> = { $0 }
     ) -> KeepTalkingStored where Signal == KeepTalkingBatchSignal<UUID, Row>, Row.IDValue == UUID {
         KeepTalkingStored(
-            KeepTalkingBatchSignal { $0 === $1 }, in: store, watching: [Row.self] + related
+            KeepTalkingBatchSignal(), in: store, watching: [Row.self] + related
         ) { missed, rows in
             let stored = query(Row.query(on: store.database))
             let isWhole = !stored.query.sorts.isEmpty || !stored.query.limits.isEmpty

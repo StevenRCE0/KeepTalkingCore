@@ -97,6 +97,45 @@ struct KeepTalkingBatchSignalTests {
         await values.settle()
         #expect(values.snapshot == [["a": 1], ["a": 2]])
     }
+
+    @Test("an entry's observer sees the complete batch already in place")
+    func observerSeesWholeBatchAtomically() {
+        let signal = KeepTalkingBatchSignal<String, Int>()
+        signal.send(["a": 1, "b": 2, "c": 3], order: ["a", "b", "c"])
+
+        struct Snapshot: Equatable, Sendable {
+            let a: Int?
+            let b: Int?
+            let c: Int?
+            let d: Int?
+            let keys: [String]
+            let current: [Int]
+            let version: Int
+        }
+        let observed = SignalRecorder<Snapshot>()
+        withObservationTracking {
+            _ = signal["a"]
+        } onChange: {
+            observed.record(
+                Snapshot(
+                    a: signal["a"],
+                    b: signal["b"],
+                    c: signal["c"],
+                    d: signal["d"],
+                    keys: signal.keys,
+                    current: signal.current,
+                    version: signal.version
+                )
+            )
+        }
+
+        signal.send(["a": 10, "b": 20, "c": nil, "d": 40])
+        #expect(
+            observed.snapshot == [
+                Snapshot(a: 10, b: 20, c: nil, d: 40, keys: ["a", "b", "d"], current: [10, 20, 40], version: 2)
+            ]
+        )
+    }
 }
 
 extension KeepTalkingBatchSignalTests {
