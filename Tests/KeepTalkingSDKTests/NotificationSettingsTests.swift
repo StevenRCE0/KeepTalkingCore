@@ -11,9 +11,11 @@ struct NotificationSettingsTests {
     private let context = UUID()
 
     private func settings(
-        _ preferences: KeepTalkingPreference...
+        _ changes: KeepTalkingPreferenceChange...
     ) -> KeepTalkingNotificationSettings {
-        KeepTalkingNotificationSettings(
+        var preferences = KeepTalkingNotificationPreferences()
+        for change in changes { preferences.apply(change) }
+        return KeepTalkingNotificationSettings(
             localNodeID: phone, ownedNodeIDs: [mac], preferences: preferences)
     }
 
@@ -43,7 +45,7 @@ struct NotificationSettingsTests {
         #expect(settings.delivery(of: agent(on: friend), in: context) == .quiet)
         #expect(settings.delivery(of: person(friend), in: UUID()) == .quiet)
 
-        settings.apply(KeepTalkingPreference(.notificationLevel(nil), for: .context(context)))
+        settings.preferences.apply(KeepTalkingPreferenceChange(.notificationLevel(nil), for: .context(context)))
         #expect(settings.delivery(of: person(friend), in: context) == .quiet)
     }
 
@@ -75,24 +77,38 @@ struct NotificationSettingsTests {
         #expect(settings.delivery(of: .approval(host: phone), in: context) == .alert)
     }
 
-    @Test("settings survive the store, and a merged one counts at once")
+    @Test("a transaction changes the stored preferences once applied, and an outdated one changes nothing")
     func stored() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         for id in [phone, mac] { try await KeepTalkingNode(id: id).save(on: store.database) }
         try await KeepTalkingNodeRelation(fromID: phone, toID: mac, relationship: .owner).save(on: store.database)
-        try await KeepTalkingPreferenceActuator.setPreference(
-            KeepTalkingPreference(.notificationLevel(.peopleOnly)), by: phone)(store.database)
-        let remote = KeepTalkingDirectTransactionDTO(
-            body: .preference(KeepTalkingPreference(.notificationLevel(.muted), for: .context(context))),
-            versionCounter: 5,
-            versionWriter: mac
-        )
-        try await KeepTalkingDirectTransactionActuator.mergeDirectTransactions([remote])(store.database)
+        try await KeepTalkingPreferenceActuator.changePreferences(
+            KeepTalkingPreferenceChange(.notificationLevel(.peopleOnly)), by: phone)(store.database)
 
-        let settings = try await KeepTalkingPreferenceActuator.notificationSettings(localNodeID: phone)(store.database)
-        #expect(settings.level == .peopleOnly)
-        #expect(settings.level(in: context) == .muted)
+        func remote(_ level: KeepTalkingNotificationLevel, version: Int) -> KeepTalkingDirectTransactionDTO {
+            KeepTalkingDirectTransactionDTO(
+                body: .preference(KeepTalkingPreferenceChange(.notificationLevel(level), for: .context(context))),
+                versionCounter: version,
+                versionWriter: mac
+            )
+        }
+        func current() async throws -> KeepTalkingNotificationSettings {
+            try await KeepTalkingPreferenceActuator.notificationSettings(localNodeID: phone)(store.database)
+        }
+        let newer = remote(.muted, version: 6)
+        try await KeepTalkingDirectTransactionActuator.mergeDirectTransactions([newer])(store.database)
+        #expect(try await current().preferences.contextLevels.isEmpty)
+
+        #expect(try await KeepTalkingDirectTransactionActuator.applyDirectTransaction(newer, to: phone)(store.database))
+        let older = remote(.everything, version: 5)
+        #expect(
+            try await !KeepTalkingDirectTransactionActuator.applyDirectTransaction(older, to: phone)(store.database))
+
+        let settings = try await current()
+        #expect(settings.preferences.level == .peopleOnly)
+        #expect(settings.preferences.level(in: context) == .muted)
         #expect(settings.ownedNodeIDs == [mac])
+        #expect(try await KeepTalkingPreferences.query(on: store.database).count() == 1)
         let unapplied = try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(store.database)
         #expect(unapplied.isEmpty)
     }

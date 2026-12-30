@@ -4,14 +4,14 @@ import Foundation
 public enum KeepTalkingPreferenceActuator {
     @discardableResult
     @KeepTalkingOperation(.public)
-    private static func setPreference(
+    private static func changePreferences(
         _ database: any Database,
-        _ preference: KeepTalkingPreference,
-        by writer: UUID
+        _ change: KeepTalkingPreferenceChange,
+        by nodeID: UUID
     ) async throws -> KeepTalkingDirectTransactionDTO {
-        try await KeepTalkingDirectTransactionActuator.writeDirectTransaction(
-            .preference(preference),
-            by: writer
+        try await KeepTalkingDirectTransactionActuator.commitDirectTransaction(
+            .preference(change),
+            by: nodeID
         )(database)
     }
 
@@ -25,18 +25,12 @@ public enum KeepTalkingPreferenceActuator {
             .filter(\.$relationship == .owner)
             .all()
             .map(\.$to.id)
-        let preferences = try await KeepTalkingDirectTransaction.query(on: database)
-            .filter(\.$subject ~~ "preference/")
-            .all()
-            .compactMap { row -> KeepTalkingPreference? in
-                guard case .preference(let preference) = row.body else { return nil }
-                return preference
-            }
+        let preferences = try await KeepTalkingPreferences.find(localNodeID, on: database)
 
         return KeepTalkingNotificationSettings(
             localNodeID: localNodeID,
             ownedNodeIDs: Set(owned),
-            preferences: preferences
+            preferences: preferences?.notifications ?? .init()
         )
     }
 
@@ -63,8 +57,13 @@ public enum KeepTalkingPreferenceActuator {
             .filter(\.$relationship == .owner)
             .first() != nil
         guard isOwner else { throw KeepTalkingClientError.notAuthorized }
-        try await KeepTalkingDirectTransactionActuator.mergeDirectTransactions(rows.filter(\.body.isPreference))(
-            database)
+        let adopted = try await KeepTalkingDirectTransactionActuator.mergeDirectTransactions(
+            rows.filter(\.body.isPreference))(database)
+        for transaction in adopted {
+            _ =
+                try await KeepTalkingDirectTransactionActuator
+                .applyDirectTransaction(transaction, to: localNodeID)(database)
+        }
 
         return true
     }

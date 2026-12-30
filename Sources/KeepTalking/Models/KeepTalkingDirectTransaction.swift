@@ -4,7 +4,7 @@ import Foundation
 public enum KeepTalkingDirectTransactionBody: Codable, Sendable, Equatable {
     case contextMembership(contextID: UUID, member: Bool)
     case contextName(contextID: UUID, name: String?)
-    case preference(KeepTalkingPreference)
+    case preference(KeepTalkingPreferenceChange)
 
     public var subject: String {
         switch self {
@@ -12,13 +12,11 @@ public enum KeepTalkingDirectTransactionBody: Codable, Sendable, Equatable {
                 "context/\(contextID.uuidString.lowercased())/membership"
             case .contextName(let contextID, _):
                 "context/\(contextID.uuidString.lowercased())/name"
-            case .preference(let preference):
-                preference.subject
+            case .preference(let change):
+                change.subject
         }
     }
 
-    /// A preference takes effect by being stored; the others change something
-    /// else, which can have to wait.
     var isPreference: Bool {
         if case .preference = self { true } else { false }
     }

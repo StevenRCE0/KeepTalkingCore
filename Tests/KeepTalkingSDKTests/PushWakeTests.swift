@@ -41,8 +41,8 @@ struct PushWakeTests {
         await fixture.wake(from: agent)
         #expect(await fixture.wake.sent.count == 1)
 
-        try await KeepTalkingPreferenceActuator.setPreference(
-            KeepTalkingPreference(.ownAgentReplyNotifications(false)),
+        try await KeepTalkingPreferenceActuator.changePreferences(
+            KeepTalkingPreferenceChange(.ownAgentReplyNotifications(false)),
             by: fixture.localNodeID
         )(fixture.store.database)
         await fixture.wake(from: agent)

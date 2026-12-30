@@ -85,14 +85,14 @@ public enum KeepTalkingDirectTransactionActuator {
                     row.body = transaction.body
                     row.versionCounter = transaction.versionCounter
                     row.versionWriter = transaction.versionWriter
-                    row.appliedAt = transaction.body.isPreference ? .now : nil
+                    row.appliedAt = nil
                     try await row.save(on: db)
                 } else {
                     try await KeepTalkingDirectTransaction(
                         body: transaction.body,
                         versionCounter: transaction.versionCounter,
                         versionWriter: transaction.versionWriter,
-                        appliedAt: transaction.body.isPreference ? .now : nil
+                        appliedAt: nil
                     ).create(on: db)
                 }
                 adopted.append(transaction)

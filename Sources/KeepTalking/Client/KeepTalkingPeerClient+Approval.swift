@@ -15,7 +15,7 @@ extension KeepTalkingPeerClient {
         spawn { client in
             let settings = try? await KeepTalkingPreferenceActuator.notificationSettings(
                 localNodeID: client.localNodeID)(client.localStore.database)
-            guard settings?.alertsForRemoteApprovals ?? true else { return }
+            guard settings?.preferences.alertsForRemoteApprovals ?? true else { return }
             await client.pushToOwners(.actionAuthorisation, kind: .action, sealing: ask, as: Self.askPurpose)
         }
     }

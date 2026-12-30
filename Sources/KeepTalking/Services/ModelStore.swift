@@ -280,6 +280,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             CreateAIQueueMigration(),
             RetireQueueInterimMigration(),
             AddContextSyncRevisionMigration(),
+            CreateKeepTalkingPreferencesMigration(),
             to: databaseID
         )
     }

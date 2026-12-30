@@ -127,7 +127,9 @@ extension KeepTalkingPeerClient {
             for transaction in try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(database) {
                 switch transaction.body {
                     case .contextName(let contextID, _):
-                        if try await KeepTalkingContextActuator.applyContextName(transaction)(database) {
+                        if try await KeepTalkingDirectTransactionActuator
+                            .applyDirectTransaction(transaction, to: localNodeID)(database)
+                        {
                             signals.ownedContextChanges.send(.renamed(contextID))
                         }
                     case .contextMembership(let contextID, let member):
@@ -142,8 +144,11 @@ extension KeepTalkingPeerClient {
                                 signals.ownedContextChanges.send(.left(contextID))
                         }
                     case .preference:
-                        try await KeepTalkingDirectTransactionActuator
-                            .markDirectTransactionApplied(transaction)(database)
+                        if try await KeepTalkingDirectTransactionActuator
+                            .applyDirectTransaction(transaction, to: localNodeID)(database)
+                        {
+                            signals.preferenceChanges.send(())
+                        }
                 }
             }
             requestSecrets(for: missing)
@@ -196,7 +201,6 @@ extension KeepTalkingPeerClient {
                     .mergeDirectTransactions(incoming)(database)
                 guard let self, !adopted.isEmpty else { return }
                 self.log("adopted \(adopted.count) transaction(s) from \(Self.short(nodeID))")
-                if adopted.contains(where: \.body.isPreference) { self.signals.preferenceChanges.send(()) }
                 self.publishTransactions(adopted, except: nodeID)
                 await self.processUnappliedTransactions()
             },

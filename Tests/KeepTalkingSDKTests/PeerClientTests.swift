@@ -1718,8 +1718,8 @@ struct PeerClientTests {
         defer { subscription.cancel() }
 
         let contextID = UUID()
-        let row = try await KeepTalkingPreferenceActuator.setPreference(
-            KeepTalkingPreference(.notificationLevel(.muted), for: .context(contextID)),
+        let row = try await KeepTalkingPreferenceActuator.changePreferences(
+            KeepTalkingPreferenceChange(.notificationLevel(.muted), for: .context(contextID)),
             by: alice.id
         )(alice.store.database)
         alice.client.publishPreferences([row])
@@ -1727,18 +1727,19 @@ struct PeerClientTests {
         #expect(try await eventually { signalled.withLockedValue { $0 } })
         let settings = try await KeepTalkingPreferenceActuator.notificationSettings(
             localNodeID: bob.id)(bob.store.database)
-        #expect(settings.level(in: contextID) == .muted)
+        #expect(settings.preferences.level(in: contextID) == .muted)
 
         #expect(try await eventually { await wake.sent.contains { $0.kind == .revocation } })
         let push = try #require(await wake.sent.first { $0.kind == .revocation })
         let sealed = try JSONDecoder().decode(KeepTalkingAsymmetricCipherEnvelope.self, from: push.payload)
         try await KeepTalkingDirectTransaction.query(on: bob.store.database).delete()
+        try await KeepTalkingPreferences.query(on: bob.store.database).delete()
         let taken = try await KeepTalkingPreferenceActuator.receivePushedPreferences(
             sealed, localNodeID: bob.id, keychain: bob.keychain)(bob.store.database)
         #expect(taken)
         let pushed = try await KeepTalkingPreferenceActuator.notificationSettings(
             localNodeID: bob.id)(bob.store.database)
-        #expect(pushed.level(in: contextID) == .muted)
+        #expect(pushed.preferences.level(in: contextID) == .muted)
 
         await alice.stop()
         await bob.stop()

@@ -1,10 +1,9 @@
 import Foundation
 
-/// One setting shared between the user's devices. Without a scope it applies
-/// everywhere.
-public struct KeepTalkingPreference: Codable, Sendable, Hashable {
+/// One change to the user's preferences. Without a scope it applies everywhere.
+public struct KeepTalkingPreferenceChange: Codable, Sendable, Hashable {
     public enum Setting: Codable, Sendable, Hashable {
-        /// Nil follows the wider setting; the row stays, or an older one could return.
+        /// Nil follows the wider setting.
         case notificationLevel(KeepTalkingNotificationLevel?)
         case ownAgentReplyNotifications(Bool)
         case remoteApprovalNotifications(Bool)
