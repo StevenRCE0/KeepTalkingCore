@@ -1,4 +1,6 @@
+import Crypto
 import Foundation
+import NIOConcurrencyHelpers
 
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -21,8 +23,14 @@ public struct KeepTalkingPairPublicKeyRecord: Sendable {
     }
 }
 
+public struct KeepTalkingOwnedNodeRegistry: Sendable {
+    public let nodeIDs: [UUID]
+    public let pairPublicKeys: [KeepTalkingPairPublicKeyRecord]
+}
+
 public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
     private enum KVDocumentKey {
+        static let namespace = "shared"
         static let ownedNodes = "ktOwnedNodes"
 
         enum Prefix: String {
@@ -76,6 +84,7 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
     private let session: URLSession
     private let defaultNodeName: String?
     private let defaultNodePurposes: [String]
+    private let digests = NIOLockedValueBox<[String: String]>([:])
 
     public init(
         baseURL: URL,
@@ -139,40 +148,74 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         }
     }
 
-    public func loadPairPublicKeys(
-        trustedNodeID: UUID? = nil
-    ) async throws -> [KeepTalkingPairPublicKeyRecord] {
+    public func loadOwnedNodeRegistry() async throws -> KeepTalkingOwnedNodeRegistry {
         let document = try await fetchDocument()
-        let normalizedTrustedNodeID = trustedNodeID?
-            .uuidString
-            .lowercased()
-
-        return document.pairPublicKeys.compactMap { key, publicKey in
-            guard
-                let pair = parsePairPublicKey(key),
-                let sourceNodeID = UUID(uuidString: pair.nodeID),
-                let pairTrustedNodeID = UUID(uuidString: pair.trustedNodeID)
-            else {
-                return nil
-            }
-
-            if let normalizedTrustedNodeID,
-                pair.trustedNodeID != normalizedTrustedNodeID
-            {
-                return nil
-            }
-
-            return KeepTalkingPairPublicKeyRecord(
-                sourceNodeID: sourceNodeID,
-                trustedNodeID: pairTrustedNodeID,
-                publicKey: publicKey
-            )
+        digests.withLockedValue { digests in
+            digests = document.stored.filter { Self.isOwnedNodeKey($0.key) }.mapValues(Self.digest(of:))
         }
-        .sorted {
-            if $0.sourceNodeID == $1.sourceNodeID {
-                return $0.trustedNodeID.uuidString < $1.trustedNodeID.uuidString
+
+        return KeepTalkingOwnedNodeRegistry(
+            nodeIDs: document.ktOwnedNodes.compactMap { UUID(uuidString: $0) },
+            pairPublicKeys: document.pairPublicKeys.compactMap { key, publicKey in
+                guard
+                    let pair = parsePairPublicKey(key),
+                    let sourceNodeID = UUID(uuidString: pair.nodeID),
+                    let trustedNodeID = UUID(uuidString: pair.trustedNodeID)
+                else {
+                    return nil
+                }
+
+                return KeepTalkingPairPublicKeyRecord(
+                    sourceNodeID: sourceNodeID,
+                    trustedNodeID: trustedNodeID,
+                    publicKey: publicKey
+                )
             }
-            return $0.sourceNodeID.uuidString < $1.sourceNodeID.uuidString
+            .sorted {
+                if $0.sourceNodeID == $1.sourceNodeID {
+                    return $0.trustedNodeID.uuidString < $1.trustedNodeID.uuidString
+                }
+                return $0.sourceNodeID.uuidString < $1.sourceNodeID.uuidString
+            }
+        )
+    }
+
+    public func storePairPublicKey(_ publicKey: String, from node: UUID, to trustedNode: UUID) async throws {
+        guard let publicKey = normalizedName(publicKey) else {
+            throw KeepTalkingKVServiceError.invalidStoredValue
+        }
+        let key = pairPublicKey(
+            nodeID: normalizedNodeID(node.uuidString),
+            trustedNodeID: normalizedNodeID(trustedNode.uuidString)
+        )
+        guard digests.withLockedValue({ $0[key] }) != Self.digest(of: publicKey) else { return }
+        try await upsertValue(publicKey, forKey: key)
+    }
+
+    public func changesOwnedNodes(_ change: KeepTalkingPassKVSocket.Changed) -> Bool {
+        guard change.namespace == KVDocumentKey.namespace, Self.isOwnedNodeKey(change.key) else { return false }
+
+        return digests.withLockedValue { $0[change.key] } != change.digest
+    }
+
+    static func digest(of value: String) -> String {
+        Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func isOwnedNodeKey(_ key: String) -> Bool {
+        key == KVDocumentKey.ownedNodes || key.hasPrefix(KVDocumentKey.Prefix.pair.rawValue)
+    }
+
+    @discardableResult
+    private func remember(_ digest: String?, forKey key: String) -> String? {
+        guard Self.isOwnedNodeKey(key) else { return nil }
+
+        return digests.withLockedValue { digests in
+            defer { digests[key] = digest }
+            return digests[key]
         }
     }
 
@@ -456,10 +499,16 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(KVUpsertRequest(value: value))
 
-        let (data, response) = try await session.data(for: request)
-        try validateHTTP(response, expected: [200, 201])
-        if !data.isEmpty {
-            _ = try decodeResponse(KVUpsertResponse.self, from: data)
+        let previous = remember(Self.digest(of: value), forKey: key)
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateHTTP(response, expected: [200, 201])
+            if !data.isEmpty {
+                _ = try decodeResponse(KVUpsertResponse.self, from: data)
+            }
+        } catch {
+            remember(previous, forKey: key)
+            throw error
         }
     }
 
@@ -467,8 +516,14 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         var request = URLRequest(url: try makeKVEntryURL(key: key))
         request.httpMethod = "DELETE"
 
-        let (_, response) = try await session.data(for: request)
-        try validateHTTP(response, expected: [200, 404])
+        let previous = remember(nil, forKey: key)
+        do {
+            let (_, response) = try await session.data(for: request)
+            try validateHTTP(response, expected: [200, 404])
+        } catch {
+            remember(previous, forKey: key)
+            throw error
+        }
     }
 
     private func encodeJSONString<T: Encodable>(_ value: T) throws -> String {
