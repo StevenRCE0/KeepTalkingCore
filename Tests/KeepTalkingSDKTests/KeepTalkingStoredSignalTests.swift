@@ -259,4 +259,73 @@ struct KeepTalkingStoredSignalTests {
         try await stored.nodes.caughtUp()
         #expect(stored.nodes[me.id]?.outgoingNodeRelations.map(\.$to.id) == [try peer.requireID()])
     }
+
+    @Test("thread boundaries are read for the conversations asked for, and follow their thread rows")
+    func boundariesFollowTheirThreads() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let boundaries = KeepTalkingStoredSignals(store: store).threadBoundaries
+        var contexts: [KeepTalkingContext] = []
+        var rows: [[KeepTalkingContextMessage]] = []
+        var mains: [KeepTalkingThread] = []
+        for _ in 0..<2 {
+            let context = KeepTalkingContext(id: UUID())
+            try await context.save(on: store.database)
+            var messages: [KeepTalkingContextMessage] = []
+            for index in 0..<6 {
+                let row = KeepTalkingContextMessage(
+                    id: UUID(), context: context, sender: .node(node: UUID()),
+                    content: "m\(index)", timestamp: Date(timeIntervalSince1970: Double(index))
+                )
+                try await row.save(on: store.database)
+                messages.append(row)
+            }
+            let main = KeepTalkingThread(
+                context: context, startMessage: messages[0], endMessage: nil, state: .contextMain)
+            try await main.save(on: store.database)
+            contexts.append(context)
+            rows.append(messages)
+            mains.append(main)
+        }
+        let (asked, other) = (try contexts[0].requireID(), try contexts[1].requireID())
+
+        try await boundaries.caughtUp()
+        #expect(boundaries.keys.isEmpty)
+        #expect(boundaries[asked] == nil)
+        #expect(try await boundaries.value(for: asked)?.map(\.threadID) == [mains[0].id!])
+        #expect(boundaries.keys == [asked])
+        let woken = SignalRecorder<Bool>()
+        withObservationTracking {
+            _ = boundaries[asked]
+        } onChange: {
+            woken.record(true)
+        }
+
+        mains[1].$startMessage.id = rows[1][3].id
+        try await mains[1].save(on: store.database)
+        try await boundaries.caughtUp()
+        #expect(boundaries.keys == [asked])
+        #expect(woken.snapshot.isEmpty)
+
+        let stored = KeepTalkingThread(
+            context: contexts[0], startMessage: rows[0][0], endMessage: rows[0][2], state: .stored)
+        try await stored.save(on: store.database)
+        mains[0].$startMessage.id = rows[0][3].id
+        try await mains[0].save(on: store.database)
+        try await boundaries.caughtUp()
+        #expect(Set(boundaries[asked]?.map(\.threadID) ?? []) == [mains[0].id!, stored.id!])
+        #expect(woken.snapshot == [true])
+        #expect(try await boundaries.value(for: other)?.first?.start?.id == rows[1][3].id)
+
+        try await stored.delete(on: store.database)
+        try await boundaries.caughtUp()
+        #expect(boundaries[asked]?.map(\.threadID) == [mains[0].id!])
+    }
+
+    @Test("side notes are a table like any other")
+    func sideNotesAreStored() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        let notes = KeepTalkingStoredSignals(store: store).sideNotes
+        try await notes.caughtUp()
+        #expect(notes.current.isEmpty)
+    }
 }

@@ -28,6 +28,7 @@ public final class KeepTalkingStored<Signal: Sendable>: Observable, Sendable {
     private let log: KeepTalkingRowLog
     private let tables: Set<String>
     private let read: Read
+    private let isWanted: @Sendable () -> Bool
     private let settle: Duration
     private let reads = NIOLockedValueBox(Reads())
     private let registrar = ObservationRegistrar()
@@ -37,12 +38,14 @@ public final class KeepTalkingStored<Signal: Sendable>: Observable, Sendable {
         in store: any KeepTalkingLocalStore,
         watching tables: [any Model.Type],
         settle: Duration = .milliseconds(150),
+        isWanted: @escaping @Sendable () -> Bool = { false },
         read: @escaping Read
     ) {
         followed = signal
         log = store.rowLog
         self.tables = Set(tables.map { $0.schema })
         self.read = read
+        self.isWanted = isWanted
         self.settle = settle
     }
 
@@ -92,7 +95,7 @@ public final class KeepTalkingStored<Signal: Sendable>: Observable, Sendable {
 
     private func readMissed(lane: KeepTalkingDatabaseLane) async throws {
         let missed = log.missed(in: tables, since: reads.withLockedValue { $0.cursor })
-        if !missed.changes.isEmpty {
+        if !missed.changes.isEmpty || isWanted() {
             try await withDatabaseLane(lane) { try await read(missed.changes, followed) }
         }
         let loaded = reads.withLockedValue { reads in
@@ -149,9 +152,50 @@ extension KeepTalkingStored: KeepTalkingObservable, KeepTalkingDifferential wher
     }
 
     public var values: AsyncStream<[Signal.Key: Signal.Value?]> { signal.values }
+
+    /// The entry, once what is stored for it has been read.
+    public func value(for key: Signal.Key, lane: KeepTalkingDatabaseLane? = nil) async throws -> Signal.Value? {
+        _ = signal.signal(for: key)
+        try await caughtUp(lane: lane)
+        return self[key]
+    }
 }
 
 extension KeepTalkingStored {
+    /// One value per key, read when the key is first asked for and again when a write touches it. `touched` names
+    /// the keys that writes affect, or nil when it can't tell.
+    static func entries<Key, Value>(
+        in store: any KeepTalkingLocalStore,
+        watching tables: [any Model.Type],
+        isSame: @escaping @Sendable (Value, Value) -> Bool,
+        touched: @escaping @Sendable (KeepTalkingRowChanges) async throws -> Set<Key>?,
+        read: @escaping @Sendable (Key) async throws -> Value?
+    ) -> KeepTalkingStored where Signal == KeepTalkingBatchSignal<Key, Value> {
+        let keys = NIOLockedValueBox((wanted: Set<Key>(), read: Set<Key>()))
+        let entries = KeepTalkingBatchSignal<Key, Value>(isSame: isSame)
+        let stored = KeepTalkingStored(
+            entries, in: store, watching: tables, isWanted: { keys.withLockedValue { !$0.wanted.isEmpty } }
+        ) { missed, entries in
+            let (wanted, known) = keys.withLockedValue { keys in
+                defer {
+                    keys.read.formUnion(keys.wanted)
+                    keys.wanted = []
+                }
+                return (keys.wanted, keys.read)
+            }
+            var stale = wanted
+            if !missed.isEmpty { stale.formUnion(try await touched(missed)?.intersection(known) ?? known) }
+            var batch: [Key: Value?] = [:]
+            for key in stale { batch.updateValue(try await read(key), forKey: key) }
+            entries.send(batch)
+        }
+        entries.whenWanted { [weak stored] key in
+            keys.withLockedValue { _ = $0.wanted.insert(key) }
+            Task { try? await stored?.caughtUp(lane: .utility) }
+        }
+        return stored
+    }
+
     /// The rows of `Row`'s table that `query` keeps, by ID. A change to a `related` table reads them all again.
     static func table<Row: Model & Sendable>(
         _ row: Row.Type = Row.self,

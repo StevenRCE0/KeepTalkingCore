@@ -120,7 +120,6 @@ extension KeepTalkingMessagingActuator {
             thread.chitterChatter.append(messageID)
         }
         try await thread.save(on: db)
-        kt.signals.threadChanges.send(thread.$context.id)
     }
 
     /// Explicitly marks or unmarks a message as chitter-chatter.
@@ -147,7 +146,6 @@ extension KeepTalkingMessagingActuator {
             thread.chitterChatter.removeAll { $0 == messageID }
         }
         try await thread.save(on: kt.database)
-        kt.signals.threadChanges.send(contextID)
 
         return true
     }
@@ -163,7 +161,6 @@ extension KeepTalkingMessagingActuator {
         }
         thread.state = .archived
         try await thread.save(on: db)
-        kt.signals.threadChanges.send(thread.$context.id)
         await KeepTalkingWorkspaceActuator.sealThreadWorkspace(threadID)(kt)
     }
 

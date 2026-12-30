@@ -23,6 +23,7 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
     private let order = KeepTalkingStateSignal<[Key]>([])
     private let batches = KeepTalkingStateSignal(0)
     private let writing = NIOLock()
+    private let wanted = NIOLockedValueBox<(@Sendable (Key) -> Void)?>(nil)
     private let isSame: @Sendable (Value, Value) -> Bool
 
     public init(isSame: @escaping @Sendable (Value, Value) -> Bool) {
@@ -30,7 +31,7 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
     }
 
     public convenience init() where Value: Equatable {
-        self.init(isSame: ==)
+        self.init { $0 == $1 }
     }
 
     public var keys: [Key] { order.current }
@@ -43,12 +44,19 @@ public final class KeepTalkingBatchSignal<Key: Hashable & Sendable, Value: Senda
     public var version: Int { batches.current }
 
     public func signal(for key: Key) -> KeepTalkingStateSignal<Value?> {
-        state.withLockedValue { state in
-            if let entry = state.entries[key] { return entry }
+        let (entry, isNew) = state.withLockedValue { state -> (KeepTalkingStateSignal<Value?>, Bool) in
+            if let entry = state.entries[key] { return (entry, false) }
             let waiting = KeepTalkingStateSignal<Value?>(nil) { _, _ in false }
             state.entries[key] = waiting
-            return waiting
+            return (waiting, true)
         }
+        if isNew { wanted.withLockedValue { $0 }?(key) }
+        return entry
+    }
+
+    /// Calls `handler` with each key the first time it is read while it has no entry.
+    func whenWanted(_ handler: @escaping @Sendable (Key) -> Void) {
+        wanted.withLockedValue { $0 = handler }
     }
 
     @discardableResult

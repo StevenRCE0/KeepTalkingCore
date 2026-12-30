@@ -28,7 +28,7 @@ public final class KeepTalkingStateSignal<Value: Sendable>: KeepTalkingObservabl
     }
 
     public convenience init(_ initial: Value) where Value: Equatable {
-        self.init(initial, isSame: ==)
+        self.init(initial) { $0 == $1 }
     }
 
     public var current: Value {

@@ -103,7 +103,6 @@ extension KeepTalkingMessagingActuator {
 
         context.consumedMarks = (context.consumedMarks ?? []) + newlyConsumed
         try await context.save(on: db)
-        kt.signals.threadChanges.send(contextID)
         kt.signals.semanticIndexReconciliations.send(contextID)
     }
 }

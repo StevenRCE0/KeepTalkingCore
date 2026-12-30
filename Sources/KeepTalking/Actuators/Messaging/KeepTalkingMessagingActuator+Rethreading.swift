@@ -253,7 +253,6 @@ extension KeepTalkingMessagingActuator {
         }
 
         var changed = false
-        var mappingsChanged = false
         for row in unplaced {
             if let id = row.id {
                 await KeepTalkingWorkspaceActuator.sealThreadWorkspace(id)(kt)
@@ -315,14 +314,10 @@ extension KeepTalkingMessagingActuator {
                         topicName,
                         for: .thread(threadID)
                     )(db)
-                    mappingsChanged = true
                 }
             }
         }
 
-        if changed || mappingsChanged {
-            kt.signals.threadChanges.send(contextID)
-        }
         if changed {
             kt.signals.semanticIndexReconciliations.send(contextID)
         }
