@@ -1,10 +1,10 @@
 import Foundation
 
 public protocol KeepTalkingObservable: Sendable {
-    associatedtype Value: Sendable
+    associatedtype Output: Sendable
 
     @discardableResult
-    func observe(_ handler: @escaping @Sendable (Value) -> Void) -> KeepTalkingSignalSubscription
+    func observe(_ handler: @escaping @Sendable (Output) -> Void) -> KeepTalkingSignalSubscription
 
-    var values: AsyncStream<Value> { get }
+    var values: AsyncStream<Output> { get }
 }

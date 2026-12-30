@@ -1234,12 +1234,12 @@ public actor MCPManager {
 
     private func setHealth(_ health: MCPActionHealth, for actionID: UUID) {
         healthByActionID[actionID] = health
-        actionHealth.send(ifChanged: healthByActionID)
+        actionHealth.send(healthByActionID)
     }
 
     private func removeHealth(for actionID: UUID) {
         healthByActionID.removeValue(forKey: actionID)
-        actionHealth.send(ifChanged: healthByActionID)
+        actionHealth.send(healthByActionID)
     }
 
     private static func failureReason(_ error: any Error) -> String {

@@ -2,14 +2,14 @@ import FluentKit
 import Foundation
 
 /// Describes the concrete resource an action can operate on.
-public enum KeepTalkingActionResource: Codable, Sendable {
+public enum KeepTalkingActionResource: Codable, Sendable, Equatable {
     case urls([URL])
     case filePaths([URL])
     case command([[String]])
 }
 
 /// Wraps an action resource with human-readable context for catalog displays.
-public struct KeepTalkingActionResourceWithDescription: Codable, Sendable {
+public struct KeepTalkingActionResourceWithDescription: Codable, Sendable, Equatable {
     public var description: String
     public var resource: KeepTalkingActionResource
 
@@ -36,7 +36,7 @@ public enum KeepTalkingResourceDirection: String, Codable, Sendable, Hashable {
 /// file. For `.filePaths` objects this single declaration drives one-time-blob
 /// routing (direction → which way bytes stream), sandbox grants (input → read,
 /// output → write), and the acceptance gate (only declared objects are spooled).
-public struct KeepTalkingActionObject: Codable, Sendable {
+public struct KeepTalkingActionObject: Codable, Sendable, Equatable {
     public var name: String?
     public var description: String
     public var resource: KeepTalkingActionResource
@@ -154,7 +154,7 @@ extension KeepTalkingActionVerb: Codable {
 ///
 /// When `verbs` is populated, the descriptor drives sandbox policy compilation.
 /// When `nil`, the descriptor is display-only (legacy behavior).
-public struct KeepTalkingActionWithDescription: Codable, Sendable {
+public struct KeepTalkingActionWithDescription: Codable, Sendable, Equatable {
     public var description: String
     public var verbs: Set<KeepTalkingActionVerb>?
 
@@ -169,7 +169,7 @@ public struct KeepTalkingActionWithDescription: Codable, Sendable {
 /// When populated with typed verbs and a concrete object resource, the descriptor also drives
 /// sandbox policy compilation — the verbs determine what operations are allowed, and the object
 /// resource defines the scope boundary enforced by the platform sandbox backend.
-public struct KeepTalkingActionDescriptor: Codable, Sendable {
+public struct KeepTalkingActionDescriptor: Codable, Sendable, Equatable {
     public var subject: KeepTalkingActionResourceWithDescription?
     public var action: KeepTalkingActionWithDescription?
     public var object: KeepTalkingActionResourceWithDescription?
@@ -257,7 +257,7 @@ public struct KeepTalkingActionGrant: Codable, Sendable, Identifiable {
     }
 }
 
-public protocol KeepTalkingActionBundle: Identifiable, Codable, Sendable {
+public protocol KeepTalkingActionBundle: Identifiable, Codable, Sendable, Equatable {
     var id: UUID { get set }
     var name: String { get set }
     var indexDescription: String { get set }
@@ -268,7 +268,7 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
 
     public static let schema: String = "kt_actions"
 
-    public enum Payload: Codable, Sendable {
+    public enum Payload: Codable, Sendable, Equatable {
         case mcpBundle(KeepTalkingMCPBundle)
         case skill(KeepTalkingSkillBundle)
         case primitive(KeepTalkingPrimitiveBundle)
@@ -501,5 +501,14 @@ public final class KeepTalkingAction: Model, @unchecked Sendable {
         self.payload = payload
         self.remoteAuthorisable = remoteAuthorisable
         self.blockingAuthorisation = blockingAuthorisation
+    }
+}
+
+extension KeepTalkingAction: Equatable {
+    public static func == (lhs: KeepTalkingAction, rhs: KeepTalkingAction) -> Bool {
+        lhs.id == rhs.id && lhs.$node.id == rhs.$node.id && lhs.descriptor == rhs.descriptor
+            && lhs.payload == rhs.payload && lhs.remoteAuthorisable == rhs.remoteAuthorisable
+            && lhs.blockingAuthorisation == rhs.blockingAuthorisation && lhs.disabled == rhs.disabled
+            && lhs.appearance == rhs.appearance && lhs.createdAt == rhs.createdAt && lhs.lastUsed == rhs.lastUsed
     }
 }

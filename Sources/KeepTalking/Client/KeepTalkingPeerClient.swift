@@ -104,7 +104,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         inviteBook = KeepTalkingPeerInviteBook(
             nodeID: identity.node,
             keychain: identity.keychain
-        ) { [signals] in signals.invites.send(ifChanged: $0) }
+        ) { [signals] in signals.invites.send($0) }
     }
 
     public convenience init(
@@ -519,7 +519,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
 
     private func publishOnline(_ host: Host) {
         let online = Set(host.snapshot().filter { $0.phase == .trusted || $0.sfuPhase == .trusted }.map(\.nodeID))
-        _ = signals.onlinePeerNodeIDs.send(ifChanged: online)
+        _ = signals.onlinePeerNodeIDs.send(online)
         dropActionRuns(exceptFrom: online)
     }
 

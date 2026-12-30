@@ -482,7 +482,7 @@ public enum KeepTalkingWorkspaceActuator {
         _ kt: KeepTalkingClient,
         _ mode: KeepTalkingWorkspaceFollowMode
     ) {
-        kt.signals.workspaceFollowMode.send(ifChanged: mode)
+        kt.signals.workspaceFollowMode.send(mode)
     }
 
     @KeepTalkingOperation(.public)

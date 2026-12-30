@@ -135,7 +135,7 @@ struct FollowedConversationsTests {
         #expect(await eventually { room.envelopes.contains { $0.contextSync != nil } })
         room.online([])
         #expect(!fixture.conversations.isNodeOnline(peer))
-        #expect(fixture.conversations.statuses.current[contextID]?.onlineNodeIDs == [])
+        #expect(fixture.conversations.statuses[contextID]?.onlineNodeIDs == [])
     }
 
     @Test("An agent turn's answer opens the client, which then gets it; someone else's doesn't")
@@ -186,7 +186,7 @@ struct FollowedConversationsTests {
         fixture.conversations.unfollow(fixture.contextIDs[0])
         #expect(fixture.multiplexer.attachment(for: fixture.contextIDs[0])?.detachCount == 1)
         #expect(fixture.multiplexer.attachment(for: fixture.contextIDs[1])?.detachCount == 0)
-        #expect(Set(fixture.conversations.statuses.current.keys) == [fixture.contextIDs[1]])
+        #expect(Set(fixture.conversations.statuses.keys) == [fixture.contextIDs[1]])
     }
 }
 

@@ -10,9 +10,10 @@ public final class KeepTalkingIdentity: Sendable {
     public let keychain: any KeepTalkingKeychainStore
     public let blobStore: KeepTalkingBlobStore
     public let queues: KeepTalkingQueues
+    public let stored: KeepTalkingStoredSignals
     public let actionRuns = KeepTalkingActionRunPool()
+    public let conversationStatuses = KeepTalkingBatchSignal<UUID, KeepTalkingConversationStatus>()
     public let grantCommits = KeepTalkingSignal<[KeepTalkingGrantCommit]>()
-    public let mappingChanges = KeepTalkingSignal<Void>()
     /// Why this device's shared state changed, for whoever tells others.
     public let localNodeChanges = KeepTalkingSignal<String>()
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
@@ -53,6 +54,7 @@ public final class KeepTalkingIdentity: Sendable {
         self.keychain = keychain
         blobStore = KeepTalkingBlobStore.makeDefault(for: localStore, blobsHeldElsewhere: blobsHeldElsewhere)
         queues = KeepTalkingQueues(localStore: localStore)
+        stored = KeepTalkingStoredSignals(store: localStore)
         threadWorkspaces = KeepTalkingThreadWorkspaceManager.makeDefault(for: localStore)
         makeRuntime = {
             KeepTalkingActionRuntime(

@@ -105,6 +105,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
     public func migrate() async throws {
         try await ensureJournal()
         try await manager.autoMigrate()
+        try await manager.learnDependents(on: databaseID)
         let logger = self.logger
         try await KeepTalkingUndecodableActionSweep.run(on: database) {
             logger.notice("\($0)")
@@ -184,9 +185,12 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         self.manager.db(self.databaseID, logger: self.logger)
     }
 
+    public var rowLog: KeepTalkingRowLog { manager.rowLog }
+
     public func reset() async throws {
         try await self.manager.autoRevert()
         try await self.manager.autoMigrate()
+        manager.rowLog.recordEverything()
     }
 
     public static func defaultDatabaseURL(for fileName: String? = nil) -> URL {
@@ -325,6 +329,7 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
 
     public func migrate() async throws {
         try await manager.autoMigrate()
+        try await manager.learnDependents(on: databaseID)
         try await KeepTalkingUndecodableActionSweep.run(on: database)
     }
 
@@ -363,8 +368,11 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
         manager.db(databaseID)
     }
 
+    public var rowLog: KeepTalkingRowLog { manager.rowLog }
+
     public func reset() async throws {
         try await manager.autoRevert()
         try await manager.autoMigrate()
+        manager.rowLog.recordEverything()
     }
 }

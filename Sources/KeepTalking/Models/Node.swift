@@ -73,6 +73,14 @@ extension KeepTalkingNode: Codable {
     }
 }
 
+extension KeepTalkingNode: Equatable {
+    public static func == (lhs: KeepTalkingNode, rhs: KeepTalkingNode) -> Bool {
+        lhs.id == rhs.id && lhs.lastSeenAt == rhs.lastSeenAt && lhs.contextWakeHandles == rhs.contextWakeHandles
+            && lhs.$outgoingNodeRelations.value?.sorted { ($0.id?.uuidString ?? "") < ($1.id?.uuidString ?? "") }
+                == rhs.$outgoingNodeRelations.value?.sorted { ($0.id?.uuidString ?? "") < ($1.id?.uuidString ?? "") }
+    }
+}
+
 extension KeepTalkingNode {
     @discardableResult
     public static func findOrCreate(_ id: UUID, on database: any Database) async throws -> KeepTalkingNode {

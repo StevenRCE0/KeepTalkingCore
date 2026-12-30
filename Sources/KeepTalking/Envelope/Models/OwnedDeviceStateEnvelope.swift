@@ -1,6 +1,11 @@
 import Foundation
 
-public struct KeepTalkingOwnedDeviceState: Codable, Sendable {
+public struct KeepTalkingOwnedDeviceState: Codable, Sendable, Equatable {
+    /// A device counts its own revisions, so the same revision is the same state.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.node.id == rhs.node.id && lhs.revision == rhs.revision && lhs.deviceWakeHandles == rhs.deviceWakeHandles
+    }
+
     public struct TrustedNode: Codable, Sendable, Equatable {
         public let nodeID: UUID
         public let relationship: KeepTalkingRelationship

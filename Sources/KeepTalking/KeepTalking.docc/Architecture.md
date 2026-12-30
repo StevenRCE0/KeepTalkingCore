@@ -33,7 +33,7 @@ Most conversations have no client at all. ``KeepTalkingFollowedConversations`` f
 | ``KeepTalkingReceivingContext`` | Also what storing, syncing and answering need |
 | ``KeepTalkingClient`` | Everything |
 
-The client owns the *push surface* — a set of signals (`envelopes`, `contextSyncEvents`, `blobAvailabilityChanges`, `sideNoteChanges`, `actionCallActivities`, `voiceTranscriptLines`, and others; see <doc:Events>) through which everything asynchronous is reported. Hosts observe the client; they do not poll it.
+The client owns the events of its conversation — a set of signals (`envelopes`, `contextSyncEvents`, `blobAvailabilityChanges`, `actionCallActivities`, `voiceTranscriptLines`, and others). What is stored is read from the identity's stored signals, which follow the database by themselves. See <doc:Events>. Hosts observe; they do not poll.
 
 Opening a conversation and registering local action executors are deliberately separate steps. ``KeepTalkingFollowedConversations/activate(_:)`` follows the conversation and hands it to the client; it does *not* register executors, because a failing executor (an HTTP MCP server needing re-authorization, say) must never block a conversation or trigger an auth prompt as a side effect. Hosts that want executors live call `KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()` explicitly.
 

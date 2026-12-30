@@ -17,24 +17,21 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
         }
     }
 
-    public let state: KeepTalkingStateSignal<[UUID: Set<Participant>]>
+    /// Who is in each conversation's call, by conversation.
+    public let state = KeepTalkingBatchSignal<UUID, Set<Participant>>()
 
-    public init(
-        state: KeepTalkingStateSignal<[UUID: Set<Participant>]> = .init([:])
-    ) {
-        self.state = state
-    }
+    public init() {}
 
     /// Current participants in `contextID`. Returns an empty set when
     /// nothing is known.
     public func participants(in contextID: UUID) -> Set<Participant> {
-        state.current[contextID] ?? []
+        state[contextID] ?? []
     }
 
     /// True if any peer (other than `localNodeID`) has announced an active
     /// call in `contextID`. Convenience for the toolbar button glow.
     public func hasJoinableCall(in contextID: UUID, excluding localNodeID: UUID) -> Bool {
-        guard let entries = state.current[contextID] else { return false }
+        guard let entries = state[contextID] else { return false }
         return entries.contains { $0.nodeID != localNodeID }
     }
 
@@ -43,25 +40,18 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
     @discardableResult
     public func recordStarted(contextID: UUID, nodeID: UUID) -> Bool {
         let participant = Participant(nodeID: nodeID)
-        let changed = state.mutate { byContext -> (Bool, Bool) in
-            let inserted = byContext[contextID, default: []].insert(participant).inserted
-            return (inserted, inserted)
-        }
-        return changed
+        return state.mutate { $0[contextID, default: []].insert(participant).inserted }
     }
 
     /// Called on `voiceCallEnded`.
     @discardableResult
     public func recordEnded(contextID: UUID, nodeID: UUID) -> Bool {
         let participant = Participant(nodeID: nodeID)
-        let changed = state.mutate { byContext -> (Bool, Bool) in
-            guard byContext[contextID]?.remove(participant) != nil else { return (false, false) }
-            if byContext[contextID]?.isEmpty == true {
-                byContext.removeValue(forKey: contextID)
-            }
-            return (true, true)
+        return state.mutate { byContext in
+            guard byContext[contextID]?.remove(participant) != nil else { return false }
+            if byContext[contextID]?.isEmpty == true { byContext[contextID] = nil }
+            return true
         }
-        return changed
     }
 
     /// Drops every participant of `contextID`'s call whose node isn't in
@@ -74,12 +64,9 @@ public final class KeepTalkingVoiceCallPresenceRegistry: Sendable {
     /// the passive stale sweep) and keeps the toolbar's joinable-call glow lit.
     /// Called whenever who's online changes.
     public func retainOnline(_ online: Set<UUID>, in contextID: UUID) {
-        state.mutate { byContext -> (Void, Bool) in
-            guard let entries = byContext[contextID] else { return ((), false) }
-            let live = entries.filter { online.contains($0.nodeID) }
-            guard live.count != entries.count else { return ((), false) }
+        state.mutate { byContext in
+            guard let live = byContext[contextID]?.filter({ online.contains($0.nodeID) }) else { return }
             byContext[contextID] = live.isEmpty ? nil : live
-            return ((), true)
         }
     }
 }

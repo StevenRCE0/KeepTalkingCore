@@ -384,9 +384,8 @@ A reconcile is single-flighted per peer, so an arrival and the periodic sync can
 against the same peer at once. Progress is reported as a stream of
 ``KeepTalkingContextSyncEvent`` values through ``KeepTalkingClientSignals/contextSyncEvents``: one
 `started`, a `messagesApplied` carrying the ids each persisted page produced, and then
-`completed` or `failed`. All four share a `syncID` so a listener can group them. Side notes
-report separately, through `sideNoteChanges`, because they also change on local writes and
-inbound pushes rather than only during a reconcile.
+`completed` or `failed`. All four share a `syncID` so a listener can group them. What a sync
+wrote needs no report of its own: the stored signals follow the database, whoever wrote to it.
 
 ### Blob transfer
 

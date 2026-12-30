@@ -360,7 +360,6 @@ public actor KeepTalkingCompanionLink {
             state.mutate { current in
                 current.isAttached = false
                 current.catalogRevision &+= 1
-                return ((), true)
             }
             invalidateActionCatalogCache()
         }
@@ -436,17 +435,11 @@ public actor KeepTalkingCompanionLink {
             }
             isAttached = true
             sendKeepalives()
-            state.mutate { current in
-                current.isAttached = true
-                return ((), true)
-            }
+            state.mutate { $0.isAttached = true }
             invalidateActionCatalogCache()
         } else if let catalog = message.catalog {
             await catalogue.apply(catalog.plugins)
-            state.mutate { current in
-                current.catalogRevision &+= 1
-                return ((), true)
-            }
+            state.mutate { $0.catalogRevision &+= 1 }
             invalidateActionCatalogCache()
         } else if let note = message.elucidation {
             recordElucidation(note.requestID, note.message, note.detail)
