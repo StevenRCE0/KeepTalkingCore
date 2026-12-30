@@ -234,6 +234,14 @@ public struct KeepTalkingBlobStore: Sendable {
         try? removePartial(blobID: blobID)
     }
 
+    /// Deletes the files of `blobs` that no other database uses. Keeps them all when that can't be told.
+    public func removeUnshared(_ blobs: [(blobID: String, relativePath: String?)]) async {
+        guard !blobs.isEmpty, let held = try? await blobsHeldElsewhere() else { return }
+        for blob in blobs where !held.contains(blob.blobID) {
+            try? remove(blobID: blob.blobID, relativePath: blob.relativePath)
+        }
+    }
+
     /// Delete on-disk blob files that no record claims. A *ready* file (under
     /// `prefix/hash.ext`) is kept iff its path is in `keepRelativePaths`; a
     /// *partial* file (under `partial/prefix/hash.part`) is kept iff the blob ID

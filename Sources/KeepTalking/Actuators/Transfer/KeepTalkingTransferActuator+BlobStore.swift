@@ -181,21 +181,15 @@ extension KeepTalkingTransferActuator {
         return try await withDatabase(database, lane: .background) { database in
             let claimed = try await KeepTalkingBlobClaim.claimed(among: candidateBlobIDs, on: database)
             let strayBlobIDs = candidateBlobIDs.subtracting(claimed).sorted()
-            guard !strayBlobIDs.isEmpty else { return [] }
-
-            var relativePaths: [String: String] = [:]
+            var files: [(blobID: String, relativePath: String?)] = []
             for blobID in strayBlobIDs {
                 let record = try await KeepTalkingBlobRecord.query(on: database)
                     .filter(\.$id, .equal, blobID)
                     .first()
-                relativePaths[blobID] = record?.relativePath
+                files.append((blobID, record?.relativePath))
                 try await record?.delete(on: database)
             }
-            if let held = try? await blobStore.blobsHeldElsewhere() {
-                for blobID in strayBlobIDs where !held.contains(blobID) {
-                    try? blobStore.remove(blobID: blobID, relativePath: relativePaths[blobID])
-                }
-            }
+            await blobStore.removeUnshared(files)
             return strayBlobIDs
         }
     }
