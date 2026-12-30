@@ -85,6 +85,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         var actionRunsPending = false
         var sharedActionRuns: [KeepTalkingActionRun] = []
         var actionRunRevisions: [UUID: UInt64] = [:]
+        var peerReloads: UInt64 = 0
         var stopped = false
     }
 
@@ -205,11 +206,16 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
     }
 
     public func reloadPeers() async throws {
+        let reload = state.withLockedValue { state -> UInt64 in
+            state.peerReloads += 1
+            return state.peerReloads
+        }
         let entries = try await KeepTalkingNodesActuator.directPeers(
             localNodeID: localNodeID,
             keychain: keychain
         )(localStore.database)
         let host = state.withLockedValue { state -> Host? in
+            guard state.peerReloads == reload else { return nil }
             state.relationships = Dictionary(entries.map { ($0.nodeID, $0.relationship) }, uniquingKeysWith: { $1 })
             state.ownedStates = state.ownedStates.filter { state.relationships[$0.key] == .owner }
 
