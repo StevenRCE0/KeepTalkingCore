@@ -34,8 +34,10 @@ public struct KeepTalkingNotificationSettings: Sendable, Equatable {
     }
 
     public var level: KeepTalkingNotificationLevel { preferences.level ?? .everything }
-    public var alertsForOwnAgentReplies: Bool { preferences.ownAgentReplies ?? true }
-    public var alertsForRemoteApprovals: Bool { preferences.remoteApprovals ?? true }
+    public var ownDevices: KeepTalkingOwnDeviceNotifications { preferences.ownDevices ?? .init() }
+    public var receivesOwnDeviceMessages: Bool { ownDevices.receivesMessages }
+    public var receivesOwnDeviceAgentReplies: Bool { ownDevices.receivesAgentReplies }
+    public var receivesOwnDeviceApprovals: Bool { ownDevices.receivesApprovals }
     public var contextLevels: [UUID: KeepTalkingNotificationLevel] { preferences.contextLevels ?? [:] }
     public var mutedNodeIDs: Set<UUID> { preferences.mutedNodeIDs ?? [] }
 
@@ -47,13 +49,14 @@ public struct KeepTalkingNotificationSettings: Sendable, Equatable {
     {
         switch event {
             case .approval(let host):
-                return host == localNodeID || alertsForRemoteApprovals ? .alert : .ignored
+                return host == localNodeID || receivesOwnDeviceApprovals ? .alert : .ignored
             case .message(.node(let nodeID)):
-                guard !isOwn(nodeID) else { return .ignored }
+                guard nodeID != localNodeID else { return .ignored }
+                if ownedNodeIDs.contains(nodeID), !receivesOwnDeviceMessages { return .ignored }
                 guard !mutedNodeIDs.contains(nodeID) else { return .quiet }
                 return level(in: contextID) == .muted ? .quiet : .alert
             case .message(.autonomous(_, let nodeID, _)):
-                if nodeID.map(isOwn) ?? true, !alertsForOwnAgentReplies { return .ignored }
+                if nodeID.map(isOwn) ?? true, !receivesOwnDeviceAgentReplies { return .ignored }
                 if let nodeID, mutedNodeIDs.contains(nodeID) { return .quiet }
                 return level(in: contextID) == .everything ? .alert : .quiet
         }

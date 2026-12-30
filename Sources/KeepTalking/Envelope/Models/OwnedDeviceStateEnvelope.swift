@@ -27,6 +27,9 @@ public struct KeepTalkingOwnedDeviceState: Codable, Sendable {
     /// action settings.
     public let requiresBlockingAuthorisation: Bool?
     public var deviceWakeHandles: [KeepTalkingPushWakeHandle]?
+    /// What this device wants pushed from its owner's other devices.
+    /// Nil from older builds.
+    public var ownDeviceNotifications: KeepTalkingOwnDeviceNotifications?
 }
 
 extension KeepTalkingOwnedDeviceState: KeepTalkingEnvelope {

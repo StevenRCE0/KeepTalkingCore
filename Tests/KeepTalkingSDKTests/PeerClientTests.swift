@@ -1745,6 +1745,70 @@ struct PeerClientTests {
         await bob.stop()
     }
 
+    @Test("own-device notification toggles stay local to each device, while guiding what the other pushes")
+    func ownDeviceNotificationsStayLocal() async throws {
+        let sfu = FakePairSFU()
+        let wake = FakeWakeServer()
+        let alice = try await Node.started(on: sfu, wakeService: wake.service)
+        let bob = try await Node.started(on: sfu)
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        bob.client.setDeviceWakeHandles([
+            KeepTalkingPushWakeHandle(
+                id: UUID(), purpose: .actionAuthorisation,
+                opaqueValue: "apns:" + Data("bob-approval".utf8).base64EncodedString())
+        ])
+        #expect(try await eventually { alice.client.ownedDeviceStates[bob.id]?.deviceWakeHandles?.count == 1 })
+
+        // Turning off approvals on Alice does not sync to Bob, and Alice still pushes approvals to Bob.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: true, agentReplies: true, approvals: false),
+            for: alice.id
+        )(alice.store.database)
+        alice.client.localStateChanged()
+        #expect(
+            try await eventually {
+                bob.client.ownedDeviceStates[alice.id]?.ownDeviceNotifications
+                    == KeepTalkingOwnDeviceNotifications(messages: true, agentReplies: true, approvals: false)
+            })
+        let bobSettings = try await KeepTalkingPreferenceActuator.notificationSettings(
+            localNodeID: bob.id)(bob.store.database)
+        #expect(!bobSettings.receivesOwnDeviceMessages)
+        #expect(!bobSettings.receivesOwnDeviceAgentReplies)
+        #expect(bobSettings.receivesOwnDeviceApprovals)
+
+        let ask = KeepTalkingApprovalAsk(
+            card: UUID(),
+            contextID: UUID(),
+            hostNodeID: alice.id,
+            callerNodeID: UUID(),
+            actionID: UUID(),
+            actionDescription: "Run command",
+            parameters: [:],
+            expiry: Date().addingTimeInterval(60),
+            offersRun: false
+        )
+        alice.client.approvalAsked(ask)
+        #expect(try await eventually { await wake.sent.count == 1 })
+
+        // Turning off approvals on Bob stops Alice from pushing approvals to Bob.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(approvals: false),
+            for: bob.id
+        )(bob.store.database)
+        bob.client.localStateChanged()
+        #expect(
+            try await eventually {
+                alice.client.ownedDeviceStates[bob.id]?.ownDeviceNotifications?.receivesApprovals == false
+            })
+        alice.client.approvalAsked(ask)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(await wake.sent.count == 1)
+
+        await alice.stop()
+        await bob.stop()
+    }
+
     @Test("a trusted peer that isn't an owner device can't push transactions")
     func nonOwnerCannotPushTransactions() async throws {
         let sfu = FakePairSFU()

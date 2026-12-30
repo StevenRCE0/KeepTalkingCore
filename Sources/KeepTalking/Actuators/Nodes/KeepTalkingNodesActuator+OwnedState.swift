@@ -59,6 +59,10 @@ extension KeepTalkingNodesActuator {
             }
         }
 
+        let ownDeviceNotifications =
+            (try? await KeepTalkingPreferences.find(selfNodeID, on: database))?.notifications?.ownDevices
+            ?? KeepTalkingOwnDeviceNotifications()
+
         return KeepTalkingOwnedDeviceState(
             node: node,
             revision: revision,
@@ -66,7 +70,8 @@ extension KeepTalkingNodesActuator {
             trustedNodes: trustedNodes,
             grants: grants,
             alias: try await ownedGlobalAlias(localNodeID: selfNodeID, revision: revision)(database),
-            requiresBlockingAuthorisation: KeepTalkingActionsActuator.requiresBlockingAuthorisation
+            requiresBlockingAuthorisation: KeepTalkingActionsActuator.requiresBlockingAuthorisation,
+            ownDeviceNotifications: ownDeviceNotifications
         )
     }
 
@@ -203,6 +208,12 @@ extension KeepTalkingNodesActuator {
 
         if let alias = state.alias {
             try await receiveGlobalAlias(alias, from: senderNodeID)(kt)
+        }
+        if let ownDeviceNotifications = state.ownDeviceNotifications {
+            try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+                ownDeviceNotifications,
+                for: senderNodeID
+            )(database)
         }
         await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
             reason: "owned_device_state node=\(senderNodeID.uuidString.lowercased())"

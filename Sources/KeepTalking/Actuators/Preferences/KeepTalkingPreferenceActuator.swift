@@ -15,6 +15,28 @@ public enum KeepTalkingPreferenceActuator {
         )(database)
     }
 
+    /// Updates what this device wants to receive from the user's own devices.
+    /// Stored locally without a direct transaction so it is never synced to
+    /// other devices as their setting.
+    @KeepTalkingOperation(.public)
+    private static func setOwnDeviceNotifications(
+        _ database: any Database,
+        _ ownDevices: KeepTalkingOwnDeviceNotifications,
+        for nodeID: UUID
+    ) async throws {
+        try await database.transaction { db in
+            let preferences = try await KeepTalkingPreferences.firstOrCreate(
+                on: db,
+                matching: { $0.filter(\.$id == nodeID) },
+                create: { KeepTalkingPreferences(nodeID: nodeID) }
+            )
+            var notifications = preferences.notifications ?? .init()
+            notifications.ownDevices = ownDevices
+            preferences.notifications = notifications
+            try await preferences.save(on: db)
+        }
+    }
+
     @KeepTalkingOperation(.public)
     private static func notificationSettings(
         _ database: any Database,

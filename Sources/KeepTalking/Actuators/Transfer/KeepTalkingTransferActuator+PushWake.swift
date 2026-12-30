@@ -14,10 +14,7 @@ extension KeepTalkingTransferActuator {
         carriesAttachments: Bool
     ) async {
         guard let wakeService = kt.wakeService, let contextID = context.id else { return }
-        let settings = try? await KeepTalkingPreferenceActuator.notificationSettings(
-            localNodeID: kt.config.node)(kt.database)
-        let ownedIgnoreIt = settings?.delivery(of: .message(from: message.sender), in: contextID) == .ignored
-        let handles = await contextWakeHandles(kt, for: context, includingOwned: !ownedIgnoreIt)
+        let handles = await contextWakeHandles(kt, for: context, forMessageFrom: message.sender)
         guard
             !handles.isEmpty,
             let envelopes = await contextWakeEnvelopes(
@@ -169,7 +166,7 @@ extension KeepTalkingTransferActuator {
     private static func contextWakeHandles(
         _ kt: KeepTalkingClient,
         for context: KeepTalkingContext,
-        includingOwned: Bool = true
+        forMessageFrom sender: KeepTalkingContextMessage.Sender? = nil
     ) async -> [(nodeID: UUID, handle: KeepTalkingPushWakeHandle)] {
         let relations =
             (try? await KeepTalkingNodeRelation.query(on: kt.database)
@@ -178,9 +175,14 @@ extension KeepTalkingTransferActuator {
 
         var targets: [(nodeID: UUID, handle: KeepTalkingPushWakeHandle)] = []
         for relation in relations where relation.relationship.isTrustedOrOwner {
-            guard includingOwned || relation.relationship != .owner else { continue }
             let nodeID = relation.$to.id
             guard nodeID != kt.config.node else { continue }
+            if relation.relationship == .owner, let sender {
+                let ownDevices =
+                    (try? await KeepTalkingPreferences.find(nodeID, on: kt.database))?.notifications?.ownDevices
+                    ?? KeepTalkingOwnDeviceNotifications()
+                guard ownDevices.receives(sender) else { continue }
+            }
             guard
                 let remoteNode = try? await KeepTalkingNode.query(on: kt.database)
                     .filter(\.$id, .equal, nodeID)

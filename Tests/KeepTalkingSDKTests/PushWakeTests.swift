@@ -30,23 +30,45 @@ struct PushWakeTests {
         }
     }
 
-    @Test("the user's own devices get no push for what they typed, nor for their agents once that's off")
+    @Test("the user's own devices default to no message or agent-reply pushes, and follow each device's own choice")
     func ownDevicesSkipped() async throws {
         let fixture = try await ContextWakeFixture.make(relationship: .owner)
         let typed = KeepTalkingContextMessage.Sender.node(node: fixture.localNodeID)
         let agent = KeepTalkingContextMessage.Sender.autonomous(name: "ai", node: fixture.localNodeID)
 
+        // Default is approvals only, so neither typed messages nor agent replies push to another owned device.
         await fixture.wake(from: typed)
+        await fixture.wake(from: agent)
         #expect(await fixture.wake.sent.isEmpty)
+
+        // Changing the sender's own-device setting does not change what gets pushed to the other device.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: true, agentReplies: true),
+            for: fixture.localNodeID
+        )(fixture.store.database)
+        await fixture.wake(from: typed)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.isEmpty)
+
+        // Enabling messages on the recipient owned device pushes typed messages only.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: true, agentReplies: false),
+            for: fixture.remoteNodeID
+        )(fixture.store.database)
+        await fixture.wake(from: typed)
+        #expect(await fixture.wake.sent.count == 1)
         await fixture.wake(from: agent)
         #expect(await fixture.wake.sent.count == 1)
 
-        try await KeepTalkingPreferenceActuator.changePreferences(
-            KeepTalkingPreferenceChange(.ownAgentReplyNotifications(false)),
-            by: fixture.localNodeID
+        // Enabling agent replies on the recipient owned device pushes agent replies too.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: false, agentReplies: true),
+            for: fixture.remoteNodeID
         )(fixture.store.database)
-        await fixture.wake(from: agent)
+        await fixture.wake(from: typed)
         #expect(await fixture.wake.sent.count == 1)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.count == 2)
     }
 
     @Test("a message that fits rides the push whole, and the receiver stores it once")

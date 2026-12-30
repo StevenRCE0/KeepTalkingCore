@@ -11,9 +11,11 @@ struct NotificationSettingsTests {
     private let context = UUID()
 
     private func settings(
+        ownDevices: KeepTalkingOwnDeviceNotifications? = nil,
         _ changes: KeepTalkingPreferenceChange...
     ) -> KeepTalkingNotificationSettings {
         var preferences = KeepTalkingNotificationPreferences()
+        preferences.ownDevices = ownDevices
         for change in changes { preferences.apply(change) }
         return KeepTalkingNotificationSettings(
             localNodeID: phone, ownedNodeIDs: [mac], preferences: preferences)
@@ -27,14 +29,18 @@ struct NotificationSettingsTests {
         .message(from: .node(node: node))
     }
 
-    @Test("everything alerts by default, except what the user typed on another device")
+    @Test("everything from others alerts by default, while own devices default to approvals only")
     func defaults() {
         let settings = settings()
         #expect(settings.delivery(of: person(friend), in: context) == .alert)
         #expect(settings.delivery(of: agent(on: friend), in: context) == .alert)
-        #expect(settings.delivery(of: agent(on: mac), in: context) == .alert)
-        #expect(settings.delivery(of: .approval(host: mac), in: context) == .alert)
         #expect(settings.delivery(of: person(mac), in: context) == .ignored)
+        #expect(settings.delivery(of: person(phone), in: context) == .ignored)
+        #expect(settings.delivery(of: agent(on: mac), in: context) == .ignored)
+        #expect(settings.delivery(of: agent(on: phone), in: context) == .ignored)
+        #expect(settings.delivery(of: agent(on: nil), in: context) == .ignored)
+        #expect(settings.delivery(of: .approval(host: mac), in: context) == .alert)
+        #expect(settings.delivery(of: .approval(host: phone), in: context) == .alert)
     }
 
     @Test("a conversation's level sits on top of the account's, and clearing it brings the account's back")
@@ -49,13 +55,33 @@ struct NotificationSettingsTests {
         #expect(settings.delivery(of: person(friend), in: context) == .quiet)
     }
 
-    @Test("own agents can be ignored without touching anyone else's")
-    func ownAgents() {
-        let settings = settings(.init(.ownAgentReplyNotifications(false)))
+    @Test("messages from other owned devices can be turned on without alerting for messages typed here")
+    func ownDeviceMessages() {
+        let settings = settings(
+            ownDevices: .init(messages: true),
+            .init(.notificationLevel(.muted), for: .context(UUID()))
+        )
+        #expect(settings.delivery(of: person(mac), in: context) == .alert)
+        #expect(settings.delivery(of: person(phone), in: context) == .ignored)
         #expect(settings.delivery(of: agent(on: mac), in: context) == .ignored)
-        #expect(settings.delivery(of: agent(on: phone), in: context) == .ignored)
-        #expect(settings.delivery(of: agent(on: nil), in: context) == .ignored)
-        #expect(settings.delivery(of: agent(on: friend), in: context) == .alert)
+
+        let muted = settings.contextLevels.keys.first!
+        #expect(settings.delivery(of: person(mac), in: muted) == .quiet)
+    }
+
+    @Test("own agents alert once enabled and still obey the conversation level")
+    func ownAgents() {
+        let settings = settings(
+            ownDevices: .init(agentReplies: true),
+            .init(.notificationLevel(.peopleOnly), for: .context(UUID()))
+        )
+        #expect(settings.delivery(of: agent(on: mac), in: context) == .alert)
+        #expect(settings.delivery(of: agent(on: phone), in: context) == .alert)
+        #expect(settings.delivery(of: agent(on: nil), in: context) == .alert)
+        #expect(settings.delivery(of: person(mac), in: context) == .ignored)
+
+        let peopleOnly = settings.contextLevels.keys.first!
+        #expect(settings.delivery(of: agent(on: mac), in: peopleOnly) == .quiet)
     }
 
     @Test("a muted person is quiet everywhere, and so is their agent")
@@ -71,10 +97,36 @@ struct NotificationSettingsTests {
     @Test("remote approvals are an option; a request to this device always alerts")
     func approvals() {
         let settings = settings(
-            .init(.remoteApprovalNotifications(false)), .init(.notificationLevel(.muted)),
+            ownDevices: .init(approvals: false),
+            .init(.notificationLevel(.muted)),
             .init(.notificationsMuted(true), for: .node(friend)))
         #expect(settings.delivery(of: .approval(host: mac), in: context) == .ignored)
         #expect(settings.delivery(of: .approval(host: phone), in: context) == .alert)
+    }
+
+    @Test("own-device preferences are stored locally without writing a synced transaction")
+    func localOwnDevicePreferences() async throws {
+        let store = try await KeepTalkingInMemoryStore.make()
+        try await KeepTalkingNode(id: phone).save(on: store.database)
+
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: true, agentReplies: true, approvals: false),
+            for: phone
+        )(store.database)
+
+        #expect(try await KeepTalkingDirectTransactionActuator.directTransactions()(store.database).isEmpty)
+
+        try await KeepTalkingPreferenceActuator.changePreferences(
+            KeepTalkingPreferenceChange(.notificationLevel(.peopleOnly)),
+            by: phone
+        )(store.database)
+
+        let settings = try await KeepTalkingPreferenceActuator.notificationSettings(
+            localNodeID: phone)(store.database)
+        #expect(settings.level == .peopleOnly)
+        #expect(settings.receivesOwnDeviceMessages)
+        #expect(settings.receivesOwnDeviceAgentReplies)
+        #expect(!settings.receivesOwnDeviceApprovals)
     }
 
     @Test("a transaction changes the stored preferences once applied, and an outdated one changes nothing")
@@ -115,13 +167,14 @@ struct NotificationSettingsTests {
 
     @Test("a row stored before a field existed still reads, with that field's default")
     func missingFields() throws {
-        let row = Data(#"{"level":"peopleOnly","addedLater":1}"#.utf8)
+        let row = Data(#"{"level":"peopleOnly","ownAgentReplies":true,"remoteApprovals":false,"addedLater":1}"#.utf8)
         let settings = KeepTalkingNotificationSettings(
             localNodeID: phone,
             preferences: try JSONDecoder().decode(KeepTalkingNotificationPreferences.self, from: row))
         #expect(settings.level == .peopleOnly)
-        #expect(settings.alertsForOwnAgentReplies)
-        #expect(settings.alertsForRemoteApprovals)
+        #expect(!settings.receivesOwnDeviceMessages)
+        #expect(!settings.receivesOwnDeviceAgentReplies)
+        #expect(settings.receivesOwnDeviceApprovals)
         #expect(settings.contextLevels.isEmpty)
         #expect(settings.mutedNodeIDs.isEmpty)
     }

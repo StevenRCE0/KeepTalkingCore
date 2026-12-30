@@ -1,19 +1,15 @@
 import Foundation
 
-/// One change to the user's preferences. Without a scope it applies everywhere.
+/// One synced change to the user's preferences. Without a scope it applies everywhere.
 public struct KeepTalkingPreferenceChange: Codable, Sendable, Hashable {
     public enum Setting: Codable, Sendable, Hashable {
         /// Nil follows the wider setting.
         case notificationLevel(KeepTalkingNotificationLevel?)
-        case ownAgentReplyNotifications(Bool)
-        case remoteApprovalNotifications(Bool)
         case notificationsMuted(Bool)
 
         var name: String {
             switch self {
                 case .notificationLevel: "notification-level"
-                case .ownAgentReplyNotifications: "own-agent-reply-notifications"
-                case .remoteApprovalNotifications: "remote-approval-notifications"
                 case .notificationsMuted: "notifications-muted"
             }
         }
