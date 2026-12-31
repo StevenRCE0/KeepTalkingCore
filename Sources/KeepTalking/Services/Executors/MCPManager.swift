@@ -1084,9 +1084,10 @@ public actor MCPManager {
         actionID: UUID,
         clientName: String,
         url: URL,
-        bundleHeaders: [String: String]
+        bundleHeaders: [String: String],
+        authorizer: (any HTTPClientAuthorizer)?,
+        timeoutSeconds: TimeInterval
     ) async throws -> (client: Client, authorizer: (authorizer: any HTTPClientAuthorizer, endpoint: URL)?) {
-        let authorizer = await authorizerProvider?(actionID, url)
         let recordedAuthorizer = authorizer.map { ($0, url) }
 
         if let authorizer {
@@ -1099,18 +1100,24 @@ public actor MCPManager {
         }
 
         let client = Self.makeClient(name: clientName)
-        let initialization = try await Self.connectClient(
-            client,
-            transport: IncrementingRequestIDTransport(
-                base: await makeHTTPTransport(
-                    actionID: actionID,
-                    url: url,
-                    bundleHeaders: bundleHeaders,
-                    authorizer: authorizer
-                )
-            ),
-            timeoutSeconds: interactiveConnectTimeoutSeconds
-        )
+        let initialization: Initialize.Result
+        do {
+            initialization = try await Self.connectClient(
+                client,
+                transport: IncrementingRequestIDTransport(
+                    base: await makeHTTPTransport(
+                        actionID: actionID,
+                        url: url,
+                        bundleHeaders: bundleHeaders,
+                        authorizer: authorizer
+                    )
+                ),
+                timeoutSeconds: timeoutSeconds
+            )
+        } catch {
+            Self.teardownClientDetached(client: client, process: nil)
+            throw error
+        }
 
         guard let authorizer,
             let challenge = Self.authorizationChallenge(in: initialization._meta),
@@ -1137,9 +1144,49 @@ public actor MCPManager {
                     authorizer: authorizer
                 )
             ),
-            timeoutSeconds: interactiveConnectTimeoutSeconds
+            timeoutSeconds: timeoutSeconds
         )
         return (authenticatedClient, recordedAuthorizer)
+    }
+
+    public func signInRequirement(
+        url: URL,
+        headers: [String: String]
+    ) async throws -> OAuthConfiguration.AccessTokenProviderContext? {
+        let requirement = NIOLockedValueBox<OAuthConfiguration.AccessTokenProviderContext?>(nil)
+        let authorizer = OAuthAuthorizer(
+            configuration: OAuthConfiguration(
+                grantType: .authorizationCode,
+                authentication: .none(clientID: ""),
+                clientName: "KeepTalking",
+                accessTokenProvider: { context, _ in
+                    requirement.withLockedValue { $0 = context }
+                    throw CancellationError()
+                }
+            )
+        )
+        let suppliesAuthorization = headers.keys.contains {
+            $0.caseInsensitiveCompare("Authorization") == .orderedSame
+        }
+        do {
+            let client = try await connectHTTPAction(
+                actionID: UUID(),
+                clientName: "KeepTalking",
+                url: url,
+                bundleHeaders: headers,
+                authorizer: suppliesAuthorization ? nil : authorizer,
+                timeoutSeconds: connectTimeoutSeconds
+            ).client
+            defer { Self.teardownClientDetached(client: client, process: nil) }
+            _ = try await withDetachedTimeout(
+                .seconds(connectTimeoutSeconds),
+                onTimeout: { [connectTimeoutSeconds] in MCPManagerError.connectionTimedOut(connectTimeoutSeconds) },
+                operation: { try await client.listTools() }
+            )
+        } catch {
+            guard requirement.withLockedValue({ $0 }) != nil else { throw error }
+        }
+        return requirement.withLockedValue { $0 }
     }
 
     private func connectActionClient(
@@ -1181,7 +1228,9 @@ public actor MCPManager {
                         actionID: actionID,
                         clientName: clientName,
                         url: url,
-                        bundleHeaders: headers
+                        bundleHeaders: headers,
+                        authorizer: await authorizerProvider?(actionID, url),
+                        timeoutSeconds: interactiveConnectTimeoutSeconds
                     )
                     client = connected.client
                     stdioProcess = nil

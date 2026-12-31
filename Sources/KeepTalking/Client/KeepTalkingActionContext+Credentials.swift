@@ -14,6 +14,13 @@ extension KeepTalkingActionContext {
         await mcpManager.setAuthorizerProvider(provider)
     }
 
+    public func mcpSignInRequirement(
+        url: URL,
+        headers: [String: String]
+    ) async throws -> OAuthConfiguration.AccessTokenProviderContext? {
+        try await mcpManager.signInRequirement(url: url, headers: headers)
+    }
+
     // MARK: - HTTP MCP credentials
 
     /// Persists the keychain-only credentials (request headers + client secret)

@@ -38,6 +38,54 @@ struct MCPSignInTests {
         #expect(authorizer.signIns == 1)
     }
 
+    @Test("the sign-in check meets the challenge of a server that only refuses POST")
+    func signInRequirementFollowsConnection() async throws {
+        let server = try await SignInServer.start(challenging: .postOnly)
+        defer { server.stop() }
+        let manager = MCPManager(nodeConfig: KeepTalkingConfig(contextID: UUID(), node: UUID()))
+
+        // The SDK refuses an authorisation server on plain HTTP, so reaching its discovery is as far as this can go.
+        await #expect {
+            try await manager.signInRequirement(url: server.url, headers: [:])
+        } throws: { error in
+            error.localizedDescription.contains("authorization server metadata")
+        }
+    }
+
+    @Test("a server that accepts the headers needs no sign-in, and one that refuses them reports a failure")
+    func signInRequirementWithHeaders() async throws {
+        let server = try await SignInServer.start(challenging: .everything)
+        defer { server.stop() }
+        let manager = MCPManager(nodeConfig: KeepTalkingConfig(contextID: UUID(), node: UUID()))
+
+        let accepted = try await manager.signInRequirement(
+            url: server.url, headers: ["authorization": "Bearer token"])
+        #expect(accepted == nil)
+
+        await #expect(throws: (any Error).self) {
+            try await manager.signInRequirement(url: server.url, headers: ["Authorization": "Bearer wrong"])
+        }
+    }
+
+    @Test("a changed OAuth client ends the sign-in made with the old one")
+    func changedClientForgetsSignIn() {
+        let signedIn = KeepTalkingMCPCredentials(
+            headers: ["X-Key": "value"],
+            clientID: "client",
+            clientSecret: "secret",
+            accessToken: "access",
+            refreshToken: "refresh"
+        )
+
+        var unchanged = signedIn
+        unchanged.setClient(id: " client ", secret: "secret")
+        #expect(unchanged == signedIn)
+
+        var cleared = signedIn
+        cleared.setClient(id: "", secret: "")
+        #expect(cleared == KeepTalkingMCPCredentials(headers: ["X-Key": "value"]))
+    }
+
     private func makeManager(
         server: SignInServer,
         authorizer: CountingAuthorizer
@@ -100,6 +148,8 @@ private final class CountingAuthorizer: HTTPClientAuthorizer {
 }
 
 private final class SignInServer: Sendable {
+    enum Challenge { case everything, postOnly }
+
     let url: URL
     private let listener: NWListener
 
@@ -108,12 +158,12 @@ private final class SignInServer: Sendable {
         url = URL(string: "http://127.0.0.1:\(port.rawValue)/mcp")!
     }
 
-    static func start() async throws -> SignInServer {
+    static func start(challenging challenge: Challenge = .everything) async throws -> SignInServer {
         let listener = try NWListener(using: .tcp, on: .any)
         let queue = DispatchQueue(label: "sign-in-server")
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
-            receive(on: connection, buffered: Data())
+            receive(on: connection, buffered: Data(), challenge: challenge)
         }
         try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, any Error>) in
             listener.stateUpdateHandler = { state in
@@ -134,18 +184,18 @@ private final class SignInServer: Sendable {
 
     func stop() { listener.cancel() }
 
-    private static func receive(on connection: NWConnection, buffered: Data) {
+    private static func receive(on connection: NWConnection, buffered: Data, challenge: Challenge) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
             let received = buffered + (data ?? Data())
-            if let response = response(to: received) {
+            if let response = response(to: received, challenge: challenge) {
                 connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
             } else if !isComplete, error == nil {
-                receive(on: connection, buffered: received)
+                receive(on: connection, buffered: received, challenge: challenge)
             }
         }
     }
 
-    private static func response(to request: Data) -> Data? {
+    private static func response(to request: Data, challenge: Challenge) -> Data? {
         guard let split = request.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding: request[..<split.lowerBound], as: UTF8.self).lowercased()
         let body = request[split.upperBound...]
@@ -154,6 +204,7 @@ private final class SignInServer: Sendable {
             .flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
         guard body.count >= length else { return nil }
 
+        if challenge == .postOnly, head.hasPrefix("get") { return reply("405 Method Not Allowed") }
         guard head.contains("authorization: bearer token") else {
             return reply("401 Unauthorized", header: "WWW-Authenticate: Bearer\r\n")
         }

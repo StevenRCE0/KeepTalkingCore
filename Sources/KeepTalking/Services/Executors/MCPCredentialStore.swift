@@ -11,6 +11,7 @@ public struct KeepTalkingMCPCredentials: Codable, Sendable, Equatable {
     public var headers: [String: String]
     public var clientID: String?
     public var clientSecret: String?
+    public var registeredClientID: String?
     public var accessToken: String?
     public var accessTokenExpiresAt: Date?
     public var refreshToken: String?
@@ -20,6 +21,7 @@ public struct KeepTalkingMCPCredentials: Codable, Sendable, Equatable {
         headers: [String: String] = [:],
         clientID: String? = nil,
         clientSecret: String? = nil,
+        registeredClientID: String? = nil,
         accessToken: String? = nil,
         accessTokenExpiresAt: Date? = nil,
         refreshToken: String? = nil,
@@ -28,16 +30,37 @@ public struct KeepTalkingMCPCredentials: Codable, Sendable, Equatable {
         self.headers = headers
         self.clientID = clientID
         self.clientSecret = clientSecret
+        self.registeredClientID = registeredClientID
         self.accessToken = accessToken
         self.accessTokenExpiresAt = accessTokenExpiresAt
         self.refreshToken = refreshToken
         self.redirectURI = redirectURI
     }
 
+    public mutating func setClient(id: String?, secret: String?) {
+        func filled(_ text: String?) -> String? {
+            let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard filled(id) != clientID || filled(secret) != clientSecret else { return }
+        forgetSignIn()
+        clientID = filled(id)
+        clientSecret = filled(secret)
+    }
+
+    public mutating func forgetSignIn() {
+        registeredClientID = nil
+        accessToken = nil
+        accessTokenExpiresAt = nil
+        refreshToken = nil
+        redirectURI = nil
+    }
+
     public var isEmpty: Bool {
         headers.isEmpty
             && (clientID?.isEmpty ?? true)
             && (clientSecret?.isEmpty ?? true)
+            && (registeredClientID?.isEmpty ?? true)
             && (accessToken?.isEmpty ?? true)
             && (refreshToken?.isEmpty ?? true)
             && accessTokenExpiresAt == nil
