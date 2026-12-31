@@ -83,6 +83,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         var deviceWakeHandles: [KeepTalkingPushWakeHandle] = []
         var actionRunsSubscription: KeepTalkingSignalSubscription?
         var actionRunsPending = false
+        var aliasTargetsSubscription: KeepTalkingSignalSubscription?
+        var aliasTargetsPending = false
         var sharedActionRuns: [KeepTalkingActionRun] = []
         var actionRunRevisions: [UUID: UInt64] = [:]
         var peerReloads: UInt64 = 0
@@ -156,6 +158,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
             shareActionRuns()
             try await reloadPeers()
             await seedTransactions()
+            applyWaitingAliases()
             await processUnappliedTransactions()
             await resumeInvites()
             signals.lifecycle.send(.init(state: .running))
@@ -186,9 +189,12 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         waiters.forEach { $0.resume(throwing: KeepTalkingPeerClientError.stopped) }
         runtime.detach(self)
         state.withLockedValue { state in
-            defer { state.actionRunsSubscription = nil }
-            return state.actionRunsSubscription
-        }?.cancel()
+            defer {
+                state.actionRunsSubscription = nil
+                state.aliasTargetsSubscription = nil
+            }
+            return [state.actionRunsSubscription, state.aliasTargetsSubscription]
+        }.forEach { $0?.cancel() }
         runtime.actionCallCoordinator.failAllPending(error: KeepTalkingPeerClientError.stopped)
         transactionDigestResults.close(error: KeepTalkingPeerClientError.stopped)
         transactionPageResults.close(error: KeepTalkingPeerClientError.stopped)

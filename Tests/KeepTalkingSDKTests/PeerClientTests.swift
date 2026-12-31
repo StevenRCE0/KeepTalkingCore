@@ -717,12 +717,7 @@ struct PeerClientTests {
         try await bob.trust(alice, as: .owner)
         #expect(try await eventually { try await Self.name(of: context, on: bob) == "Old" })
 
-        let renamed = try await KeepTalkingContextActuator.recordContextRename(
-            context,
-            to: "New",
-            by: alice.id
-        )(alice.store.database)
-        alice.client.publishTransactions([renamed])
+        try await Self.change(.name("New"), for: .context(context), on: alice)
         #expect(try await eventually { try await Self.name(of: context, on: bob) == "New" })
         #expect(changes.all.contains(.renamed(context)))
 
@@ -739,6 +734,114 @@ struct PeerClientTests {
 
         await alice.stop()
         await bob.stop()
+    }
+
+    private static func change(
+        _ field: KeepTalkingAliasChange.Field,
+        for target: KeepTalkingMappingTarget,
+        in scope: UUID? = nil,
+        on node: Node
+    ) async throws {
+        let change = KeepTalkingAliasChange(field, for: target, scopeContextID: scope)
+        let transaction = try await KeepTalkingNodesActuator.changeAlias(change, by: node.id)(node.store.database)
+        node.client.publishTransactions([try #require(transaction)])
+    }
+
+    private static func name(
+        _ target: KeepTalkingMappingTarget, in scope: UUID? = nil, on node: Node
+    ) async throws -> String? {
+        try await KeepTalkingNodesActuator.alias(for: target, scopeContextID: scope)(node.store.database)
+    }
+
+    @Test("what one owner device calls people reaches the other: names from before the link, then changes, both ways")
+    func aliasesFollowOwner() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        let carol = UUID()
+        let trip = UUID()
+        for node in [alice, bob] {
+            try await KeepTalkingNode.findOrCreate(carol, on: node.store.database)
+            try await KeepTalkingContext(id: trip).save(on: node.store.database)
+        }
+        try await KeepTalkingNodesActuator.setAlias("Carol", for: .node(carol))(alice.store.database)
+        await alice.client.seedTransactions()
+
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        #expect(try await eventually { try await Self.name(.node(carol), on: bob) == "Carol" })
+
+        let fox = KeepTalkingMappingAppearance(
+            icon: [.init(.emoji(value: "🦊"))], avatar: .init(blobID: "a-photo-alice-chose"))
+        try await Self.change(.name("Guide"), for: .node(carol), in: trip, on: alice)
+        try await Self.change(.appearance(fox), for: .node(carol), on: alice)
+        #expect(
+            try await eventually {
+                let scoped = try await Self.name(.node(carol), in: trip, on: bob)
+                let look = try await KeepTalkingNodesActuator.appearance(for: .node(carol))(bob.store.database)
+                return scoped == "Guide" && look == fox
+            }
+        )
+        #expect(try await Self.name(.node(carol), on: bob) == "Carol")
+        let missing = try await withKeepTalkingClient(bob.executor) { kt in
+            try await KeepTalkingNodesActuator.missingAvatarBlobIDs()(kt)
+        }
+        #expect(missing == ["a-photo-alice-chose"])
+
+        try await Self.change(.name("Caz"), for: .node(carol), on: bob)
+        #expect(try await eventually { try await Self.name(.node(carol), on: alice) == "Caz" })
+        try await Self.change(.name(nil), for: .node(carol), on: alice)
+        #expect(try await eventually { try await Self.name(.node(carol), on: bob) == nil })
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test("a name for someone the other owner device hasn't met waits there until it meets them")
+    func aliasWaitsForItsTarget() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        let carol = UUID()
+        try await KeepTalkingNode.findOrCreate(carol, on: alice.store.database)
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+        try await Self.change(.name("Carol"), for: .node(carol), on: alice)
+        #expect(try await eventually { try await !Self.transactions(bob).isEmpty })
+        #expect(try await KeepTalkingNode.find(carol, on: bob.store.database) == nil)
+
+        try await KeepTalkingNode.findOrCreate(carol, on: bob.store.database)
+        #expect(try await eventually { try await Self.name(.node(carol), on: bob) == "Carol" })
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test("what an owner device calls another reaches a third, and never becomes the other's own name")
+    func aliasLeavesOwnNameAlone() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        let carol = try await Node.started(on: sfu)
+        try await KeepTalkingNode.findOrCreate(bob.id, on: carol.store.database)
+        for (one, other) in [(alice, bob), (bob, alice), (alice, carol), (carol, alice)] {
+            try await one.trust(other, as: .owner)
+        }
+        #expect(try await eventually { Set(alice.client.onlineOwners()) == [bob.id, carol.id] })
+        try await Self.change(.name("Old Mac"), for: .node(bob.id), on: alice)
+        #expect(try await eventually { try await Self.name(.node(bob.id), on: carol) == "Old Mac" })
+        #expect(try await eventually { try await Self.transactions(bob).count == 1 })
+        #expect(
+            try await eventually {
+                try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(bob.store.database)
+                    .isEmpty
+            }
+        )
+        #expect(try await Self.name(.node(bob.id), on: bob) == nil)
+
+        await alice.stop()
+        await bob.stop()
+        await carol.stop()
     }
 
     @Test("a trusted peer that isn't an owner device can't ask for conversation secrets")

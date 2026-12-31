@@ -95,8 +95,9 @@ struct MappingSuggestionTests {
                 from: peer)(database)
 
             // Shared in a context, adopted in that context only.
-            try await KeepTalkingNodesActuator.acceptAliasSuggestion(for: .node(peer), scopeContextID: context)(
-                database)
+            try await KeepTalkingNodesActuator.acceptAliasSuggestion(
+                for: .node(peer), scopeContextID: context, by: UUID())(
+                    database)
             #expect(
                 try await KeepTalkingNodesActuator.alias(for: .node(peer), scopeContextID: context)(database) == "Alice"
             )
@@ -121,7 +122,8 @@ struct MappingSuggestionTests {
             let peer = try await makeNode(on: database)
             try await KeepTalkingNodesActuator.applySharedAlias(shared(name: "Alice", revision: 1), from: peer)(
                 database)
-            try await KeepTalkingNodesActuator.acceptAliasSuggestion(for: .node(peer), scopeContextID: nil)(database)
+            try await KeepTalkingNodesActuator.acceptAliasSuggestion(for: .node(peer), scopeContextID: nil, by: UUID())(
+                database)
 
             let rows = try await aliasRows(for: peer, on: database)
             #expect(rows.count == 1)
@@ -151,7 +153,7 @@ struct MappingSuggestionTests {
                 shared(context: context, name: "Alicia", revision: 2), from: alice)(database)
             try await KeepTalkingNodesActuator.applySharedAlias(
                 shared(context: context, name: "Bobby", revision: 2), from: bob)(database)
-            try await KeepTalkingNodesActuator.acceptAllAliasSuggestions(scopeContextID: context)(database)
+            try await KeepTalkingNodesActuator.acceptAllAliasSuggestions(scopeContextID: context, by: UUID())(database)
             #expect(
                 try await KeepTalkingNodesActuator.alias(for: .node(alice), scopeContextID: context)(database)
                     == "Alicia")

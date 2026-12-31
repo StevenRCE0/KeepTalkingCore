@@ -5,6 +5,7 @@ public enum KeepTalkingDirectTransactionBody: Codable, Sendable, Equatable {
     case contextMembership(contextID: UUID, member: Bool)
     case contextName(contextID: UUID, name: String?)
     case preference(KeepTalkingPreferenceChange)
+    case alias(KeepTalkingAliasChange)
 
     public var subject: String {
         switch self {
@@ -13,6 +14,8 @@ public enum KeepTalkingDirectTransactionBody: Codable, Sendable, Equatable {
             case .contextName(let contextID, _):
                 "context/\(contextID.uuidString.lowercased())/name"
             case .preference(let change):
+                change.subject
+            case .alias(let change):
                 change.subject
         }
     }

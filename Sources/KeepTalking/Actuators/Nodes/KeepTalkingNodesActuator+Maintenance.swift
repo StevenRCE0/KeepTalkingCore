@@ -116,9 +116,7 @@ extension KeepTalkingNodesActuator {
     }
 
     private static func recoverAttachmentFiles(_ kt: KeepTalkingClient) async {
-        if let avatars = try? await missingSuggestionAvatarBlobIDs()(kt), !Task.isCancelled {
-            await KeepTalkingTransferActuator.requestBlobsIfMissing(avatars, in: kt.contextID)(kt)
-        }
+        await requestMissingAvatars()(kt)
         guard !Task.isCancelled, kt.config.recentAttachmentSyncLookback > 0 else { return }
         do {
             try await KeepTalkingTransferActuator.requestRecentMissingAttachmentBlobs(

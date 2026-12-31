@@ -3,6 +3,7 @@ import Foundation
 
 extension KeepTalkingPeerClient {
     static let transactionSyncTimeout: TimeInterval = 15
+    static let aliasTargetsDebounce: Duration = .milliseconds(500)
 
     public func publishTransactions(_ transactions: [KeepTalkingDirectTransactionDTO]) {
         publishTransactions(transactions, except: nil)
@@ -114,6 +115,7 @@ extension KeepTalkingPeerClient {
                     seeded += 1
                 }
             }
+            seeded += try await KeepTalkingNodesActuator.seedAliases(by: localNodeID)(database)
             if seeded > 0 { log("seeded \(seeded) transaction(s)") }
         } catch {
             log("seeding transactions failed: \(error.localizedDescription)")
@@ -149,11 +151,60 @@ extension KeepTalkingPeerClient {
                         {
                             signals.preferenceChanges.send(())
                         }
+                    case .alias(let change):
+                        try await applyAliasChange(change, in: transaction)
                 }
             }
             requestSecrets(for: missing)
         } catch {
             log("applying transactions failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func applyAliasChange(
+        _ change: KeepTalkingAliasChange,
+        in transaction: KeepTalkingDirectTransactionDTO
+    ) async throws {
+        guard
+            try await KeepTalkingDirectTransactionActuator.applyDirectTransaction(
+                transaction,
+                to: localNodeID,
+                blobStore: identity.blobStore
+            )(localStore.database)
+        else { return }
+        signals.aliasChanges.send(change)
+    }
+
+    /// An alias can arrive before the person or conversation it is for. Those are tried again when one is stored.
+    func applyWaitingAliases() {
+        let watched: Set = [KeepTalkingNode.schema, KeepTalkingContext.schema]
+        let subscription = localStore.rowLog.writes.observe { [weak self] written in
+            guard written.touches(watched) else { return }
+            self?.targetsChanged()
+        }
+        state.withLockedValue { $0.aliasTargetsSubscription = subscription }
+    }
+
+    private func targetsChanged() {
+        let schedule = state.withLockedValue { state -> Bool in
+            guard !state.stopped, !state.aliasTargetsPending else { return false }
+            state.aliasTargetsPending = true
+            return true
+        }
+        guard schedule else { return }
+        spawn { client in
+            try? await Task.sleep(for: Self.aliasTargetsDebounce)
+            client.state.withLockedValue { $0.aliasTargetsPending = false }
+            do {
+                let waiting = try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(
+                    client.localStore.database)
+                for transaction in waiting {
+                    guard case .alias(let change) = transaction.body else { continue }
+                    try await client.applyAliasChange(change, in: transaction)
+                }
+            } catch {
+                client.log("applying waiting aliases failed: \(error.localizedDescription)")
+            }
         }
     }
 
