@@ -21,7 +21,7 @@ public enum KeepTalkingMappingKind: String, Codable, Sendable, CaseIterable {
     case tag
 }
 
-public enum KeepTalkingMappingTarget: Sendable, Hashable {
+public enum KeepTalkingMappingTarget: Codable, Sendable, Hashable {
     case node(UUID)
     case context(UUID)
     case thread(UUID)

@@ -181,12 +181,11 @@ struct DirectTransactionTests {
             ])
         #expect(try await KeepTalkingNodesActuator.alias(for: .context(contextID))(store.database) == "Plans")
 
-        let renamed = try await KeepTalkingContextActuator.recordContextRename(
-            contextID,
-            to: "",
+        let renamed = try await KeepTalkingNodesActuator.changeAlias(
+            KeepTalkingAliasChange(.name(""), for: .context(contextID)),
             by: mac
         )(store.database)
-        #expect(renamed.body == .contextName(contextID: contextID, name: nil))
+        #expect(renamed?.body == .contextName(contextID: contextID, name: nil))
         #expect(try await KeepTalkingNodesActuator.alias(for: .context(contextID))(store.database) == nil)
 
         let left = try await KeepTalkingContextActuator.recordContextLeave(contextID, by: mac)(store.database)

@@ -113,24 +113,30 @@ extension KeepTalkingNodesActuator {
         return true
     }
 
-    /// The avatars of suggestions kept here — shared in this context, or
-    /// globally — whose blobs haven't arrived.
+    @KeepTalkingOperation(.public)
+    private static func requestMissingAvatars(_ kt: any KeepTalkingReceivingContext) async {
+        guard let avatars = try? await missingAvatarBlobIDs()(kt), !Task.isCancelled else { return }
+        await KeepTalkingTransferActuator.requestBlobsIfMissing(avatars, in: kt.config.contextID)(kt)
+    }
+
+    /// The avatars of aliases kept here, in this context or globally, whose blobs haven't arrived: another node
+    /// suggested them, or the user chose them on another device.
     @KeepTalkingOperation
-    private static func missingSuggestionAvatarBlobIDs(_ kt: any KeepTalkingReceivingContext) async throws -> Set<
-        String
-    > {
-        let database = kt.database
-        let rows = try await KeepTalkingMapping.query(on: database)
+    private static func missingAvatarBlobIDs(_ kt: any KeepTalkingReceivingContext) async throws -> Set<String> {
+        let rows = try await KeepTalkingMapping.query(on: kt.database)
             .filter(\.$kind, .equal, .alias)
             .filter(\.$deletedAt == nil)
-            .filter(\.$suggestion != nil)
+            .group(.or) { group in
+                group.filter(\.$appearance != nil)
+                group.filter(\.$suggestion != nil)
+            }
             .group(.or) { group in
                 group.filter(\.$scopeContext.$id == kt.config.contextID)
                 group.filter(\.$scopeContext.$id == nil)
             }
             .all()
         var missing = Set<String>()
-        for blobID in Set(rows.flatMap { $0.suggestion?.alias.appearance?.blobIDs ?? [] }) {
+        for blobID in Set(rows.flatMap(\.blobIDs)) {
             if try await !KeepTalkingTransferActuator.isBlobReady(blobID: blobID)(kt) {
                 missing.insert(blobID)
             }
@@ -350,11 +356,12 @@ extension KeepTalkingNodesActuator {
         }
         try await pruneReleasedBlobs(released, blobStore: blobStore)(database)
         if !alias.isEmpty, try await isOwnDevice(database, nodeID) {
-            try await acceptAliasSuggestion(
+            try await adoptAliasSuggestion(
+                database,
                 for: target,
                 scopeContextID: alias.contextID,
                 blobStore: blobStore
-            )(database)
+            )
         }
         return true
     }
@@ -411,37 +418,69 @@ extension KeepTalkingNodesActuator {
             }
     }
 
+    /// Returns the transactions to publish to the user's other devices.
+    @discardableResult
     @KeepTalkingOperation(.public)
     private static func acceptAliasSuggestion(
         _ database: any Database,
         for target: KeepTalkingMappingTarget,
         scopeContextID: UUID?,
+        by nodeID: UUID,
         blobStore: KeepTalkingBlobStore? = nil
+    ) async throws -> [KeepTalkingDirectTransactionDTO] {
+        guard
+            let alias = try await suggestionRow(database, for: target, scopeContextID: scopeContextID)?
+                .suggestion?.alias
+        else { return [] }
+        var shared: [KeepTalkingDirectTransactionDTO] = []
+        for field in [alias.name.map { .name($0) }, alias.appearance.map { .appearance($0) }]
+            as [KeepTalkingAliasChange.Field?]
+        {
+            guard let field,
+                let transaction = try await changeAlias(
+                    KeepTalkingAliasChange(field, for: target, scopeContextID: scopeContextID),
+                    by: nodeID,
+                    blobStore: blobStore
+                )(database)
+            else { continue }
+            shared.append(transaction)
+        }
+        try await markSuggestionReviewed(database, for: target, scopeContextID: scopeContextID)
+        return shared
+    }
+
+    /// Takes over what another of the user's devices calls itself. Each device does this for itself, so there is
+    /// nothing to share.
+    private static func adoptAliasSuggestion(
+        _ database: any Database,
+        for target: KeepTalkingMappingTarget,
+        scopeContextID: UUID?,
+        blobStore: KeepTalkingBlobStore?
     ) async throws {
         guard
-            let alias = try await suggestionRow(
-                database,
-                for: target,
-                scopeContextID: scopeContextID
-            )?
-            .suggestion?.alias
+            let alias = try await suggestionRow(database, for: target, scopeContextID: scopeContextID)?
+                .suggestion?.alias
         else { return }
         if let name = alias.name {
-            try await setAlias(
-                name,
-                for: target,
-                scopeContextID: scopeContextID,
-                blobStore: blobStore
-            )(database)
+            try await setAlias(name, for: target, scopeContextID: scopeContextID, blobStore: blobStore)(database)
         }
         if let appearance = alias.appearance {
             try await setAppearance(
-                appearance,
-                for: target,
-                scopeContextID: scopeContextID,
-                blobStore: blobStore
-            )(database)
+                appearance, for: target, scopeContextID: scopeContextID, blobStore: blobStore)(database)
         }
+        try await markSuggestionReviewed(database, for: target, scopeContextID: scopeContextID)
+    }
+
+    /// The user may have accepted a suggestion on another of their devices, which arrives here as a change.
+    @KeepTalkingOperation
+    private static func reviewAdoptedSuggestion(
+        _ database: any Database,
+        for target: KeepTalkingMappingTarget,
+        scopeContextID: UUID?
+    ) async throws {
+        guard let row = try await suggestionRow(database, for: target, scopeContextID: scopeContextID),
+            let alias = row.suggestion?.alias, isAdopted(alias, by: row)
+        else { return }
         try await markSuggestionReviewed(database, for: target, scopeContextID: scopeContextID)
     }
 
@@ -454,21 +493,26 @@ extension KeepTalkingNodesActuator {
         try await markSuggestionReviewed(database, for: target, scopeContextID: scopeContextID)
     }
 
+    @discardableResult
     @KeepTalkingOperation(.public)
     private static func acceptAllAliasSuggestions(
         _ database: any Database,
         scopeContextID: UUID?,
+        by nodeID: UUID,
         blobStore: KeepTalkingBlobStore? = nil
-    ) async throws {
+    ) async throws -> [KeepTalkingDirectTransactionDTO] {
+        var shared: [KeepTalkingDirectTransactionDTO] = []
         for pending in try await pendingAliasSuggestions(
             scopeContextID: scopeContextID
         )(database) {
-            try await acceptAliasSuggestion(
+            shared += try await acceptAliasSuggestion(
                 for: pending.target,
                 scopeContextID: scopeContextID,
+                by: nodeID,
                 blobStore: blobStore
             )(database)
         }
+        return shared
     }
 
     @KeepTalkingOperation(.public)

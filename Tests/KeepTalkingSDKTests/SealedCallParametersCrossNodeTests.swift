@@ -1,4 +1,5 @@
 import Crypto
+import FluentKit
 import Foundation
 import Testing
 
@@ -161,5 +162,46 @@ struct SealedCallParametersCrossNodeTests {
             }
             #expect(openedOnHost == parameters, "the host must try every one of its relation keys")
         }
+    }
+
+    @Test("the caller keeps the arguments of a card its host posted, until the card's message goes")
+    func callerKeepsHostCardArguments() async throws {
+        let (contextID, callerID, hostID, otherID) = (UUID(), UUID(), UUID(), UUID())
+        let everyone = [callerID, hostID, otherID]
+        let caller = try await Self.makePeer(id: callerID, contextID: contextID, knownNodeIDs: everyone)
+        let host = try await Self.makePeer(id: hostID, contextID: contextID, knownNodeIDs: everyone)
+        let other = try await Self.makePeer(id: otherID, contextID: contextID, knownNodeIDs: everyone)
+        try await Self.handshake(caller, host)
+        try await Self.handshake(other, host)
+
+        let request = KeepTalkingActionCallRequest(
+            contextID: contextID, callerNodeID: callerID, targetNodeID: hostID,
+            call: KeepTalkingActionCall(action: UUID(), arguments: ["command": .string("ls")]))
+        let sealed = try await KeepTalkingCryptoActuator.encryptActionCallRequestEnvelope(request)(host.client)
+        let cardID = UUID()
+        func card() -> KeepTalkingContextMessage {
+            KeepTalkingContextMessage(
+                id: cardID, context: KeepTalkingContext(id: contextID), sender: .node(node: hostID), content: "mcp",
+                type: .agentTurnContinuation(
+                    toolCallID: request.id.uuidString.lowercased(), actionID: request.call.action,
+                    targetNodeID: hostID, kind: "mcp", encryptedPayload: sealed.ciphertext, state: .pending))
+        }
+
+        caller.client.actionRuns.begin(request)
+        for peer in [caller, other] {
+            #expect(
+                try await KeepTalkingMessagingActuator.saveIncomingMessages([card()], in: contextID)(peer.client))
+        }
+        caller.client.actionRuns.end(request.id)
+        #expect(caller.client.actionRuns.runs.current.isEmpty)
+
+        #expect(
+            await KeepTalkingActionsActuator.continuationCallParameters(for: card())(caller.client)
+                == ["command": "ls"])
+        #expect(await KeepTalkingActionsActuator.continuationCallParameters(for: card())(other.client) == nil)
+
+        let stored = try #require(try await KeepTalkingContextMessage.find(cardID, on: caller.store.database))
+        try await stored.delete(on: caller.store.database)
+        #expect(try await KeepTalkingCallParameters.query(on: caller.store.database).count() == 0)
     }
 }

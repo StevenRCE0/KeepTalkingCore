@@ -205,7 +205,7 @@ struct AliasSharingWireTests {
             #expect(push.alias.appearance?.avatar?.blobID == blobID)
             try await withKeepTalkingClient(bob.client) { kt in
                 try await KeepTalkingSyncActuator.handleIncomingContextSyncEnvelope(.aliasPush(push))(kt)
-                #expect(try await KeepTalkingNodesActuator.missingSuggestionAvatarBlobIDs()(kt) == [blobID])
+                #expect(try await KeepTalkingNodesActuator.missingAvatarBlobIDs()(kt) == [blobID])
             }
 
             let wanted = try #require(

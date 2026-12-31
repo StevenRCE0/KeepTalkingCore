@@ -38,12 +38,12 @@ extension KeepTalkingWorkspaceActuator {
         }
 
         if let alias = record.plan?.peers.first(where: { $0.id == peerID })?.alias {
-            try? await KeepTalkingNodesActuator.setAlias(
-                alias,
-                for: .node(nodeID),
-                scopeContextID: contextID,
+            let shared = try? await KeepTalkingNodesActuator.changeAlias(
+                KeepTalkingAliasChange(.name(alias), for: .node(nodeID), scopeContextID: contextID),
+                by: kt.config.node,
                 blobStore: kt.blobStore
             )(kt.database)
+            if let shared { kt.runtime.direct?.publishTransactions([shared]) }
         }
 
         try await sweepWorkspacePlanFromPeerSlots(record)(kt)

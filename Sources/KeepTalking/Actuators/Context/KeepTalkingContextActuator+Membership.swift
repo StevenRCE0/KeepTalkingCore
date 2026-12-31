@@ -33,29 +33,6 @@ extension KeepTalkingContextActuator {
 
     @discardableResult
     @KeepTalkingOperation(.public)
-    private static func recordContextRename(
-        _ database: any Database,
-        _ contextID: UUID,
-        to name: String?,
-        by writer: UUID,
-        blobStore: KeepTalkingBlobStore? = nil
-    ) async throws -> KeepTalkingDirectTransactionDTO {
-        try await database.transaction { db in
-            _ = try await requireContext(contextID)(db)
-            try await KeepTalkingNodesActuator.setAlias(
-                name,
-                for: .context(contextID),
-                blobStore: blobStore
-            )(db)
-            return try await KeepTalkingDirectTransactionActuator.writeDirectTransaction(
-                .contextName(contextID: contextID, name: KeepTalkingMapping.normalizeOptional(name)),
-                by: writer
-            )(db)
-        }
-    }
-
-    @discardableResult
-    @KeepTalkingOperation(.public)
     private static func recordContextLeave(
         _ database: any Database,
         _ contextID: UUID,

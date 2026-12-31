@@ -60,6 +60,7 @@ extension KeepTalkingMessagingActuator {
         for message in messages {
             guard case .agentTurnContinuation(_, _, _, _, _, .pending) = message.type else { continue }
             kt.actionRuns.follow(message)
+            _ = await KeepTalkingActionsActuator.continuationCallParameters(for: message)(kt)
         }
         return applied
     }
