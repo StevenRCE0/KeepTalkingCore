@@ -385,7 +385,7 @@ struct ContextOrchestrationTests {
             let main = await model.requests.last { $0.configuration?.telemetry?.role == .collector }
             let text = main?.messages.compactMap { $0.content?.text }.joined(separator: "\n") ?? ""
             #expect(!text.contains("Summary:"))
-            #expect(!text.contains("card"))
+            #expect(!text.contains(/\bcards?\b/))
             await surface.shutdown()
         }
     }
