@@ -797,21 +797,33 @@ struct PeerClientTests {
         await bob.stop()
     }
 
-    @Test("a name for someone the other owner device hasn't met waits there until it meets them")
-    func aliasWaitsForItsTarget() async throws {
+    @Test(
+        "a named person the other owner device hasn't met is added there as seen; names in a conversation wait for it")
+    func aliasIntroducesPeople() async throws {
         let sfu = FakePairSFU()
         let alice = try await Node.started(on: sfu)
         let bob = try await Node.started(on: sfu)
         let carol = UUID()
-        try await KeepTalkingNode.findOrCreate(carol, on: alice.store.database)
+        let dave = UUID()
+        let trip = UUID()
+        for person in [carol, dave] { try await KeepTalkingNode.findOrCreate(person, on: alice.store.database) }
+        try await KeepTalkingContext(id: trip).save(on: alice.store.database)
         try await alice.trust(bob, as: .owner)
         try await bob.trust(alice, as: .owner)
-        try await Self.change(.name("Carol"), for: .node(carol), on: alice)
-        #expect(try await eventually { try await !Self.transactions(bob).isEmpty })
-        #expect(try await KeepTalkingNode.find(carol, on: bob.store.database) == nil)
 
-        try await KeepTalkingNode.findOrCreate(carol, on: bob.store.database)
+        try await Self.change(.name("Carol"), for: .node(carol), on: alice)
         #expect(try await eventually { try await Self.name(.node(carol), on: bob) == "Carol" })
+        let relations = try await KeepTalkingNodeRelation.rows(from: bob.id, to: carol, on: bob.store.database)
+        #expect(relations.map(\.relationship) == [.seen])
+        let added = try #require(try await KeepTalkingNode.find(carol, on: bob.store.database))
+        #expect(added.lastSeenAt < Date(timeIntervalSince1970: 0))
+        #expect(!bob.client.onlineOwners().contains(carol))
+
+        try await Self.change(.name("Guide"), for: .node(dave), in: trip, on: alice)
+        #expect(try await eventually { try await Self.transactions(bob).count == 2 })
+        #expect(try await KeepTalkingNode.find(dave, on: bob.store.database) == nil)
+        try await KeepTalkingContext(id: trip).save(on: bob.store.database)
+        #expect(try await eventually { try await Self.name(.node(dave), in: trip, on: bob) == "Guide" })
 
         await alice.stop()
         await bob.stop()

@@ -3,7 +3,7 @@ import Foundation
 
 extension KeepTalkingPeerClient {
     static let transactionSyncTimeout: TimeInterval = 15
-    static let aliasTargetsDebounce: Duration = .milliseconds(500)
+    static let aliasContextsDebounce: Duration = .milliseconds(500)
 
     public func publishTransactions(_ transactions: [KeepTalkingDirectTransactionDTO]) {
         publishTransactions(transactions, except: nil)
@@ -175,26 +175,25 @@ extension KeepTalkingPeerClient {
         signals.aliasChanges.send(change)
     }
 
-    /// An alias can arrive before the person or conversation it is for. Those are tried again when one is stored.
+    /// An alias can arrive before the conversation it belongs to. Those are tried again when one is stored.
     func applyWaitingAliases() {
-        let watched: Set = [KeepTalkingNode.schema, KeepTalkingContext.schema]
         let subscription = localStore.rowLog.writes.observe { [weak self] written in
-            guard written.touches(watched) else { return }
-            self?.targetsChanged()
+            guard written.touches([KeepTalkingContext.schema]) else { return }
+            self?.contextsChanged()
         }
-        state.withLockedValue { $0.aliasTargetsSubscription = subscription }
+        state.withLockedValue { $0.aliasContextsSubscription = subscription }
     }
 
-    private func targetsChanged() {
+    private func contextsChanged() {
         let schedule = state.withLockedValue { state -> Bool in
-            guard !state.stopped, !state.aliasTargetsPending else { return false }
-            state.aliasTargetsPending = true
+            guard !state.stopped, !state.aliasContextsPending else { return false }
+            state.aliasContextsPending = true
             return true
         }
         guard schedule else { return }
         spawn { client in
-            try? await Task.sleep(for: Self.aliasTargetsDebounce)
-            client.state.withLockedValue { $0.aliasTargetsPending = false }
+            try? await Task.sleep(for: Self.aliasContextsDebounce)
+            client.state.withLockedValue { $0.aliasContextsPending = false }
             do {
                 let waiting = try await KeepTalkingDirectTransactionActuator.unappliedDirectTransactions()(
                     client.localStore.database)

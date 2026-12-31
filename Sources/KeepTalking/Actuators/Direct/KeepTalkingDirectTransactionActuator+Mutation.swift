@@ -62,7 +62,8 @@ extension KeepTalkingDirectTransactionActuator {
                 preferences.notifications = notifications
                 try await preferences.save(on: database)
             case .alias(let change):
-                return try await KeepTalkingNodesActuator.applyAliasChange(change, blobStore: blobStore)(database)
+                return try await KeepTalkingNodesActuator.applyAliasChange(
+                    change, to: nodeID, blobStore: blobStore)(database)
             case .contextMembership:
                 return false
         }
