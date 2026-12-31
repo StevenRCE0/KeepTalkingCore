@@ -1,386 +1,424 @@
 # Events and Observation
 
-The push surface a host application observes: the signals on ``KeepTalkingClient``, what emits them, what they carry, and the delivery contract they arrive under.
+How a host application learns that something changed: the signals of the SDK, what each kind is for, and the contract they are delivered under.
 
 ## Overview
 
-A host does not poll ``KeepTalkingClient``. Everything that happens in the client's
-conversation is reported through **signals** — multicast values a host subscribes to with
-``KeepTalkingObservable/observe(_:)`` or iterates with ``KeepTalkingObservable/values``.
-Subscribe early (before ``KeepTalkingFollowedConversations/activate(_:)`` for anything transport-related)
-and treat the signals as the only supported way to learn that something changed.
+A host does not poll. Everything the SDK knows is behind a **signal** that the host reads,
+observes or iterates. Which kind of signal carries a fact depends on where the fact lives:
 
-Every signal is a stored member of one box, ``KeepTalkingClientSignals``, reachable
-as ``KeepTalkingClient/signals``. The client is `@dynamicMemberLookup` over that box, so
-`client.envelopes` and `client.signals.envelopes` are the same handle; use whichever
-reads better. Components that *produce* a signal, like the connection, are handed the box's handle at init
-and only write it. Ownership is the client's; a signal is always the client
-instance's view, never a hook on the component that happens to emit it.
+| The fact | Kind | A reader gets |
+|---|---|---|
+| Just happened | ``KeepTalkingSignal`` | Each value once |
+| Is held in memory | ``KeepTalkingStateSignal`` | The current value |
+| Is held in memory, one entry per key | ``KeepTalkingBatchSignal`` | The current entries, and what changed |
+| Is stored in the database | ``KeepTalkingStored`` around either of the two above | The same, kept up to date from the database |
 
-Two primitives carry everything:
-
-- ``KeepTalkingSignal`` is an **event signal**: it delivers each value sent after you
-  subscribed and replays nothing.
-- ``KeepTalkingStateSignal`` is an event signal with a synchronously readable
-  ``KeepTalkingStateSignal/current`` value. Subscribing replays `current` first, so a
-  late subscriber never starts from an unknown state. It is also `Observable`: a
-  SwiftUI body that reads `current` re-renders when it changes, with no subscription
-  and no mirror property in a view model.
+Nothing announces a stored change by hand. Code writes to the database and says nothing;
+the stored signals notice the write and read what it touched.
 
 Handlers that *return a decision* — ``KeepTalkingClient/setActionCreationHandler(_:)``,
 the MCP and ACP auth handlers, ``KeepTalkingClient/setSemanticSearchCallback(_:)`` — are
-request/response seams, not events, and remain closures.
+request and response, not events, and remain closures.
 
-### The delivery contract
+## The kinds of signal
 
-Every signal delivers **asynchronously, in emission order, one handler at a time, on
-the signal's own task** — never inline on the code that produced the value. Nothing
-hops to the main actor for you.
+### Events
 
-Under the hood each signal is one unbounded `AsyncStream` hub drained by one pump
-task; `send` is a synchronous, non-blocking yield. Three consequences follow:
+``KeepTalkingSignal`` delivers each value sent after you subscribed and replays nothing.
+Use it for things that happen: an invite arrived, a turn finished, a line was logged.
 
-- A producer may emit while holding its own locks, and no handler can ever re-enter it.
-  That is what lets the connection state machine publish from inside its transitions.
-- Order is total. Two values sent from the same producer arrive in that order at every
-  subscriber, and a state signal's replay is ordered against concurrent sends, so
-  `current` can never disagree with the last value a subscriber saw.
-- A slow handler delays the values behind it for *every* subscriber of that signal.
-  Handlers are synchronous; a host that drives UI hops off the pump instead —
-  ``KeepTalkingObservable/observeOnMain(lane:_:)`` does the `Task { @MainActor in … }` for
-  you and lets the handler await, at the cost that a suspended handler can be
+### State
+
+``KeepTalkingStateSignal`` holds one value. ``KeepTalkingStateSignal/current`` reads it
+at any time, and subscribing replays it first, so a late subscriber never starts from an
+unknown state. Sending the value it already has does nothing: no delivery, no wake-up.
+
+It is `Observable`. A SwiftUI body that reads `current` renders again when it changes,
+with no subscription and no copy in a view model.
+
+### Batches
+
+A ``KeepTalkingBatchSignal`` is state signals by key, changed together. It conforms to
+``KeepTalkingDifferential``, the protocol for signals made of atomic ones:
+
+- `signal[key]` reads one entry. The reader is woken by that entry alone.
+- ``KeepTalkingDifferential/signal(for:)`` is that entry's own state signal: its value,
+  and `nil` while there is none.
+- ``KeepTalkingDifferential/keys`` is the order. ``KeepTalkingDifferential/current`` is
+  every value in that order; a reader of either is woken when it changes.
+- A subscriber gets **batches**: `[Key: Value?]`. The first holds every entry. Each later
+  one holds only the entries that changed together, with `nil` for one that went away.
+  Applying the batches in order gives the current entries.
+
+Differential is opt-in. A dictionary that is always read whole stays a plain state
+signal; a batch signal is for state whose readers each want one entry.
+
+```swift
+// Who is online, per conversation.
+let statuses = identity.conversationStatuses
+
+statuses[contextID]?.onlineNodeIDs          // this conversation's row reads its own entry
+statuses.observe { batch in                 // [UUID: KeepTalkingConversationStatus?]
+    for (contextID, status) in batch { … }  // only the conversations that changed
+}
+```
+
+### Stored signals
+
+``KeepTalkingStored`` keeps a state or batch signal up to date from the database. It first
+reads when first used. After that it follows every committed write to the tables it
+watches: it waits a moment for a burst to end, reads only the rows those writes touched,
+and sends them as one batch. A transaction counts once, when it commits.
+
+``KeepTalkingIdentity/stored`` has them:
+
+```swift
+let stored = identity.stored
+
+stored.contexts[contextID]?.updatedAt    // one row; woken when that row is written
+stored.contexts.current                  // every row; woken by any batch
+stored.threadBoundaries[contextID]       // read for a conversation the first time it is asked for
+```
+
+Code that has just written and must see its own write waits for it:
+
+```swift
+try await thread.save(on: identity.database)
+try await stored.threads.caughtUp()      // returns once the write is in the signal
+```
+
+``KeepTalkingStored/caughtUp(lane:)`` reads nothing when nothing was written, so it is
+safe to call freely. ``KeepTalkingStored/isLoaded`` says whether the first read has been
+published, and ``KeepTalkingStored/value(for:lane:)`` returns one entry once it has been
+read.
+
+Two kinds of write are not seen: raw SQL, and writes from another process. A table that
+a deletion cascades into is read whole.
+
+### Message windows
+
+A conversation's messages are a stored signal with a parameter: the range it shows.
+``KeepTalkingStoredSignals/messages(in:scope:docking:pageSize:maxLoaded:)`` makes a
+``KeepTalkingMessageWindow``. Its ``KeepTalkingMessageWindow/range`` is state too, and
+paging moves it:
+
+```swift
+let window = identity.stored.messages(in: contextID)
+try await window.showFirstPage()         // the range moves onto the newest page
+
+window.messages.current                  // the rows inside the range, in order
+window.messages[messageID]               // one row
+window.edges.current.hasOlder            // whether the conversation has rows before the range
+
+try await window.extend(.older)          // the lower bound moves back a page; only that page is read
+```
+
+A write to a message, to one of its attachments or to their files reaches the rows
+inside the range. A row outside it is ignored. When the window would hold more than it
+may, the far edge moves in. ``KeepTalkingMessageWindow/blobRecords`` has the files of the
+attachments in the window, and `scope` limits a window to one thread.
+
+## The delivery contract
+
+Every signal delivers **asynchronously, in the order sent, one handler at a time, on the
+signal's own task** — never inline on the code that produced the value. Nothing hops to
+the main actor for you.
+
+Each signal is one unbounded `AsyncStream` drained by one task; `send` is a synchronous,
+non-blocking yield. Three consequences follow:
+
+- A producer may send while holding its own locks, and no handler can re-enter it.
+- Order is total within one signal. A state signal's replay is ordered against
+  concurrent sends, so `current` never disagrees with the last value a subscriber saw.
+- A slow handler delays the values behind it for every subscriber of that signal.
+  Handlers are synchronous; a host that drives UI hops off instead —
+  ``KeepTalkingObservable/observeOnMain(lane:_:)`` does the `Task { @MainActor in … }`
+  for you and lets the handler await, at the cost that a suspended handler can be
   overtaken by the next value's hop.
 
+Order across signals is undefined: each has its own task. Write handlers as idempotent
+reactions, not as steps that depend on another signal having fired first.
+
+Observation is different from delivery. A reader of `current`, or of one entry, is told
+that it changed, after the change, on whatever thread made it. It reads the new value
+when it next runs. Observation coalesces and never replays history: right for state,
+wrong for events, so event signals are not `Observable`.
+
 A subscription lives as long as the signal unless you call
-``KeepTalkingSignalSubscription/cancel()``. A ``KeepTalkingObservable/values`` stream ends
-when its consuming task is cancelled or when the signal's owner is released, so a
-`for await` over a client that went away finishes instead of hanging.
+``KeepTalkingSignalSubscription/cancel()``. A ``KeepTalkingObservable/values`` stream
+ends when its task is cancelled or the signal's owner is released.
 
-Order is total *within* one signal and undefined *across* signals: each has its own
-pump, so ``KeepTalkingClientSignals/threadChanges`` and
-``KeepTalkingClientSignals/semanticIndexReconciliations`` sent back-to-back by one
-producer may land in either order. Write handlers as idempotent refreshes, not as
-steps that depend on another signal having fired first.
+Each inbound envelope is handled in its own task inside the SDK, so **delivery order
+between two different envelopes is not guaranteed**. The SDK holds an attachment that
+outruns its message until the message lands.
 
-Because each inbound envelope is still handled in its own task inside the SDK,
-**delivery order between two different envelopes is not guaranteed** — the SDK buffers
-attachment payloads that outrun their parent message and re-drives them when the
-parent lands.
+## Using signals
 
-## Using the signal box
+### Reading
 
-### Consuming
-
-Three patterns cover every host. Pick by where the handler has to run, not by the
-signal.
-
-**UI state — `observeOnMain`.** Each value is hopped onto the main actor in its own
-task; a state signal replays `current` first, so a model is correct on its first frame.
-A host that swaps clients (one per conversation, say) must guard against a late
-delivery from a client it has already discarded:
+**In a view, read the signal.** There is nothing to subscribe to or copy:
 
 ```swift
-client.lifecycle.observeOnMain { [weak client] state in
-    guard let client, model.isCurrent(client) else { return }
-    model.connection = state
-}
-client.threadChanges.observeOnMain { _ in try? await model.threads.refresh() }
-```
+struct ConversationRow: View {
+    let identity: KeepTalkingIdentity
+    let contextID: UUID
 
-**Off-main work — `observe`.** Hot or heavy signals stay off the main actor. The handler
-runs on the signal's pump; keep it short and spawn a task for anything that awaits:
-
-```swift
-client.log.observe { line in logger.debug("\(line)") }      // thousands/sec on reconnect
-client.semanticIndexReconciliations.observe { contextID in
-    Task { await index.reconcile(for: contextID) }
-}
-```
-
-**Sequential logic — `values`.** When code needs to *wait for* a condition rather than
-react to one, iterate the stream. A state signal replays `current` as the first
-element, and the loop ends on task cancellation or when the client is released:
-
-```swift
-for await state in client.lifecycle.values {
-    if state.isConnected { break }
-    if case .connectFailed(let reason) = state.cause { throw ConnectError(reason) }
-}
-```
-
-**Reading without subscribing.** State signals only:
-
-```swift
-if client.lifecycle.current.isConnected { … }
-let online = client.presence.current.onlineNodeIDs
-```
-
-**Rendering state — Observation.** ``KeepTalkingStateSignal/current`` is
-observation-tracked, so SwiftUI (or `withObservationTracking`) depends on it directly.
-Only views that read a given signal re-render when it changes, and there is nothing to
-subscribe, mirror, or guard against a discarded client — a view always reads the client
-it was given:
-
-```swift
-struct ConnectionBadge: View {
-    let client: KeepTalkingClient
     var body: some View {
-        Label(client.lifecycle.current.phase.description,
-              systemImage: client.presence.current.onlineNodeIDs.isEmpty ? "person" : "person.2")
+        let online = identity.conversationStatuses[contextID]?.onlineNodeIDs.count ?? 0
+        Label(title(of: identity.stored.contexts[contextID]), systemImage: online > 1 ? "person.2" : "person")
     }
 }
 ```
 
-Observation delivers *invalidations*, not values: it coalesces and never replays
-history, which is exactly right for state and exactly wrong for events. Event signals
-are not `Observable`; use `observe` or `values` for those.
+This row renders again when its conversation's status or row changes, and for no other
+conversation's.
 
-Subscribe before ``KeepTalkingFollowedConversations/activate(_:)`` for anything transport-related: an
-event signal replays nothing, and ``KeepTalkingClientSignals/log`` in particular loses
-the early transport traces otherwise.
-
-### Subscription lifetime
-
-``KeepTalkingObservable/observe(_:)`` returns a ``KeepTalkingSignalSubscription``. It is
-`@discardableResult` because the default is right for most hosts: a subscription lives
-as long as the signal, and the signal lives as long as the client. Keep the handle only
-when the subscriber outlives the client — an app-wide adapter installed on every client
-the host builds, for instance — and ``KeepTalkingSignalSubscription/cancel()`` it when
-you let that client go. `cancel()` is idempotent and a no-op once the signal is gone.
-
-### Producing — inside the SDK
-
-Emitting is internal to the package; a host never sends. An operation reaches the box
-through its scope, `kt.signals`:
+**To react, observe.** `observeOnMain` for work that touches UI state, `observe` for
+work that must stay off the main actor. A handler on `observe` runs on the signal's task;
+keep it short and spawn a task for anything that awaits:
 
 ```swift
-extension KeepTalkingMessagingActuator {
-    @KeepTalkingOperation(.public)
-    private static func upsertSideNote(
-        _ kt: any KeepTalkingReceivingContext, key: String, value: String, in contextID: UUID
-    ) async throws -> KeepTalkingSideNoteDTO {
-        let note = try await writeSideNote(…)       // do the work first
-        kt.signals.sideNoteChanges.send(contextID)  // then tell the world
-        return note
-    }
+client.peerInvites.observeOnMain { received in
+    await model.handle(received.invite, in: received.contextID)
 }
+client.log.observe { line in logger.debug("\(line)") }      // thousands a second on a reconnect
 ```
 
-`send` is a synchronous, non-blocking yield: a producer may call it while holding its
-own locks, and no handler will ever re-enter it. State signals add a dedupe variant,
-`send(ifChanged:)`, for `Equatable` values.
+**To wait for a condition, iterate.** A state signal replays `current` as the first
+element, and the loop ends on cancellation or when the owner is released:
+
+```swift
+for await state in peer.signals.lifecycle.values where state.state == .running { break }
+```
+
+A host that swaps clients must guard against a late delivery from a client it has let
+go. Keep the ``KeepTalkingSignalSubscription`` and cancel it, or check in the handler.
+
+### Where the signals are
+
+- ``KeepTalkingClientSignals``, as ``KeepTalkingClient/signals``, has what happens in one
+  conversation. The client is `@dynamicMemberLookup` over it, so `client.envelopes` and
+  `client.signals.envelopes` are the same handle.
+- ``KeepTalkingFollowedConversations/signals`` has the same for conversations without a
+  client. Bind it once with the handlers you bind to clients.
+- ``KeepTalkingIdentity`` has what belongs to the node whichever conversation is open:
+  ``KeepTalkingIdentity/stored``, ``KeepTalkingIdentity/conversationStatuses``,
+  ``KeepTalkingIdentity/queues``, ``KeepTalkingIdentity/actionRuns``,
+  ``KeepTalkingIdentity/voiceCallPresence`` and ``KeepTalkingIdentity/grantCommits``.
+- ``KeepTalkingPeerSignals``, as ``KeepTalkingPeerClient/signals``, has the user's other
+  devices and direct connections.
+
+### Sending — inside the SDK
+
+Sending is internal to the package; a host never sends. An operation reaches its signals
+through its scope:
+
+```swift
+kt.signals.actionCallActivities.send(.init(requestID: id, contextID: contextID, …, phase: .began))
+```
+
+State is changed in place, and the signal works out whether anything changed:
+
+```swift
+statuses.mutate { $0[contextID]?.onlineNodeIDs = presence.online }   // a batch signal: one entry
+state.mutate { $0.isAttached = true }                                // a state signal
+```
+
+Stored data has no send at all:
+
+```swift
+try await note.save(on: kt.database)     // identity.stored.sideNotes follows
+```
 
 ### Adding a signal
 
-One stored member on ``KeepTalkingClientSignals``; nothing else to wire, because the client's subscript forwards any key path on the box:
+Choose the kind by where the fact lives.
 
-```swift
-public let summaryRefreshes = KeepTalkingSignal<UUID>()
-```
+- **It happens.** Add a ``KeepTalkingSignal`` to ``KeepTalkingClientSignals``. Nothing
+  else to wire: the client forwards any key path on the box.
+- **It is held in memory.** Add a ``KeepTalkingStateSignal``, or a
+  ``KeepTalkingBatchSignal`` when readers want one entry each. The identity or the box
+  owns it; the component that changes it is given the handle.
+- **It is stored.** Add it to ``KeepTalkingStoredSignals``. A table is one line. A value
+  per conversation says which tables it watches, which keys a write touches and how to
+  read one.
 
-Two rules keep the flat namespace honest. A real member of ``KeepTalkingClient``
-always shadows a dynamic one, so never add a client *method* whose base name matches a
-signal. And link the symbol as ``KeepTalkingClientSignals/threadChanges``-style paths
-in documentation — the forwarded names are not symbols.
+Never add a signal that says a stored row changed, a counter that exists to make a view
+render again, or a copy of a signal's value in the host.
 
-When a component drives the signal, the box still owns it. Give the component the
-handle at init, with a default so it can be built alone in tests:
-
-```swift
-final class SummaryEngine {
-    let refreshes: KeepTalkingSignal<UUID>
-    init(refreshes: KeepTalkingSignal<UUID> = .init()) { self.refreshes = refreshes }
-    func regenerate(_ contextID: UUID) async { …; refreshes.send(contextID) }
-}
-
-// KeepTalkingClient.init, after the box exists:
-self.summaryEngine = SummaryEngine(refreshes: signals.summaryRefreshes)
-```
+A real member of ``KeepTalkingClient`` shadows a forwarded one, so never add a client
+*method* whose base name matches a signal. Link signals in documentation as
+``KeepTalkingClientSignals/envelopes``-style paths: the forwarded names are not symbols.
 
 ### Testing
 
-Signals deliver asynchronously, so a test records and waits for a count rather than
-asserting straight after the call. The package's `SignalRecorder` is the pattern:
+Events deliver asynchronously, so a test records and waits for a count. The package's
+`SignalRecorder` is the pattern:
 
 ```swift
-@Test("a side-note edit pings its context once")
-func sideNotePing() async throws {
-    let client = try makeTestClient()             // real box, fake transport
-    let pings = SignalRecorder<UUID>()
-    client.sideNoteChanges.observe { pings.record($0) }
-
-    try await KeepTalkingMessagingActuator.upsertSideNote(key: "venue", value: "Room 4", in: contextID)(client)
-
-    await pings.waitForCount(1)
-    #expect(pings.snapshot == [contextID])
-    await pings.settle()                          // "nothing more" needs the pump to drain
-    #expect(pings.snapshot.count == 1)
-}
+let invites = SignalRecorder<KeepTalkingPeerInviteReceived>()
+client.peerInvites.observe(invites.record)
+…
+await invites.waitForCount(1)
+await invites.settle()                   // "nothing more" needs the signal's task to drain
+#expect(invites.snapshot.count == 1)
 ```
 
-A driven component is tested without a client at all: its default init gives it a
-private signal, so `let engine = SummaryEngine()` followed by `engine.refreshes.observe`
-exercises the same path.
+State changes synchronously, so a test reads it straight after the call. A stored signal
+is read after `caughtUp()`:
 
-### What stays a closure
+```swift
+try await context.save(on: store.database)
+try await stored.contexts.caughtUp()
+#expect(stored.contexts[context.id] != nil)
+```
 
-Anything that *answers* rather than notifies. A signal is multicast and asynchronous;
-a decision needs exactly one responder and a return value. If a design wants `observe`
-to return something, it is a handler — see the request/response seams listed above.
+`withObservationTracking` checks who is woken:
 
-## Lifecycle
+```swift
+withObservationTracking { _ = stored.contexts[watched] } onChange: { woken.record(true) }
+try await other.save(on: store.database)
+try await stored.contexts.caughtUp()
+#expect(woken.snapshot.isEmpty)
+```
+
+## Conversations
 
 Whether a client is active is ``KeepTalkingClient/isActive``. How a conversation's room is
-doing and who is online in it are in ``KeepTalkingFollowedConversations/statuses``, a state
-signal covering every followed conversation, open or not;
-``KeepTalkingFollowedConversations/arrivals`` reports each member who comes online. There is
-no transport to restart from here: recovery belongs to the process-wide transport. See
+doing and who is online in it are in ``KeepTalkingIdentity/conversationStatuses``, a batch
+signal with an entry for every followed conversation, open or not;
+``KeepTalkingFollowedConversations/statuses`` is the same signal.
+``KeepTalkingFollowedConversations/arrivals`` reports each member who comes online. There
+is no transport to restart from here: recovery belongs to the process-wide transport. See
 <doc:Transport>.
-
-### executorRegistration
 
 ``KeepTalkingClientSignals/executorRegistration`` is a state signal of
 ``KeepTalkingExecutorRegistration`` reporting
-`KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()`: `registering(source:name:completed:total:)`
-before each granted local action, `finalizing` while the tool catalog is rebuilt,
-then `idle`.
+`KeepTalkingOrchestrationActuator.registerLocalActionsInExecutors()`:
+`registering(source:name:completed:total:)` before each granted local action,
+`finalizing` while the tool catalog is rebuilt, then `idle`.
 
-## Message flow
+## Messages
 
-### envelopes
+What a conversation holds is in its ``KeepTalkingMessageWindow``. The events beside it:
 
-``KeepTalkingClientSignals/envelopes`` is the widest signal: one `any KeepTalkingEnvelope`
-per event. It fires from three places — the tail of inbound envelope handling, after
-the SDK's own handlers ran and only when the envelope changed something locally; the
-local echo of an outgoing message and each of its attachments; and the re-publish of a
-continuation message whose state moved. Every payload is `Sendable`. Blob negotiation
-never appears here; its outcome is reported through
-``KeepTalkingClientSignals/blobAvailabilityChanges``.
+- ``KeepTalkingClientSignals/envelopes`` — one `any KeepTalkingEnvelope` per thing that
+  arrived or was sent: after the SDK's own handlers ran, and only when the envelope
+  changed something here; the echo of an outgoing message and each of its attachments;
+  and a continuation message whose state moved. Use it for what a message *causes* —
+  a notification, a sound — and not to refresh what is shown.
+- ``KeepTalkingClientSignals/messageDeletions`` — which messages a deletion took away
+  and which it kept, for clearing notifications and showing what was removed.
+- ``KeepTalkingClientSignals/contextSyncEvents`` — ``KeepTalkingContextSyncEvent`` values
+  (`started`, `messagesApplied`, `completed`, `failed`) correlated by `syncID`, for
+  showing that a sync is under way.
+- ``KeepTalkingClientSignals/blobAvailabilityChanges`` — a file became ready or went
+  missing. A window's ``KeepTalkingMessageWindow/blobRecords`` already follows the files
+  it shows; this is for pictures outside a chat.
 
-## Queues
+## Stored data
 
-What is waiting or running belongs to the identity, not to a client, and lives in the
-database. ``KeepTalkingQueues`` on ``KeepTalkingIdentity/queues`` has a state signal per
-table, republished after every change. The AI queue has a ``KeepTalkingAgentRunSnapshot``
-per prompt.
+``KeepTalkingStoredSignals`` has a table signal for nodes, contexts, threads, mappings,
+actions, grants, peer intents and side notes, and
+``KeepTalkingStoredSignals/threadBoundaries`` for each conversation's thread boundaries,
+read for the conversations that are asked for.
 
-## Action runs
+``KeepTalkingQueues``, on ``KeepTalkingIdentity/queues``, has the AI queue as a stored
+state signal: a ``KeepTalkingAgentRunSnapshot`` per prompt, following its table.
+``KeepTalkingQueues/turnCompletions`` is the event for a turn that finished.
 
-The action calls in use aren't a queue and never reach the database.
-``KeepTalkingActionRunPool`` on ``KeepTalkingIdentity/actionRuns`` holds a
-``KeepTalkingActionRun`` per call this device runs or waits for, until
-``KeepTalkingActionRunPool/keepsEnded`` after it ends.
-``KeepTalkingPeerSignals/ownedDeviceActionRuns`` has the same for the user's other devices.
-
-## Conversations without a client
-
-``KeepTalkingFollowedConversations`` has a box of its own,
-``KeepTalkingFollowedConversations/signals``, with the same signals for whatever arrives
-while a conversation has no client. Bind it once with the handlers you bind to clients.
-``KeepTalkingFollowedConversations/statuses`` says how every conversation is doing, and
-``KeepTalkingFollowedConversations/arrivals`` who just came online where.
-
-## Threads, mappings, and notes
-
-**Invalidation pings** carry little. ``KeepTalkingIdentity/mappingChanges`` says "that
-table moved" and expects the host to re-read — sent when threading names a thread and when a
-member shares an alias; ``KeepTalkingClientSignals/threadChanges``
-names the context whose threads changed, so a host re-reads that context's thread rows
-and boundaries and nothing else. The SDK does not diff Fluent models across a
-concurrency domain.
-
-**Scoped invalidations** narrow that to one context: ``KeepTalkingClientSignals/sideNoteChanges``
-and ``KeepTalkingClientSignals/semanticIndexReconciliations`` carry a context `UUID` — enough
-to know *which* re-read to do. The second asks the host to enqueue best-effort
-reconciliation of its derived semantic index; the persisted thread rows remain the
-source of truth.
+``KeepTalkingClientSignals/semanticIndexReconciliations`` is a request, not a change: it
+asks the host to bring its semantic index for a conversation up to date. The stored
+thread rows remain the source of truth.
 
 ## Action calls and grants
 
+The action calls in use never reach the database. ``KeepTalkingActionRunPool`` on
+``KeepTalkingIdentity/actionRuns`` holds a ``KeepTalkingActionRun`` per call this device
+runs or waits for, until ``KeepTalkingActionRunPool/keepsEnded`` after it ends.
+``KeepTalkingPeerSignals/ownedDeviceActionRuns`` has the same for the user's other devices.
+
 - ``KeepTalkingClientSignals/actionCallActivities`` — ``KeepTalkingActionCallActivity``
-  `began` / `ended(outcome)` pairs around every action call this node makes or serves.
-- ``KeepTalkingIdentity/grantCommits`` — one `[KeepTalkingGrantCommit]` batch per
-  committed grant mutation, after the database work returned, one commit per peer
-  whose access changed. Never emits when the mutation throws.
-- ``KeepTalkingClientSignals/peerInvites`` — a member of this context invited this
-  node to connect directly; accept it with ``KeepTalkingPeerClient/acceptInvite(_:in:)``.
-  The same call takes an invite that came by link or QR code.
-- ``KeepTalkingPeerSignals/invites`` — the invites this node has open, the people
-  waiting for it to confirm them, and the invites it accepted and is still connecting.
+  `began` and `ended(outcome)` pairs around every action call this node makes or serves.
+- ``KeepTalkingIdentity/grantCommits`` — one `[KeepTalkingGrantCommit]` per committed
+  grant mutation, one commit per peer whose access changed. Never sent when the mutation
+  throws.
+- ``KeepTalkingClientSignals/peerInvites`` — a member of this context invited this node
+  to connect directly; accept it with ``KeepTalkingPeerClient/acceptInvite(_:in:)``. The
+  same call takes an invite that came by link or QR code.
+- ``KeepTalkingPeerSignals/invites`` — the invites this node has open, the people waiting
+  for it to confirm them, and the invites it accepted and is still connecting.
 - ``KeepTalkingPeerSignals/inviteFailures`` — an accepted invite failed for good.
-
-## Transport and peers
-
-- ``KeepTalkingClientSignals/contextSyncEvents`` — ``KeepTalkingContextSyncEvent`` values
-  (`started`, `messagesApplied`, `completed`, `failed`) correlated by `syncID`.
-  `completed` says whether the sync changed anything; reload only if it did.
-- ``KeepTalkingClientSignals/blobAvailabilityChanges`` — a blob became ready, went missing,
-  or crossed a visible receive-progress step.
 
 ## Voice
 
 - ``KeepTalkingClientSignals/voiceTranscriptLines`` — every persisted transcript line, own
-  mic or a peer's, as the `Sendable` envelope payload.
-- ``KeepTalkingIdentity/voiceCallPresence`` — active call participants in every conversation,
-  open or not.
+  microphone or a peer's.
+- ``KeepTalkingIdentity/voiceCallPresence`` — who is in each conversation's call, as a
+  batch signal with an entry per conversation.
 
 ## Diagnostics
 
-### log
-
-``KeepTalkingClientSignals/log`` carries the diagnostic lines of the client's conversation,
-from the transport threads to the agent loops — thousands per second during a
-reconnect storm. It is an event signal, so subscribe before ``KeepTalkingFollowedConversations/activate(_:)``
-or early transport traces are lost. The skill and MCP managers serve every conversation, so
-they write to the `onLog` given to ``KeepTalkingIdentity`` instead.
+``KeepTalkingClientSignals/log`` carries the diagnostic lines of the client's
+conversation, from the transport threads to the agent loops — thousands a second during
+a reconnect storm. It is an event signal, so subscribe before
+``KeepTalkingFollowedConversations/activate(_:)`` or the early transport lines are lost.
+The skill and MCP managers serve every conversation, so they write to the `onLog` given
+to ``KeepTalkingIdentity`` instead.
 
 ## Topics
 
-### Primitives
+### Kinds of signal
 
-- ``KeepTalkingClientSignals``
 - ``KeepTalkingSignal``
 - ``KeepTalkingStateSignal``
+- ``KeepTalkingBatchSignal``
+- ``KeepTalkingDifferential``
+- ``KeepTalkingStored``
 - ``KeepTalkingObservable``
 - ``KeepTalkingSignalSubscription``
 
-### Lifecycle
+### Where they are
 
+- ``KeepTalkingClientSignals``
+- ``KeepTalkingPeerSignals``
+- ``KeepTalkingStoredSignals``
+
+### Conversations
+
+- ``KeepTalkingConversationStatus``
+- ``KeepTalkingConversationArrival``
 - ``KeepTalkingTransportStatus``
 - ``KeepTalkingClientSignals/executorRegistration``
 - ``KeepTalkingExecutorRegistration``
 
-### Message flow
+### Messages
 
+- ``KeepTalkingMessageWindow``
+- ``KeepTalkingMessageRange``
 - ``KeepTalkingClientSignals/envelopes``
+- ``KeepTalkingClientSignals/messageDeletions``
+- ``KeepTalkingClientSignals/contextSyncEvents``
+- ``KeepTalkingClientSignals/blobAvailabilityChanges``
+- ``KeepTalkingBlobAvailabilityChange``
 
-### Agent runs
+### Stored data
 
 - ``KeepTalkingQueues``
 - ``KeepTalkingAgentRunSnapshot``
 - ``KeepTalkingAgentTurnCompletion``
-- ``KeepTalkingActionRunPool``
-- ``KeepTalkingActionRun``
-
-### Threads, mappings, and notes
-
-- ``KeepTalkingClientSignals/threadChanges``
-- ``KeepTalkingIdentity/mappingChanges``
-- ``KeepTalkingClientSignals/sideNoteChanges``
+- ``KeepTalkingThreadBoundary``
 - ``KeepTalkingClientSignals/semanticIndexReconciliations``
 
 ### Action calls and grants
 
+- ``KeepTalkingActionRunPool``
+- ``KeepTalkingActionRun``
 - ``KeepTalkingClientSignals/actionCallActivities``
 - ``KeepTalkingIdentity/grantCommits``
 - ``KeepTalkingClientSignals/peerInvites``
 - ``KeepTalkingPeerInviteReceived``
-
-### Transport and peers
-
-- ``KeepTalkingClientSignals/contextSyncEvents``
-- ``KeepTalkingClientSignals/blobAvailabilityChanges``
-- ``KeepTalkingBlobAvailabilityChange``
 
 ### Voice
 

@@ -17,23 +17,33 @@ public enum KeepTalkingBlobStoreError: LocalizedError {
 public struct KeepTalkingBlobStore: Sendable {
     public let baseURL: URL
 
-    public init(baseURL: URL) {
+    /// The blobs that other databases keeping their files in `baseURL` still use.
+    /// Throws when that can't be told, and then no file may be deleted.
+    public let blobsHeldElsewhere: @Sendable () async throws -> Set<String>
+
+    public init(
+        baseURL: URL,
+        blobsHeldElsewhere: @escaping @Sendable () async throws -> Set<String> = { [] }
+    ) {
         self.baseURL = baseURL
+        self.blobsHeldElsewhere = blobsHeldElsewhere
     }
 
-    public static func makeDefault(for localStore: any KeepTalkingLocalStore)
-        -> KeepTalkingBlobStore
-    {
+    public static func makeDefault(
+        for localStore: any KeepTalkingLocalStore,
+        blobsHeldElsewhere: @escaping @Sendable () async throws -> Set<String> = { [] }
+    ) -> KeepTalkingBlobStore {
         if let modelStore = localStore as? KeepTalkingModelStore {
             return KeepTalkingBlobStore(
                 baseURL: modelStore.databaseURL
                     .deletingLastPathComponent()
-                    .appendingPathComponent("blobs", isDirectory: true)
+                    .appendingPathComponent("blobs", isDirectory: true),
+                blobsHeldElsewhere: blobsHeldElsewhere
             )
         }
 
         if let memoryStore = localStore as? KeepTalkingInMemoryStore {
-            return KeepTalkingBlobStore(baseURL: memoryStore.blobDirectory)
+            return KeepTalkingBlobStore(baseURL: memoryStore.blobDirectory, blobsHeldElsewhere: blobsHeldElsewhere)
         }
 
         return KeepTalkingBlobStore(
@@ -41,7 +51,8 @@ public struct KeepTalkingBlobStore: Sendable {
                 fileURLWithPath: NSTemporaryDirectory(),
                 isDirectory: true
             )
-            .appendingPathComponent("KeepTalking-Blobs", isDirectory: true)
+            .appendingPathComponent("KeepTalking-Blobs", isDirectory: true),
+            blobsHeldElsewhere: blobsHeldElsewhere
         )
     }
 
@@ -221,6 +232,14 @@ public struct KeepTalkingBlobStore: Sendable {
             }
         }
         try? removePartial(blobID: blobID)
+    }
+
+    /// Deletes the files of `blobs` that no other database uses. Keeps them all when that can't be told.
+    public func removeUnshared(_ blobs: [(blobID: String, relativePath: String?)]) async {
+        guard !blobs.isEmpty, let held = try? await blobsHeldElsewhere() else { return }
+        for blob in blobs where !held.contains(blob.blobID) {
+            try? remove(blobID: blob.blobID, relativePath: blob.relativePath)
+        }
     }
 
     /// Delete on-disk blob files that no record claims. A *ready* file (under

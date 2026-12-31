@@ -7,6 +7,8 @@ public enum KeepTalkingBlobAvailability: String, Codable, Sendable,
     case missing
     case partial
     case ready
+    /// Taken off this device on purpose. Sync leaves it alone until someone asks for it again.
+    case removed
 }
 
 public final class KeepTalkingBlobRecord: Model, @unchecked Sendable {

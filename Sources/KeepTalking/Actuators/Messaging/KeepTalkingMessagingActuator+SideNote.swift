@@ -190,11 +190,7 @@ extension KeepTalkingMessagingActuator {
             items: { try await allSideNoteDTOs(in: contextID)(kt) },
             cursor: { KeepTalkingSideNotePageKey($0) },
             digest: { KeepTalkingSideNoteDigest.digest(of: $0) },
-            merge: { notes in
-                if try await mergeSideNotes(notes, contextID: contextID)(kt) {
-                    await notifySideNotesChanged(contextID)(kt)
-                }
-            },
+            merge: { notes in _ = try await mergeSideNotes(notes, contextID: contextID)(kt) },
             send: { notes in
                 do {
                     try KeepTalkingTransferActuator.sendEnvelope(
@@ -282,14 +278,5 @@ extension KeepTalkingMessagingActuator {
         in contextID: UUID
     ) async {
         sideNoteSet(kt, in: contextID).publish([dto])
-        await notifySideNotesChanged(contextID)(kt)
-    }
-
-    @KeepTalkingOperation
-    private static func notifySideNotesChanged(
-        _ kt: any KeepTalkingReceivingContext,
-        _ contextID: UUID
-    ) async {
-        kt.signals.sideNoteChanges.send(contextID)
     }
 }

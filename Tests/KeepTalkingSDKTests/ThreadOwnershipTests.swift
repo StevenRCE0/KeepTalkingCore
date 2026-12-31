@@ -4,7 +4,7 @@ import Testing
 @testable import KeepTalkingSDK
 
 /// The thread controller's keyed ownership and the context-carrying
-/// `threadChanges` signal.
+/// thread rows.
 struct ThreadOwnershipTests {
     @Test("owningThread resolves by key and reports the narrowest thread")
     func owningThreadByKey() async throws {
@@ -42,30 +42,6 @@ struct ThreadOwnershipTests {
             #expect(
                 try await KeepTalkingMessagingActuator.setChitterChatter(
                     messageID: messages[0].id!, in: contextID, marked: true)(kt) == false)
-        }
-    }
-
-    @Test("thread changes carry the context they happened in")
-    func threadChangesCarryContext() async throws {
-        let (client, store, contextID, messages) = try await Self.fixture()
-        let thread = KeepTalkingThread(
-            context: KeepTalkingContext(id: contextID), startMessage: messages[0],
-            endMessage: nil, state: .contextMain
-        )
-        try await thread.save(on: store.database)
-        let changes = SignalRecorder<UUID>()
-        let subscription = client.threadChanges.observe { changes.record($0) }
-        defer { subscription.cancel() }
-
-        try await withKeepTalkingClient(client) { kt in
-            try await KeepTalkingMessagingActuator.toggleChitterChatter(messageID: messages[1].id!, in: thread.id!)(kt)
-            #expect(
-                try await KeepTalkingMessagingActuator.setChitterChatter(
-                    messageID: messages[2].id!, in: contextID, marked: true)(kt))
-            try await KeepTalkingMessagingActuator.archiveThread(thread.id!)(kt)
-            await changes.waitForCount(3)
-
-            #expect(changes.snapshot == [contextID, contextID, contextID])
         }
     }
 

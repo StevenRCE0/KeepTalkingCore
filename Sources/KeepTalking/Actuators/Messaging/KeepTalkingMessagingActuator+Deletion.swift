@@ -187,9 +187,6 @@ extension KeepTalkingMessagingActuator {
             blobStore: kt.blobStore
         )(kt.database)
 
-        if outcome.threadsChanged {
-            kt.signals.threadChanges.send(contextID)
-        }
         if !outcome.removedMessageIDs.isEmpty {
             kt.signals.semanticIndexReconciliations.send(contextID)
         }
@@ -214,7 +211,6 @@ extension KeepTalkingMessagingActuator {
         var keptMessageIDs: Set<UUID> = []
         var blobIDs: Set<String> = []
         var deletedThreadIDs: [UUID] = []
-        var threadsChanged = false
     }
 
     private static func removeMessages(
@@ -324,7 +320,6 @@ extension KeepTalkingMessagingActuator {
             thread.chitterChatter = strippedChitterChatter
             try await thread.save(on: db)
             kept.append(thread)
-            outcome.threadsChanged = true
         }
 
         for (thread, start) in emptied {
@@ -343,7 +338,6 @@ extension KeepTalkingMessagingActuator {
                 outcome.deletedThreadIDs.append(threadID)
             }
             try await thread.delete(on: db)
-            outcome.threadsChanged = true
         }
     }
 

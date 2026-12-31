@@ -90,3 +90,12 @@ public final class KeepTalkingThread: Model, @unchecked Sendable {
         self.semanticDocumentDigest = semanticDocumentDigest
     }
 }
+
+extension KeepTalkingThread: Equatable {
+    public static func == (lhs: KeepTalkingThread, rhs: KeepTalkingThread) -> Bool {
+        lhs.id == rhs.id && lhs.$context.id == rhs.$context.id && lhs.$startMessage.id == rhs.$startMessage.id
+            && lhs.$endMessage.id == rhs.$endMessage.id && lhs.state == rhs.state && lhs.summary == rhs.summary
+            && lhs.chitterChatter == rhs.chitterChatter && lhs.semanticDocumentDigest == rhs.semanticDocumentDigest
+            && lhs.createdAt == rhs.createdAt && lhs.updatedAt == rhs.updatedAt
+    }
+}

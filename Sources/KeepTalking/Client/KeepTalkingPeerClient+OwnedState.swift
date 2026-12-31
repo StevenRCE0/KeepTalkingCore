@@ -8,7 +8,7 @@ extension KeepTalkingPeerClient {
         state.withLockedValue { $0.ownedStates }
     }
 
-    func localStateChanged() {
+    public func localStateChanged() {
         let schedule = state.withLockedValue { state -> Bool in
             guard !state.stopped, !state.ownedStatePending else { return false }
             state.ownedStatePending = true

@@ -29,6 +29,8 @@ public final class KeepTalkingPeerSignals: Sendable {
     public let lifecycle = KeepTalkingStateSignal<KeepTalkingPeerLifecycle>(.init(state: .idle))
     public let onlinePeerNodeIDs = KeepTalkingStateSignal<Set<UUID>>([])
     public let ownedContextChanges = KeepTalkingSignal<KeepTalkingOwnedContextChange>()
+    /// Another of the user's devices changed a shared setting.
+    public let preferenceChanges = KeepTalkingSignal<Void>()
     public let connections = KeepTalkingSignal<KeepTalkingPeerConnection>()
     public let invites = KeepTalkingStateSignal<KeepTalkingPeerInviteState>(.empty)
     public let inviteFailures = KeepTalkingSignal<KeepTalkingPeerInviteFailure>()

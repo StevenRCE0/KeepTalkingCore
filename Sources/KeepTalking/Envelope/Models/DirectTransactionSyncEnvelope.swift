@@ -2,7 +2,7 @@ import Foundation
 
 public struct KeepTalkingDirectTransactionDigestResult: Codable, Sendable, Equatable {
     public let request: UUID
-    public let firstPage: [KeepTalkingDirectTransactionDTO]?
+    public let firstPage: KeepTalkingLenientList<KeepTalkingDirectTransactionDTO>?
     public let nextBefore: String?
 }
 
@@ -13,8 +13,16 @@ public struct KeepTalkingDirectTransactionPageRequest: Codable, Sendable, Equata
 
 public struct KeepTalkingDirectTransactionPageResult: Codable, Sendable, Equatable {
     public let request: UUID
-    public let items: [KeepTalkingDirectTransactionDTO]
+    public let page: KeepTalkingLenientList<KeepTalkingDirectTransactionDTO>
     public let nextBefore: String?
+
+    public var items: [KeepTalkingDirectTransactionDTO] { page.elements }
+
+    private enum CodingKeys: String, CodingKey {
+        case request
+        case page = "items"
+        case nextBefore
+    }
 }
 
 public enum KeepTalkingDirectTransactionSyncEnvelope: Codable, Sendable {
@@ -22,7 +30,7 @@ public enum KeepTalkingDirectTransactionSyncEnvelope: Codable, Sendable {
     case digestResult(KeepTalkingDirectTransactionDigestResult)
     case pageRequest(KeepTalkingDirectTransactionPageRequest)
     case pageResult(KeepTalkingDirectTransactionPageResult)
-    case push([KeepTalkingDirectTransactionDTO])
+    case push(KeepTalkingLenientList<KeepTalkingDirectTransactionDTO>)
 }
 
 extension KeepTalkingDirectTransactionSyncEnvelope: KeepTalkingEnvelope {

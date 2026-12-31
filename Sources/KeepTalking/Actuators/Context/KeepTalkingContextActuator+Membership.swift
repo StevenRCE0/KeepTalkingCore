@@ -113,23 +113,6 @@ extension KeepTalkingContextActuator {
         }
     }
 
-    @KeepTalkingOperation
-    private static func applyContextName(
-        _ database: any Database,
-        _ transaction: KeepTalkingDirectTransactionDTO
-    ) async throws -> Bool {
-        guard case .contextName(let contextID, let name) = transaction.body else { return false }
-        return try await database.transaction { db in
-            guard try await KeepTalkingContext.find(contextID, on: db) != nil,
-                let row = try await currentRow(db, transaction.body),
-                row.version == transaction.version
-            else { return false }
-            try await KeepTalkingNodesActuator.setAlias(name, for: .context(contextID))(db)
-            try await markApplied(db, row)
-            return true
-        }
-    }
-
     private static func deleteContextData(_ database: any Database, _ contextID: UUID) async throws {
         try await KeepTalkingVoiceTranscriptLine.query(on: database)
             .filter(\.$contextID == contextID)

@@ -12,7 +12,15 @@ extension KeepTalkingPeerClient {
     }
 
     func approvalAsked(_ ask: KeepTalkingApprovalAsk) {
-        spawn { await $0.pushToOwners(.actionAuthorisation, kind: .action, sealing: ask, as: Self.askPurpose) }
+        spawn { client in
+            await client.pushToOwners(
+                .actionAuthorisation,
+                kind: .action,
+                sealing: ask,
+                as: Self.askPurpose,
+                where: { $0.ownDeviceNotifications?.receivesApprovals ?? true }
+            )
+        }
     }
 
     func approvalSettled(_ settlement: KeepTalkingApprovalSettlement) {
@@ -35,17 +43,20 @@ extension KeepTalkingPeerClient {
 
     static let askPurpose = "push-wake-approval"
     static let settlePurpose = "push-wake-approval-settle"
+    static let preferencesPurpose = "push-wake-preferences"
 
-    private func pushToOwners(
+    func pushToOwners(
         _ purpose: KeepTalkingPushWakePurpose,
         kind: KeepTalkingPushWakeKind,
         sealing payload: some Encodable & Sendable,
-        as sealPurpose: String
+        as sealPurpose: String,
+        where include: @Sendable (KeepTalkingOwnedDeviceState) -> Bool = { _ in true }
     ) async {
         let targets = state.withLockedValue { state in
             state.ownedStates.compactMap { nodeID, owned -> (UUID, KeepTalkingPushWakeHandle)? in
                 guard
                     state.relationships[nodeID] == .owner,
+                    include(owned),
                     let handle = owned.deviceWakeHandles?.first(where: { $0.purpose == purpose })
                 else { return nil }
                 return (nodeID, handle)

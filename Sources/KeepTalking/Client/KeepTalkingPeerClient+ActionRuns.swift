@@ -56,21 +56,17 @@ extension KeepTalkingPeerClient {
         guard admitted else { return }
         signals.ownedDeviceActionRuns.mutate { runs in
             let reported = incoming.executions.filter { $0.use.targetNodeID == nodeID }
-            guard (runs[nodeID] ?? []) != reported else { return ((), false) }
             runs[nodeID] = reported.isEmpty ? nil : reported
-            return ((), true)
         }
     }
 
     /// A device that's gone can't say its running calls ended.
     func dropActionRuns(exceptFrom online: Set<UUID>) {
         signals.ownedDeviceActionRuns.mutate { runs in
-            let before = runs
-            for device in before.keys where !online.contains(device) {
-                let ended = before[device]?.compactMap { $0.state == .finished ? $0 : $0.previous } ?? []
+            for device in runs.keys where !online.contains(device) {
+                let ended = runs[device]?.compactMap { $0.state == .finished ? $0 : $0.previous } ?? []
                 runs[device] = ended.isEmpty ? nil : ended
             }
-            return ((), runs != before)
         }
     }
 }

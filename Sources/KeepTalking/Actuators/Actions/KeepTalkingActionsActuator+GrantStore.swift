@@ -70,7 +70,7 @@ extension KeepTalkingActionsActuator {
                     case .all:
                         return .contexts([approvingContext])
                     case .contexts(let originalContexts):
-                        guard !originalContexts.contains(approvingContext) else {
+                        guard !originalContexts.contains(where: { $0.id == approvingContext.id }) else {
                             return .contexts(originalContexts)
                         }
                         return .contexts(originalContexts + [approvingContext])

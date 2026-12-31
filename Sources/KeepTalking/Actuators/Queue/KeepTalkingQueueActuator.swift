@@ -10,7 +10,7 @@ public enum KeepTalkingQueueActuator {
         _ entry: KeepTalkingAIQueueEntry
     ) async throws {
         try await entry.create(on: kt.database)
-        await kt.queues.ai.refresh()
+        try? await kt.queues.ai.caughtUp()
     }
 
     /// Moves the row to `state` if it's still in one of `states`, and returns
@@ -43,7 +43,7 @@ public enum KeepTalkingQueueActuator {
             try await entry.save(on: db)
             return entry
         }
-        if moved != nil { await kt.queues.ai.refresh() }
+        if moved != nil { try? await kt.queues.ai.caughtUp() }
         return moved
     }
 
@@ -63,7 +63,7 @@ public enum KeepTalkingQueueActuator {
             change(entry)
             try await entry.save(on: db)
         }
-        await kt.queues.ai.refresh()
+        try? await kt.queues.ai.caughtUp()
     }
 
     /// Deletes the row and returns it; nil when it's already gone.
@@ -82,7 +82,7 @@ public enum KeepTalkingQueueActuator {
             try await entry.delete(on: db)
             return entry
         }
-        if finished != nil { await kt.queues.ai.refresh() }
+        if finished != nil { try? await kt.queues.ai.caughtUp() }
         return finished
     }
 
@@ -97,6 +97,6 @@ public enum KeepTalkingQueueActuator {
             .set(\.$state, to: .waiting)
             .set(\.$updatedAt, to: Date())
             .update()
-        await kt.queues.ai.refresh()
+        try? await kt.queues.ai.caughtUp()
     }
 }

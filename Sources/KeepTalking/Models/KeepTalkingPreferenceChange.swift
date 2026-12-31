@@ -1,0 +1,41 @@
+import Foundation
+
+/// One synced change to the user's preferences. Without a scope it applies everywhere.
+public struct KeepTalkingPreferenceChange: Codable, Sendable, Hashable {
+    public enum Setting: Codable, Sendable, Hashable {
+        /// Nil follows the wider setting.
+        case notificationLevel(KeepTalkingNotificationLevel?)
+        case notificationsMuted(Bool)
+
+        var name: String {
+            switch self {
+                case .notificationLevel: "notification-level"
+                case .notificationsMuted: "notifications-muted"
+            }
+        }
+    }
+
+    public enum Scope: Codable, Sendable, Hashable {
+        case context(UUID)
+        case node(UUID)
+
+        var path: String {
+            switch self {
+                case .context(let contextID): "context/\(contextID.uuidString.lowercased())"
+                case .node(let nodeID): "node/\(nodeID.uuidString.lowercased())"
+            }
+        }
+    }
+
+    public let setting: Setting
+    public let scope: Scope?
+
+    public init(_ setting: Setting, for scope: Scope? = nil) {
+        self.setting = setting
+        self.scope = scope
+    }
+
+    var subject: String {
+        [scope?.path, "preference", setting.name].compactMap(\.self).joined(separator: "/")
+    }
+}

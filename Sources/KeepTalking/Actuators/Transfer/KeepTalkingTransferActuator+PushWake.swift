@@ -14,7 +14,7 @@ extension KeepTalkingTransferActuator {
         carriesAttachments: Bool
     ) async {
         guard let wakeService = kt.wakeService, let contextID = context.id else { return }
-        let handles = await contextWakeHandles(kt, for: context)
+        let handles = await contextWakeHandles(kt, for: context, forMessageFrom: message.sender)
         guard
             !handles.isEmpty,
             let envelopes = await contextWakeEnvelopes(
@@ -165,7 +165,8 @@ extension KeepTalkingTransferActuator {
 
     private static func contextWakeHandles(
         _ kt: KeepTalkingClient,
-        for context: KeepTalkingContext
+        for context: KeepTalkingContext,
+        forMessageFrom sender: KeepTalkingContextMessage.Sender? = nil
     ) async -> [(nodeID: UUID, handle: KeepTalkingPushWakeHandle)] {
         let relations =
             (try? await KeepTalkingNodeRelation.query(on: kt.database)
@@ -176,6 +177,12 @@ extension KeepTalkingTransferActuator {
         for relation in relations where relation.relationship.isTrustedOrOwner {
             let nodeID = relation.$to.id
             guard nodeID != kt.config.node else { continue }
+            if relation.relationship == .owner, let sender {
+                let ownDevices =
+                    (try? await KeepTalkingPreferences.find(nodeID, on: kt.database))?.notifications?.ownDevices
+                    ?? KeepTalkingOwnDeviceNotifications()
+                guard ownDevices.receives(sender) else { continue }
+            }
             guard
                 let remoteNode = try? await KeepTalkingNode.query(on: kt.database)
                     .filter(\.$id, .equal, nodeID)
@@ -384,6 +391,23 @@ extension KeepTalkingTransferActuator {
         guard settlement.hostNodeID == envelope.senderNodeID else { throw KeepTalkingClientError.notAuthorized }
 
         return settlement
+    }
+
+    @KeepTalkingOperation
+    private static func decryptPushedPreferences(
+        _ database: any Database,
+        _ envelope: KeepTalkingAsymmetricCipherEnvelope,
+        localNodeID: UUID,
+        keychain: any KeepTalkingKeychainStore
+    ) async throws -> [KeepTalkingDirectTransactionDTO] {
+        try await openSealedPush(
+            database,
+            KeepTalkingLenientList<KeepTalkingDirectTransactionDTO>.self,
+            envelope,
+            purpose: "push-wake-preferences",
+            localNodeID: localNodeID,
+            keychain: keychain
+        ).elements
     }
 
     private static func openSealedPush<Payload: Decodable & Sendable>(

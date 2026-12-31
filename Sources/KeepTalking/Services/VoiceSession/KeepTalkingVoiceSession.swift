@@ -150,7 +150,7 @@ public final class KeepTalkingVoiceSession: Sendable {
             return (true, State(isRunning: true, peers: Self.snapshotPeers(from: state.peerEntries)))
         }
         guard started else { return }
-        state.send(ifChanged: snapshot)
+        state.send(snapshot)
         emitLog("starting voice session context=\(config.contextID.uuidString.prefix(8))")
         broadcastStarted()
         startHeartbeat()
@@ -171,7 +171,7 @@ public final class KeepTalkingVoiceSession: Sendable {
         if outcome.wasRunning {
             broadcastEnded()
         }
-        state.send(ifChanged: State(isRunning: false, peers: []))
+        state.send(State(isRunning: false, peers: []))
         emitPeersChanged()
         emitLog("stopped")
     }
@@ -359,7 +359,7 @@ public final class KeepTalkingVoiceSession: Sendable {
             let currentPeers = Self.snapshotPeers(from: state.peerEntries, now: now)
             return State(isRunning: state.isRunning, peers: currentPeers)
         }
-        state.send(ifChanged: snapshot)
+        state.send(snapshot)
     }
 
     // MARK: - Frame crypto

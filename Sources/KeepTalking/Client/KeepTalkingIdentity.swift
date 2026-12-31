@@ -10,9 +10,10 @@ public final class KeepTalkingIdentity: Sendable {
     public let keychain: any KeepTalkingKeychainStore
     public let blobStore: KeepTalkingBlobStore
     public let queues: KeepTalkingQueues
+    public let stored: KeepTalkingStoredSignals
     public let actionRuns = KeepTalkingActionRunPool()
+    public let conversationStatuses = KeepTalkingBatchSignal<UUID, KeepTalkingConversationStatus>()
     public let grantCommits = KeepTalkingSignal<[KeepTalkingGrantCommit]>()
-    public let mappingChanges = KeepTalkingSignal<Void>()
     /// Why this device's shared state changed, for whoever tells others.
     public let localNodeChanges = KeepTalkingSignal<String>()
     let threadWorkspaces: KeepTalkingThreadWorkspaceManager
@@ -44,14 +45,16 @@ public final class KeepTalkingIdentity: Sendable {
         stdioTransportLauncher: (any MCPStdioTransportLaunching)? = DefaultMCPStdioTransportLauncher.current,
         skillScriptExecutor: (any SkillScriptExecuting)? = DefaultSkillScriptExecutor.current,
         primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
+        blobsHeldElsewhere: @escaping @Sendable () async throws -> Set<String> = { [] },
         onLog: (@Sendable (String) -> Void)? = nil
     ) {
         let keychain = KeepTalkingCachedKeychainStore(keychain)
         self.node = node
         self.localStore = localStore
         self.keychain = keychain
-        blobStore = KeepTalkingBlobStore.makeDefault(for: localStore)
+        blobStore = KeepTalkingBlobStore.makeDefault(for: localStore, blobsHeldElsewhere: blobsHeldElsewhere)
         queues = KeepTalkingQueues(localStore: localStore)
+        stored = KeepTalkingStoredSignals(store: localStore)
         threadWorkspaces = KeepTalkingThreadWorkspaceManager.makeDefault(for: localStore)
         makeRuntime = {
             KeepTalkingActionRuntime(
@@ -128,6 +131,7 @@ extension KeepTalkingIdentity {
         databaseURL: URL,
         keychain: any KeepTalkingKeychainStore,
         primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
+        blobsHeldElsewhere: @escaping @Sendable () async throws -> Set<String> = { [] },
         onLog: (@Sendable (String) -> Void)? = nil
     ) async throws -> KeepTalkingIdentity {
         let path = databaseURL.standardizedFileURL
@@ -140,6 +144,7 @@ extension KeepTalkingIdentity {
                     localStore: try await KeepTalkingModelStore.make(databaseURL: path),
                     keychain: keychain,
                     primitiveRegistry: primitiveRegistry,
+                    blobsHeldElsewhere: blobsHeldElsewhere,
                     onLog: onLog
                 )
                 openIdentities.withLockedValue { $0[path] = Slot(identity: identity) }

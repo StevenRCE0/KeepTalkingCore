@@ -30,6 +30,47 @@ struct PushWakeTests {
         }
     }
 
+    @Test("the user's own devices default to no message or agent-reply pushes, and follow each device's own choice")
+    func ownDevicesSkipped() async throws {
+        let fixture = try await ContextWakeFixture.make(relationship: .owner)
+        let typed = KeepTalkingContextMessage.Sender.node(node: fixture.localNodeID)
+        let agent = KeepTalkingContextMessage.Sender.autonomous(name: "ai", node: fixture.localNodeID)
+
+        // Default is approvals only, so neither typed messages nor agent replies push to another owned device.
+        await fixture.wake(from: typed)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.isEmpty)
+
+        // Changing the sender's own-device setting does not change what gets pushed to the other device.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: true, agentReplies: true),
+            for: fixture.localNodeID
+        )(fixture.store.database)
+        await fixture.wake(from: typed)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.isEmpty)
+
+        // Enabling messages on the recipient owned device pushes typed messages only.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: true, agentReplies: false),
+            for: fixture.remoteNodeID
+        )(fixture.store.database)
+        await fixture.wake(from: typed)
+        #expect(await fixture.wake.sent.count == 1)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.count == 1)
+
+        // Enabling agent replies on the recipient owned device pushes agent replies too.
+        try await KeepTalkingPreferenceActuator.setOwnDeviceNotifications(
+            .init(messages: false, agentReplies: true),
+            for: fixture.remoteNodeID
+        )(fixture.store.database)
+        await fixture.wake(from: typed)
+        #expect(await fixture.wake.sent.count == 1)
+        await fixture.wake(from: agent)
+        #expect(await fixture.wake.sent.count == 2)
+    }
+
     @Test("a message that fits rides the push whole, and the receiver stores it once")
     func fittingMessageRidesThePushWhole() async throws {
         let fixture = try await ContextWakeFixture.make()
@@ -445,7 +486,7 @@ private struct ContextWakeFixture {
     let wake: FakeWakeServer
     let sealedHandle = Data("sealed-handle".utf8)
 
-    static func make() async throws -> ContextWakeFixture {
+    static func make(relationship: KeepTalkingRelationship = .trusted) async throws -> ContextWakeFixture {
         let localNodeID = UUID()
         let remoteNodeID = UUID()
         let contextID = UUID()
@@ -468,7 +509,7 @@ private struct ContextWakeFixture {
         try await KeepTalkingNodeRelation(
             from: localNode,
             to: remoteNode,
-            relationship: .trusted
+            relationship: relationship
         ).save(on: store.database)
 
         let wake = FakeWakeServer()
@@ -488,6 +529,16 @@ private struct ContextWakeFixture {
             client: client,
             wake: wake
         )
+    }
+
+    func wake(from sender: KeepTalkingContextMessage.Sender) async {
+        await withKeepTalkingClient(client) { kt in
+            await KeepTalkingTransferActuator.sendContextWakeNotificationsIfNeeded(
+                for: context,
+                message: KeepTalkingContextMessage(context: context, sender: sender, content: "Done"),
+                carriesAttachments: false
+            )(kt)
+        }
     }
 
     func sentContextEnvelopes() async throws -> [KeepTalkingPushWakeContextEnvelope] {
