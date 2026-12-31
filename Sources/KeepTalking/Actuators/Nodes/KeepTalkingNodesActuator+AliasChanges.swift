@@ -26,26 +26,37 @@ extension KeepTalkingNodesActuator {
         }
     }
 
-    /// Takes in a change from another of the user's devices. False when this device doesn't know what it is about yet.
+    /// Takes in a change from another of the user's devices. A person this device hasn't met is added as seen. False
+    /// when it doesn't have the conversation yet.
     @KeepTalkingOperation
     private static func applyAliasChange(
         _ database: any Database,
         _ change: KeepTalkingAliasChange,
+        to nodeID: UUID,
         blobStore: KeepTalkingBlobStore?
     ) async throws -> Bool {
         if let scope = change.scopeContextID, try await KeepTalkingContext.find(scope, on: database) == nil {
             return false
         }
-        let isKnown =
-            switch change.target {
-                case .node(let id): try await KeepTalkingNode.find(id, on: database) != nil
-                case .context(let id): try await KeepTalkingContext.find(id, on: database) != nil
-                case .thread, .action: false
-            }
-        guard isKnown else { return false }
+        switch change.target {
+            case .node(let id):
+                if !change.isEmpty { try await addSeen(database, id, by: nodeID) }
+            case .context(let id):
+                guard try await KeepTalkingContext.find(id, on: database) != nil else { return false }
+            case .thread, .action:
+                return false
+        }
         try await store(database, change, blobStore: blobStore)
         try await reviewAdoptedSuggestion(for: change.target, scopeContextID: change.scopeContextID)(database)
         return true
+    }
+
+    private static func addSeen(_ database: any Database, _ id: UUID, by nodeID: UUID) async throws {
+        guard try await KeepTalkingNode.find(id, on: database) == nil else { return }
+        try await KeepTalkingNode.findOrCreate(nodeID, on: database)
+        // Only another device has met them, so they must not look online here.
+        try await KeepTalkingNode(id: id, lastSeenAt: .distantPast).create(on: database)
+        try await KeepTalkingNodeRelation.firstOrCreate(from: nodeID, to: id, initial: .seen, on: database)
     }
 
     /// Records the aliases that nothing has shared yet, as older than any change.

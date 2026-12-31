@@ -83,8 +83,8 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         var deviceWakeHandles: [KeepTalkingPushWakeHandle] = []
         var actionRunsSubscription: KeepTalkingSignalSubscription?
         var actionRunsPending = false
-        var aliasTargetsSubscription: KeepTalkingSignalSubscription?
-        var aliasTargetsPending = false
+        var aliasContextsSubscription: KeepTalkingSignalSubscription?
+        var aliasContextsPending = false
         var sharedActionRuns: [KeepTalkingActionRun] = []
         var actionRunRevisions: [UUID: UInt64] = [:]
         var peerReloads: UInt64 = 0
@@ -191,9 +191,9 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         state.withLockedValue { state in
             defer {
                 state.actionRunsSubscription = nil
-                state.aliasTargetsSubscription = nil
+                state.aliasContextsSubscription = nil
             }
-            return [state.actionRunsSubscription, state.aliasTargetsSubscription]
+            return [state.actionRunsSubscription, state.aliasContextsSubscription]
         }.forEach { $0?.cancel() }
         runtime.actionCallCoordinator.failAllPending(error: KeepTalkingPeerClientError.stopped)
         transactionDigestResults.close(error: KeepTalkingPeerClientError.stopped)
