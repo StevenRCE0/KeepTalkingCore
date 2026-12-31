@@ -11,21 +11,9 @@ public enum KeepTalkingKVServiceError: Error {
     case invalidStoredValue
 }
 
-public struct KeepTalkingPairPublicKeyRecord: Sendable {
-    public let sourceNodeID: UUID
-    public let trustedNodeID: UUID
-    public let publicKey: String
-
-    public init(sourceNodeID: UUID, trustedNodeID: UUID, publicKey: String) {
-        self.sourceNodeID = sourceNodeID
-        self.trustedNodeID = trustedNodeID
-        self.publicKey = publicKey
-    }
-}
-
 public struct KeepTalkingOwnedNodeRegistry: Sendable {
     public let nodeIDs: [UUID]
-    public let pairPublicKeys: [KeepTalkingPairPublicKeyRecord]
+    public let publicKeys: [UUID: String]
 }
 
 public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
@@ -35,6 +23,8 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
 
         enum Prefix: String {
             case node = "ktNode-"
+            case publicKey = "ktKey-"
+            /// What builds before `ktKey-` wrote for each pair of devices.
             case pair = "ktPair-"
         }
     }
@@ -65,17 +55,14 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
     private struct KVDocument: Sendable {
         var ktOwnedNodes: [String]
         var nodeRecords: [String: NodeMetadata]
-        var pairPublicKeys: [String: String]
         var stored: [String: String] = [:]
 
         init(
             ktOwnedNodes: [String] = [],
-            nodeRecords: [String: NodeMetadata] = [:],
-            pairPublicKeys: [String: String] = [:]
+            nodeRecords: [String: NodeMetadata] = [:]
         ) {
             self.ktOwnedNodes = ktOwnedNodes
             self.nodeRecords = nodeRecords
-            self.pairPublicKeys = pairPublicKeys
         }
     }
 
@@ -140,11 +127,11 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         try await saveOwnedNodes(document)
 
         try await deleteValue(forKey: nodeRecordKey(nodeID: nodeID))
-        for key in document.pairPublicKeys.keys.sorted() {
-            guard let pair = parsePairPublicKey(key) else { continue }
-            if pair.nodeID == nodeID || pair.trustedNodeID == nodeID {
-                try await deleteValue(forKey: key)
-            }
+        for key in document.stored.keys.sorted()
+        where key == publicKeyKey(nodeID: nodeID)
+            || (key.hasPrefix(KVDocumentKey.Prefix.pair.rawValue) && key.contains(nodeID))
+        {
+            try await deleteValue(forKey: key)
         }
     }
 
@@ -156,40 +143,17 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
 
         return KeepTalkingOwnedNodeRegistry(
             nodeIDs: document.ktOwnedNodes.compactMap { UUID(uuidString: $0) },
-            pairPublicKeys: document.pairPublicKeys.compactMap { key, publicKey in
-                guard
-                    let pair = parsePairPublicKey(key),
-                    let sourceNodeID = UUID(uuidString: pair.nodeID),
-                    let trustedNodeID = UUID(uuidString: pair.trustedNodeID)
-                else {
-                    return nil
-                }
-
-                return KeepTalkingPairPublicKeyRecord(
-                    sourceNodeID: sourceNodeID,
-                    trustedNodeID: trustedNodeID,
-                    publicKey: publicKey
-                )
-            }
-            .sorted {
-                if $0.sourceNodeID == $1.sourceNodeID {
-                    return $0.trustedNodeID.uuidString < $1.trustedNodeID.uuidString
-                }
-                return $0.sourceNodeID.uuidString < $1.sourceNodeID.uuidString
+            publicKeys: document.stored.reduce(into: [:]) { publicKeys, item in
+                let prefix = KVDocumentKey.Prefix.publicKey.rawValue
+                guard item.key.hasPrefix(prefix), let node = UUID(uuidString: String(item.key.dropFirst(prefix.count)))
+                else { return }
+                publicKeys[node] = item.value
             }
         )
     }
 
-    public func storePairPublicKey(_ publicKey: String, from node: UUID, to trustedNode: UUID) async throws {
-        guard let publicKey = normalizedName(publicKey) else {
-            throw KeepTalkingKVServiceError.invalidStoredValue
-        }
-        let key = pairPublicKey(
-            nodeID: normalizedNodeID(node.uuidString),
-            trustedNodeID: normalizedNodeID(trustedNode.uuidString)
-        )
-        guard digests.withLockedValue({ $0[key] }) != Self.digest(of: publicKey) else { return }
-        try await upsertValue(publicKey, forKey: key)
+    public func storePublicKey(_ publicKey: String, of node: UUID) async throws {
+        try await upsertValue(publicKey, forKey: publicKeyKey(nodeID: normalizedNodeID(node.uuidString)))
     }
 
     public func changesOwnedNodes(_ change: KeepTalkingPassKVSocket.Changed) -> Bool {
@@ -206,7 +170,7 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
     }
 
     private static func isOwnedNodeKey(_ key: String) -> Bool {
-        key == KVDocumentKey.ownedNodes || key.hasPrefix(KVDocumentKey.Prefix.pair.rawValue)
+        key == KVDocumentKey.ownedNodes || key.hasPrefix(KVDocumentKey.Prefix.publicKey.rawValue)
     }
 
     @discardableResult
@@ -301,33 +265,12 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         return normalized
     }
 
-    private func normalizePairPublicKeys(
-        _ pairPublicKeys: [String: String]
-    ) -> [String: String] {
-        var normalized: [String: String] = [:]
-        for (key, publicKey) in pairPublicKeys {
-            guard
-                let publicKey = normalizedName(publicKey),
-                let pair = parsePairPublicKey(key)
-            else {
-                continue
-            }
-            normalized[
-                pairPublicKey(
-                    nodeID: pair.nodeID,
-                    trustedNodeID: pair.trustedNodeID
-                )
-            ] = publicKey
-        }
-        return normalized
-    }
-
     private func nodeRecordKey(nodeID: String) -> String {
         "\(KVDocumentKey.Prefix.node.rawValue)\(nodeID)"
     }
 
-    private func pairPublicKey(nodeID: String, trustedNodeID: String) -> String {
-        "\(KVDocumentKey.Prefix.pair.rawValue)\(nodeID):\(trustedNodeID)"
+    private func publicKeyKey(nodeID: String) -> String {
+        "\(KVDocumentKey.Prefix.publicKey.rawValue)\(nodeID)"
     }
 
     private func nodeIDFromNodeRecordKey(_ key: String) -> String? {
@@ -339,29 +282,6 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
         )
         let nodeID = normalizedNodeID(rawID)
         return nodeID.isEmpty ? nil : nodeID
-    }
-
-    private func parsePairPublicKey(
-        _ key: String
-    ) -> (nodeID: String, trustedNodeID: String)? {
-        guard key.hasPrefix(KVDocumentKey.Prefix.pair.rawValue) else {
-            return nil
-        }
-        let rawPair = String(
-            key.dropFirst(KVDocumentKey.Prefix.pair.rawValue.count)
-        )
-        let parts = rawPair.split(
-            separator: ":",
-            maxSplits: 1,
-            omittingEmptySubsequences: false
-        )
-        guard parts.count == 2 else { return nil }
-        let nodeID = normalizedNodeID(String(parts[0]))
-        let trustedNodeID = normalizedNodeID(String(parts[1]))
-        guard !nodeID.isEmpty, !trustedNodeID.isEmpty else {
-            return nil
-        }
-        return (nodeID, trustedNodeID)
     }
 
     private func makeKVCollectionURL() -> URL {
@@ -418,21 +338,11 @@ public final class KeepTalkingPassKVService: KeepTalkingKVService, Sendable {
                 } catch {
                     throw KeepTalkingKVServiceError.invalidStoredValue
                 }
-                continue
-            }
-
-            if item.key.hasPrefix(KVDocumentKey.Prefix.pair.rawValue),
-                let publicKey = normalizedName(item.value)
-            {
-                document.pairPublicKeys[item.key] = publicKey
             }
         }
 
         document.ktOwnedNodes = normalizeOwnedNodes(document.ktOwnedNodes)
         document.nodeRecords = normalizeNodeRecords(document.nodeRecords)
-        document.pairPublicKeys = normalizePairPublicKeys(
-            document.pairPublicKeys
-        )
         return document
     }
 

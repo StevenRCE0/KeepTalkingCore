@@ -51,44 +51,6 @@ public enum KeepTalkingNodesActuator {
         return try await kvService.loadNodeIDs()
     }
 
-    /// Marks a remote node as trusted or owned and returns the local public key for that relation.
-    @discardableResult
-    @KeepTalkingOperation(.public)
-    private static func trust(
-        _ kt: any KeepTalkingActionContext,
-        node targetNodeID: UUID,
-        own: Bool = false
-    ) async throws -> String {
-        let localNode = try await getCurrentNodeInstance()(kt)
-        let publicKey = try await KeepTalkingNodesActuator.trust(
-            node: targetNodeID,
-            own: own,
-            localNode: localNode,
-            keychain: kt.keychain
-        )(kt.database)
-        await KeepTalkingOrchestrationActuator.invalidateActionToolCatalog(
-            contextID: nil,
-            reason: "trust_node target=\(targetNodeID.uuidString.lowercased())"
-        )(kt)
-
-        return publicKey
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func adoptPeerKey(
-        _ kt: any KeepTalkingActionContext,
-        node sourceNodeID: UUID,
-        publicKey: String,
-        overwrite: Bool = false
-    ) async throws {
-        try await KeepTalkingNodesActuator.adoptPeerKey(
-            node: sourceNodeID,
-            publicKey: publicKey,
-            localNodeID: kt.node,
-            overwrite: overwrite
-        )(kt.database)
-    }
-
     // MARK: - Group Chat Secrets
 
     /// Returns the symmetric key for a context, creating one if needed.

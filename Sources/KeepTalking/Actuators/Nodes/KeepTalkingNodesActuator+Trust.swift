@@ -29,38 +29,6 @@ extension KeepTalkingNodesActuator {
 }
 
 extension KeepTalkingNodesActuator {
-    /// Marks a remote node as trusted or owned and returns the local public key for that relation.
-    @discardableResult
-    @KeepTalkingOperation(.public)
-    private static func trust(
-        _ database: any Database,
-        node targetNodeID: UUID,
-        own: Bool = false,
-        localNode: KeepTalkingNode,
-        keychain: any KeepTalkingKeychainStore
-    ) async throws -> String {
-        let localNodeID = try localNode.requireID()
-
-        try await KeepTalkingNode.findOrCreate(targetNodeID, on: database)
-
-        let requested: KeepTalkingRelationship = own ? .owner : .trusted
-        let relation = try await KeepTalkingNodeRelation.firstOrCreate(
-            from: localNodeID,
-            to: targetNodeID,
-            initial: requested,
-            on: database
-        )
-        if relation.relationship < requested {
-            relation.relationship = requested
-            try await relation.save(on: database)
-        }
-
-        return try await ensureOutgoingIdentityKeypair(
-            for: relation,
-            keychain: keychain
-        )(database).publicKey
-    }
-
     @KeepTalkingOperation
     private static func ensureOutgoingIdentityKeypair(
         _ database: any Database,
@@ -103,87 +71,6 @@ extension KeepTalkingNodesActuator {
             value: Data(privateKey.rawRepresentation)
         )
         return keypair
-    }
-
-    /// Records a remote node's public key on its relation to this node.
-    @KeepTalkingOperation(.public)
-    private static func adoptPeerKey(
-        _ database: any Database,
-        node sourceNodeID: UUID,
-        publicKey: String,
-        localNodeID: UUID,
-        overwrite: Bool = false
-    ) async throws {
-        let trimmedPublicKey = publicKey.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard !trimmedPublicKey.isEmpty else {
-            throw KeepTalkingKVServiceError.invalidStoredValue
-        }
-        guard
-            let publicKeyData = Data(base64Encoded: trimmedPublicKey),
-            (try? Curve25519.KeyAgreement.PublicKey(
-                rawRepresentation: publicKeyData
-            )) != nil
-        else {
-            throw KeepTalkingKVServiceError.invalidStoredValue
-        }
-        guard sourceNodeID != localNodeID else {
-            return
-        }
-
-        let (relation, existingIdentityKey) = try await identityKey(
-            for: sourceNodeID,
-            localNodeID: localNodeID
-        )(database)
-        guard let relation else {
-            throw KeepTalkingClientError.missingRelation
-        }
-
-        if !overwrite && existingIdentityKey != nil {
-            return
-        }
-        if overwrite {
-            let existingKeys = try await relation.$identityKeys.get(on: database)
-            for key in existingKeys {
-                try await key.delete(on: database)
-            }
-        }
-
-        let identityKey = try KeepTalkingNodeIdentityKey(
-            relation: relation,
-            publicKey: trimmedPublicKey
-        )
-        try await identityKey.save(on: database)
-    }
-
-    @KeepTalkingOperation(.public)
-    private static func identityKey(
-        _ database: any Database,
-        for sourceNodeID: UUID,
-        localNodeID: UUID
-    ) async throws -> (
-        relation: KeepTalkingNodeRelation?,
-        identityKey: KeepTalkingNodeIdentityKey?
-    ) {
-        guard try await KeepTalkingNode.find(localNodeID, on: database) != nil else {
-            throw KeepTalkingClientError.missingNode
-        }
-
-        try await KeepTalkingNode.findOrCreate(sourceNodeID, on: database)
-        let relation = try await KeepTalkingNodeRelation.firstOrCreate(
-            from: sourceNodeID,
-            to: localNodeID,
-            initial: .seen,
-            on: database
-        )
-
-        guard relation.id != nil else {
-            return (nil, nil)
-        }
-
-        let existingKeys = try await relation.$identityKeys.get(on: database)
-        return (relation, existingKeys.first)
     }
 
     @KeepTalkingOperation(.public)

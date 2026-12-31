@@ -44,18 +44,19 @@ struct SealedCallParametersCrossNodeTests {
     /// Wires a full bidirectional trust + public-key exchange between two peers,
     /// exactly as a real handshake would leave both stores.
     private static func handshake(_ a: Peer, _ b: Peer) async throws {
-        let aPub = try await KeepTalkingNodesActuator.trust(
-            node: b.id, localNode: a.node, keychain: a.keychain
-        )(a.store.database)
-        let bPub = try await KeepTalkingNodesActuator.trust(
-            node: a.id, localNode: b.node, keychain: b.keychain
-        )(b.store.database)
-        try await KeepTalkingNodesActuator.adoptPeerKey(
-            node: b.id, publicKey: bPub, localNodeID: a.id, overwrite: true
-        )(a.store.database)
-        try await KeepTalkingNodesActuator.adoptPeerKey(
-            node: a.id, publicKey: aPub, localNodeID: b.id, overwrite: true
-        )(b.store.database)
+        let (aKey, bKey) = (Curve25519.KeyAgreement.PrivateKey(), Curve25519.KeyAgreement.PrivateKey())
+        try await connect(a, to: b.id, own: aKey, theirs: bKey)
+        try await connect(b, to: a.id, own: bKey, theirs: aKey)
+    }
+
+    private static func connect(
+        _ peer: Peer, to other: UUID,
+        own: Curve25519.KeyAgreement.PrivateKey, theirs: Curve25519.KeyAgreement.PrivateKey
+    ) async throws {
+        try await KeepTalkingNodesActuator.connectPeer(
+            node: other, localPrivateKey: own, remotePublicKey: theirs.publicKey.rawRepresentation,
+            localNodeID: peer.id, keychain: peer.keychain
+        )(peer.store.database)
     }
 
     @Test("a call's parameters seal for the host and reopen on the host node")
@@ -109,18 +110,16 @@ struct SealedCallParametersCrossNodeTests {
             id: hostID, contextID: contextID, knownNodeIDs: [callerID]
         )
 
-        // Caller trusts host; host learns the caller's public key.
-        let callerPub = try await KeepTalkingNodesActuator.trust(
-            node: hostID, localNode: caller.node, keychain: caller.keychain
-        )(caller.store.database)
-        try await KeepTalkingNodesActuator.adoptPeerKey(
-            node: callerID, publicKey: callerPub, localNodeID: hostID,
-            overwrite: true
-        )(host.store.database)
+        let callerKey = Curve25519.KeyAgreement.PrivateKey()
+        let incoming = try KeepTalkingNodeRelation(from: caller.node, to: host.node, relationship: .seen)
+        try await incoming.save(on: host.store.database)
+        try await KeepTalkingNodeIdentityKey(
+            relation: incoming, publicKey: callerKey.publicKey.rawRepresentation.base64EncodedString()
+        ).save(on: host.store.database)
 
         // The host stands up TWO (host→caller) relations, each with its own key,
         // with explicit, well-separated creation times so "newest" is deterministic.
-        func mintHostRelation(createdAt: Date) async throws -> String {
+        func mintHostRelation(createdAt: Date) async throws -> Curve25519.KeyAgreement.PrivateKey {
             let relation = try KeepTalkingNodeRelation(
                 from: host.node, to: caller.node, relationship: .trusted
             )
@@ -135,16 +134,13 @@ struct SealedCallParametersCrossNodeTests {
             try await key.save(on: host.store.database)
             key.createdAt = createdAt
             try await key.save(on: host.store.database)
-            return pub
+            return priv
         }
-        let hostPubOld = try await mintHostRelation(createdAt: Date(timeIntervalSince1970: 1000))
+        let hostKeyOld = try await mintHostRelation(createdAt: Date(timeIntervalSince1970: 1000))
         _ = try await mintHostRelation(createdAt: Date(timeIntervalSince1970: 2000))
 
         // The caller only knows the host's OLDER public key, so it seals against it.
-        try await KeepTalkingNodesActuator.adoptPeerKey(
-            node: hostID, publicKey: hostPubOld, localNodeID: callerID,
-            overwrite: true
-        )(caller.store.database)
+        try await Self.connect(caller, to: hostID, own: callerKey, theirs: hostKeyOld)
 
         let parameters = ["query": "weather in tokyo"]
         try await withKeepTalkingClient(caller.client) { kt in

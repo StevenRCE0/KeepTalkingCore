@@ -9,6 +9,7 @@ extension KeepTalkingNodesActuator {
         node peerID: UUID,
         localPrivateKey: Curve25519.KeyAgreement.PrivateKey,
         remotePublicKey: Data,
+        as relationship: KeepTalkingRelationship = .trusted,
         localNodeID: UUID,
         keychain: any KeepTalkingKeychainStore
     ) async throws {
@@ -16,9 +17,9 @@ extension KeepTalkingNodesActuator {
         let outgoingID = try await database.transaction { db -> UUID in
             try await KeepTalkingNode.findOrCreate(localNodeID, on: db)
             try await KeepTalkingNode.findOrCreate(peerID, on: db)
-            let outgoing = try await trustedRelation(from: localNodeID, to: peerID, on: db)
+            let outgoing = try await relation(from: localNodeID, to: peerID, atLeast: relationship, on: db)
             try await replaceIdentityKey(of: outgoing, with: Data(localPrivateKey.publicKey.rawRepresentation), on: db)
-            let incoming = try await trustedRelation(from: peerID, to: localNodeID, on: db)
+            let incoming = try await relation(from: peerID, to: localNodeID, atLeast: .trusted, on: db)
             try await replaceIdentityKey(of: incoming, with: remotePublicKey, on: db)
             return try outgoing.requireID()
         }
@@ -28,19 +29,20 @@ extension KeepTalkingNodesActuator {
         )
     }
 
-    private static func trustedRelation(
+    private static func relation(
         from fromID: UUID,
         to toID: UUID,
+        atLeast relationship: KeepTalkingRelationship,
         on database: any Database
     ) async throws -> KeepTalkingNodeRelation {
         let relation = try await KeepTalkingNodeRelation.firstOrCreate(
             from: fromID,
             to: toID,
-            initial: .trusted,
+            initial: relationship,
             on: database
         )
-        if relation.relationship == .seen {
-            relation.relationship = .trusted
+        if relation.relationship < relationship {
+            relation.relationship = relationship
             try await relation.save(on: database)
         }
         return relation

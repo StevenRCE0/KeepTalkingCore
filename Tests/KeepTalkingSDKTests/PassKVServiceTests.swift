@@ -9,7 +9,7 @@ import FoundationNetworking
 
 @Suite(.serialized)
 struct PassKVServiceTests {
-    @Test("deregister removes node and stale pair keys from PassKeyValue")
+    @Test("deregister removes a node with its key and the pair keys of older builds")
     func deregisterNodeIDRemovesOwnedNodeAndStaleKeys() async throws {
         let node = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
         let other = "00000000-0000-0000-0000-000000000002"
@@ -20,6 +20,8 @@ struct PassKVServiceTests {
         await recorder.setListResponse([
             ["key": "ktOwnedNodes", "value": "[\"\(nodeID)\",\"\(other)\"]"],
             ["key": "ktNode-\(nodeID)", "value": #"{"name":"node","purposes":[]}"#],
+            ["key": "ktKey-\(nodeID)", "value": "node-key"],
+            ["key": "ktKey-\(other)", "value": "other-key"],
             ["key": "ktPair-\(nodeID):\(other)", "value": "node-to-other"],
             ["key": "ktPair-\(other):\(nodeID)", "value": "other-to-node"],
             ["key": "ktPair-\(other):\(third)", "value": "other-to-third"],
@@ -37,12 +39,13 @@ struct PassKVServiceTests {
         try await service.deregisterNodeID(node)
 
         let requests = await recorder.requests
-        #expect(requests.map(\.method) == ["GET", "POST", "DELETE", "DELETE", "DELETE"])
+        #expect(requests.map(\.method) == ["GET", "POST", "DELETE", "DELETE", "DELETE", "DELETE"])
         #expect(
             requests.map(\.path) == [
                 "/api/kv",
                 "/api/kv/ktOwnedNodes",
                 "/api/kv/ktNode-\(nodeID)",
+                "/api/kv/ktKey-\(nodeID)",
                 "/api/kv/ktPair-\(nodeID):\(other)",
                 "/api/kv/ktPair-\(other):\(nodeID)",
             ])
@@ -54,7 +57,6 @@ struct PassKVServiceTests {
         let (service, recorder) = try await Self.service(listing: Self.syncedAccount)
         try await service.storeNodeMetadata(nodeID: Self.node, name: "node", purposes: [])
         _ = try await service.loadOwnedNodeRegistry()
-        try await service.storePairPublicKey("node-to-other", from: try Self.id(Self.node), to: try Self.id(Self.other))
         let sent = await recorder.requests.map { "\($0.method) \($0.path)" }
         #expect(sent == ["GET /api/kv", "GET /api/kv"])
     }
@@ -63,14 +65,14 @@ struct PassKVServiceTests {
     func changedKeysAreWritten() async throws {
         let (service, recorder) = try await Self.service(listing: Self.syncedAccount)
         _ = try await service.loadOwnedNodeRegistry()
-        try await service.storePairPublicKey("rotated", from: try Self.id(Self.node), to: try Self.id(Self.other))
+        try await service.storePublicKey("rotated", of: try Self.id(Self.node))
         try await service.storeNodeMetadata(nodeID: Self.third, name: "third", purposes: [])
 
         let requests = await recorder.requests
         #expect(requests.map(\.method) == ["GET", "POST", "GET", "POST", "POST"])
         #expect(
             requests.map(\.path) == [
-                "/api/kv", "/api/kv/ktPair-\(Self.node):\(Self.other)",
+                "/api/kv", "/api/kv/ktKey-\(Self.node)",
                 "/api/kv", "/api/kv/ktOwnedNodes", "/api/kv/ktNode-\(Self.third)",
             ])
         #expect(requests[3].storedOwnedNodes == [Self.node, Self.other, Self.third])
@@ -89,7 +91,7 @@ struct PassKVServiceTests {
         #expect(sent == ["GET /api/kv", "GET /api/kv"])
     }
 
-    @Test("the registry is one read of the roster and the pair keys")
+    @Test("the registry is one read of the roster and each device's key")
     func registryIsOneRead() async throws {
         let (service, recorder) = try await Self.service(listing: Self.syncedAccount)
         let node = try Self.id(Self.node)
@@ -97,34 +99,17 @@ struct PassKVServiceTests {
         let registry = try await service.loadOwnedNodeRegistry()
 
         #expect(registry.nodeIDs == [node, other])
-        #expect(registry.pairPublicKeys.map(\.publicKey) == ["node-to-other", "other-to-node"])
-        #expect(registry.pairPublicKeys.map(\.sourceNodeID) == [node, other])
-        #expect(registry.pairPublicKeys.map(\.trustedNodeID) == [other, node])
+        #expect(registry.publicKeys == [node: "node-key", other: "other-key"])
         let sent = await recorder.requests.map { "\($0.method) \($0.path)" }
         #expect(sent == ["GET /api/kv"])
-    }
-
-    @Test("publishing a pair key writes that key alone, and only when it differs")
-    func pairKeyAlone() async throws {
-        let (service, recorder) = try await Self.service(listing: Self.syncedAccount)
-        let node = try Self.id(Self.node)
-        let other = try Self.id(Self.other)
-        _ = try await service.loadOwnedNodeRegistry()
-
-        try await service.storePairPublicKey("other-to-node", from: other, to: node)
-        try await service.storePairPublicKey("rotated", from: node, to: other)
-        try await service.storePairPublicKey("rotated", from: node, to: other)
-
-        let sent = await recorder.requests.map { "\($0.method) \($0.path)" }
-        #expect(sent == ["GET /api/kv", "POST /api/kv/ktPair-\(Self.node):\(Self.other)"])
     }
 
     @Test("an announced change is news unless this device read or wrote that value")
     func announcedChanges() async throws {
         let (service, _) = try await Self.service(listing: Self.syncedAccount)
         let roster = "[\"\(Self.node)\",\"\(Self.other)\"]"
-        let outgoing = "ktPair-\(Self.node):\(Self.other)"
-        let incoming = "ktPair-\(Self.other):\(Self.node)"
+        let own = "ktKey-\(Self.node)"
+        let others = "ktKey-\(Self.other)"
         func change(
             _ key: String, _ value: String?, namespace: String = "shared"
         ) -> KeepTalkingPassKVSocket.Changed {
@@ -137,22 +122,21 @@ struct PassKVServiceTests {
         #expect(!service.changesOwnedNodes(change("ktOwnedNodes", roster)))
         #expect(service.changesOwnedNodes(change("ktOwnedNodes", "[\"\(Self.other)\"]")))
         #expect(service.changesOwnedNodes(change("ktOwnedNodes", nil)))
-        #expect(!service.changesOwnedNodes(change(incoming, "other-to-node")))
-        #expect(service.changesOwnedNodes(change(incoming, "rotated")))
-        #expect(service.changesOwnedNodes(change(incoming, nil)))
-        #expect(!service.changesOwnedNodes(change("ktPair-\(Self.third):\(Self.node)", nil)))
+        #expect(!service.changesOwnedNodes(change(others, "other-key")))
+        #expect(service.changesOwnedNodes(change(others, "rotated")))
+        #expect(service.changesOwnedNodes(change(others, nil)))
+        #expect(!service.changesOwnedNodes(change("ktKey-\(Self.third)", nil)))
         #expect(!service.changesOwnedNodes(change("ktNode-\(Self.node)", "renamed")))
         #expect(!service.changesOwnedNodes(change("ktOwnedNodes", "[]", namespace: "https://service.example")))
 
         let node = try Self.id(Self.node)
-        try await service.storePairPublicKey("rotated", from: node, to: try Self.id(Self.other))
-        #expect(!service.changesOwnedNodes(change(outgoing, "rotated")))
-        #expect(service.changesOwnedNodes(change(outgoing, "node-to-other")))
+        try await service.storePublicKey("rotated", of: node)
+        #expect(!service.changesOwnedNodes(change(own, "rotated")))
+        #expect(service.changesOwnedNodes(change(own, "node-key")))
 
         try await service.deregisterNodeID(node)
         #expect(!service.changesOwnedNodes(change("ktOwnedNodes", "[\"\(Self.other)\"]")))
-        #expect(!service.changesOwnedNodes(change(outgoing, nil)))
-        #expect(!service.changesOwnedNodes(change(incoming, nil)))
+        #expect(!service.changesOwnedNodes(change(own, nil)))
     }
 
     @Test("a digest is the unpadded base64url SHA-256 of the value")
@@ -192,8 +176,8 @@ struct PassKVServiceTests {
         ["key": "ktOwnedNodes", "value": "[\"\(node)\",\"\(other)\"]"],
         ["key": "ktNode-\(node)", "value": #"{"name":"node","purposes":[]}"#],
         ["key": "ktNode-\(other)", "value": #"{"name":"other","purposes":[]}"#],
-        ["key": "ktPair-\(node):\(other)", "value": "node-to-other"],
-        ["key": "ktPair-\(other):\(node)", "value": "other-to-node"],
+        ["key": "ktKey-\(node)", "value": "node-key"],
+        ["key": "ktKey-\(other)", "value": "other-key"],
     ]
 
     private static func service(listing: [[String: String]]) async throws
