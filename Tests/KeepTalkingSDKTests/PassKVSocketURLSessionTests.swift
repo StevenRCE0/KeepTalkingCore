@@ -38,7 +38,12 @@ struct PassKVSocketURLSessionTests {
         var received = service.received.makeAsyncIterator()
         try await stream.send(#"{"payload":"online"}"#)
         #expect(await received.next() == #"{"payload":"online"}"#)
+
+        // URLSession can leave a pong unread while nothing waits to receive.
+        async let next = stream.receive()
         try await stream.ping()
+        service.push("after the pong")
+        #expect(try await next == "after the pong")
     }
 
     @Test("a close says why", arguments: [4000, 4001, 1008])
