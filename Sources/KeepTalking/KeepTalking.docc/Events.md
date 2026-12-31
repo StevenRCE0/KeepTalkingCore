@@ -98,26 +98,31 @@ a deletion cascades into is read whole.
 
 ### Message windows
 
-A conversation's messages are a stored signal with a parameter: the range it shows.
-``KeepTalkingStoredSignals/messages(in:scope:docking:pageSize:maxLoaded:)`` makes a
-``KeepTalkingMessageWindow``. Its ``KeepTalkingMessageWindow/range`` is state too, and
-paging moves it:
+A conversation's messages are a stored signal with a parameter: what to show.
+``KeepTalkingStoredSignals/messages(in:scope:pageSize:maxLoaded:)`` makes a
+``KeepTalkingMessageWindow``, and ``KeepTalkingMessageWindow/show(_:)`` sets its focus: the
+latest rows, the oldest, or a page on either side of one row. The range follows the focus.
 
 ```swift
 let window = identity.stored.messages(in: contextID)
-try await window.showFirstPage()         // the range moves onto the newest page
+try await window.show(.latest)           // the range moves onto the newest page
 
 window.messages.current                  // the rows inside the range, in order
 window.messages[messageID]               // one row
-window.edges.current.hasOlder            // whether the conversation has rows before the range
+window.position.current.hasOlder         // whether the conversation has rows before the range
 
-try await window.extend(.older)          // the lower bound moves back a page; only that page is read
+try await window.show(.around(rowID))    // reads only the rows that are missing around this one
 ```
 
+One request is one batch: the rows that came in and the ones dropped from the far end.
+Rows already here are kept when the new range touches them, and replaced when it doesn't.
+``KeepTalkingMessageWindow/position`` changes after the rows do, so its `focus` says which
+request they answer. A view asks for the rows around where the reader is, and needs to ask
+again only once that answer is here.
+
 A write to a message, to one of its attachments or to their files reaches the rows
-inside the range. A row outside it is ignored. When the window would hold more than it
-may, the far edge moves in. ``KeepTalkingMessageWindow/blobRecords`` has the files of the
-attachments in the window, and `scope` limits a window to one thread.
+inside the range. A row outside it is ignored. ``KeepTalkingMessageWindow/blobRecords`` has
+the files of the attachments in the window, and `scope` limits a window to one thread.
 
 ## The delivery contract
 

@@ -314,21 +314,27 @@ struct AIQueueTests {
         await fixture.shutdown()
     }
 
-    @Test("a plain message waits behind a running prompt and isn't shown as a run")
-    func messagesWaitTheirTurn() async throws {
+    @Test("plain messages go out while a prompt runs or waits, in the order they were sent")
+    func messagesDoNotWaitForPrompts() async throws {
         let fixture = try await Fixture()
         await fixture.start()
         try await fixture.ask("first")
-        try await fixture.ask("hello", kind: .message)
+        try await fixture.ask("second")
         #expect(try await eventually { await fixture.model.started == ["first"] })
-        #expect(fixture.runs.count == 1)
-        #expect(try await fixture.count("ask hello") == 0)
-        await fixture.model.release("first")
-        #expect(try await eventually { try await fixture.count("ask hello") == 1 })
+        for index in 0..<4 { try await fixture.ask("hello \(index)", kind: .message) }
         #expect(
             try await eventually {
-                try await KeepTalkingAIQueueEntry.query(on: fixture.identity.database).count() == 0
+                try await KeepTalkingAIQueueEntry.query(on: fixture.identity.database).count() == 2
             })
+        let sent = try await KeepTalkingContextMessage.query(on: fixture.identity.database)
+            .sort(\.$timestamp).all().map(\.content).filter { $0.contains("hello") }
+        #expect(sent == (0..<4).map { "ask hello \($0)" })
+        #expect(fixture.runs.map(\.state) == [.running, .queued])
+        #expect(await fixture.model.started == ["first"])
+
+        await fixture.model.release("first")
+        #expect(try await eventually { await fixture.model.started.contains("second") })
+        await fixture.model.release("second")
         await fixture.shutdown()
     }
 

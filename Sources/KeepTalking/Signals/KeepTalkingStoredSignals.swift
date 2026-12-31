@@ -66,11 +66,10 @@ public final class KeepTalkingStoredSignals: Sendable {
     public func messages(
         in contextID: UUID,
         scope: KeepTalkingMessageRange = .all,
-        docking: KeepTalkingMessageWindow.Docking = .bottom,
         pageSize: Int = 50,
         maxLoaded: Int = 200
     ) -> KeepTalkingMessageWindow {
         KeepTalkingMessageWindow(
-            contextID: contextID, scope: scope, docking: docking, pageSize: pageSize, maxLoaded: maxLoaded, in: store)
+            contextID: contextID, scope: scope, pageSize: pageSize, maxLoaded: maxLoaded, in: store)
     }
 }

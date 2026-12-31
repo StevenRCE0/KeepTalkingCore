@@ -35,11 +35,12 @@ public enum KeepTalkingAIQueueEvent: Sendable {
     case finished(Result<String, any Error>)
 }
 
-/// Runs the AI queue: one row at a time per conversation, oldest first. Only
+/// Runs the AI queue: one prompt and one plain message at a time per conversation, oldest first. Only
 /// running tasks live here; everything else is in the rows.
 actor KeepTalkingAIQueueRunner {
     private struct Run {
         let contextID: UUID
+        let line: Line
         let agentTurnID: UUID
         let task: Task<String, any Error>
         var isCancelledByPerson = false
@@ -48,8 +49,19 @@ actor KeepTalkingAIQueueRunner {
     private var host: KeepTalkingAIQueueHost?
     private var isPaused = false
     private var hasRecovered = false
-    /// The row holding each conversation's turn. A parked row gives it up.
-    private var turns: [UUID: UUID] = [:]
+    /// Prompts take turns in their conversation, and so do plain messages, but neither waits for the other.
+    private struct Line: Hashable {
+        let contextID: UUID
+        let isMessages: Bool
+
+        init(_ row: KeepTalkingAIQueueEntry) {
+            contextID = row.$context.id
+            isMessages = row.kind == .message
+        }
+    }
+
+    /// The row whose turn it is in each line. A parked row gives it up.
+    private var turns: [Line: UUID] = [:]
     private var runs: [UUID: Run] = [:]
     private var observers: [UUID: [AsyncStream<KeepTalkingAIQueueEvent>.Continuation]] = [:]
 
@@ -84,8 +96,8 @@ actor KeepTalkingAIQueueRunner {
                 .sort(\.$createdAt, .ascending)
                 .all()) ?? []
         for row in rows {
-            guard let id = row.id, runs[id] == nil, turns[row.$context.id] == nil else { continue }
-            turns[row.$context.id] = id
+            guard let id = row.id, runs[id] == nil, turns[Line(row)] == nil else { continue }
+            turns[Line(row)] = id
             Task { await begin(id, row, kt) }
         }
     }
@@ -96,7 +108,7 @@ actor KeepTalkingAIQueueRunner {
         let contextID = row.$context.id
         await host?.waitUntilActive()
         guard let host, !isPaused else {
-            await endTurn(of: id, in: contextID, kt)
+            await endTurn(of: id, in: Line(row), kt)
 
             return
         }
@@ -110,14 +122,14 @@ actor KeepTalkingAIQueueRunner {
 
             return try await Self.execute(entry, host: host, kt)
         }
-        runs[id] = Run(contextID: contextID, agentTurnID: row.agentTurnID, task: task)
+        runs[id] = Run(contextID: contextID, line: Line(row), agentTurnID: row.agentTurnID, task: task)
         await settle(id, await task.result, kt)
         await host.messagesChanged(contextID)
     }
 
     private func settle(_ id: UUID, _ result: Result<String, any Error>, _ kt: any KeepTalkingOperationContext) async {
         guard let run = runs.removeValue(forKey: id) else { return }
-        let holdsTurn = turns[run.contextID] == id
+        let holdsTurn = turns[run.line] == id
         var runsAgain = false
         switch result {
             case .success:
@@ -135,7 +147,7 @@ actor KeepTalkingAIQueueRunner {
                 ) { $0.errorMessage = message }(kt)
         }
         if !runsAgain { publishFinished(result, for: id) }
-        if holdsTurn { turns[run.contextID] = nil }
+        if holdsTurn { turns[run.line] = nil }
         await startWaiting(in: kt)
     }
 
@@ -146,8 +158,8 @@ actor KeepTalkingAIQueueRunner {
         for attachment in entry.attachments { try? FileManager.default.removeItem(atPath: attachment.path) }
     }
 
-    private func endTurn(of id: UUID, in contextID: UUID, _ kt: any KeepTalkingOperationContext) async {
-        if turns[contextID] == id { turns[contextID] = nil }
+    private func endTurn(of id: UUID, in line: Line, _ kt: any KeepTalkingOperationContext) async {
+        if turns[line] == id { turns[line] = nil }
         await startWaiting(in: kt)
     }
 
@@ -176,7 +188,7 @@ actor KeepTalkingAIQueueRunner {
         _ = try? await KeepTalkingQueueActuator.move(
             id, from: [.running], to: .parked)(kt)
         publish(.parked(suspension), for: id)
-        await endTurn(of: id, in: run.contextID, kt)
+        await endTurn(of: id, in: run.line, kt)
     }
 
     func resume(agentTurnID: UUID, in kt: any KeepTalkingOperationContext) async {
