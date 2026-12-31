@@ -1257,8 +1257,16 @@ struct PeerClientTests {
         )
         let card = try #require(cardID)
 
+        let posted = try #require(try await KeepTalkingContextMessage.find(card, on: bob.store.database))
+        let replica = KeepTalkingContextMessage(
+            id: card, context: KeepTalkingContext(id: contextID), sender: posted.sender, content: posted.content,
+            type: posted.type)
+        try await replica.create(on: alice.store.database)
         let parameters = try await alice.client.approvalParameters(card: card, contextID: contextID, on: bob.id)
         #expect(parameters["url"] == "https://example.com")
+        #expect(
+            try await KeepTalkingCallParameters.find(card, on: alice.store.database)?.parameters == parameters)
+        #expect(try await KeepTalkingCallParameters.find(card, on: bob.store.database)?.parameters == parameters)
 
         try await alice.client.mutate(
             .answerApproval(card: card, contextID: contextID, answer: .approveStep), on: bob.id)

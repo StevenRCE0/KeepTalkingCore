@@ -285,6 +285,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
             RetireQueueInterimMigration(),
             AddContextSyncRevisionMigration(),
             CreateKeepTalkingPreferencesMigration(),
+            CreateKeepTalkingCallParametersMigration(),
             to: databaseID
         )
     }
