@@ -16,8 +16,12 @@ extension KeepTalkingPeerClient {
     }
 
     public func approvalParameters(card: UUID, contextID: UUID, on hostNodeID: UUID) async throws -> [String: String] {
-        try await askPersistently(hostNodeID) { .approvalParameters(id: $0, card: card, contextID: contextID) }
+        let parameters =
+            try await askPersistently(hostNodeID) { .approvalParameters(id: $0, card: card, contextID: contextID) }
             .parameters ?? [:]
+        await KeepTalkingActionsActuator.keepCallParameters(parameters, for: card)(identity)
+
+        return parameters
     }
 
     @discardableResult

@@ -50,6 +50,7 @@ extension KeepTalkingActionsActuator {
             parameters: displayStrings(from: request.call.arguments)
         )
         try await card.save(on: kt.database)
+        await keepCallParameters(displayStrings(from: request.call.arguments), for: cardID)(kt)
         kt.actionRuns.follow(card)
 
         kt.signals.envelopes.send(card)

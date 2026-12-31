@@ -1,3 +1,4 @@
+import FluentKit
 import Foundation
 import MCP
 
@@ -92,8 +93,37 @@ extension KeepTalkingActionsActuator {
         return try? JSONDecoder().decode([String: String].self, from: payload)
     }
 
+    /// What a card asks about, if this device may read it. Opened once, then read from this device's own copy.
     @KeepTalkingOperation(.public)
     private static func continuationCallParameters(
+        _ kt: any KeepTalkingReceivingContext,
+        for message: KeepTalkingContextMessage
+    ) async -> [String: String]? {
+        guard case .agentTurnContinuation = message.type, let messageID = message.id else { return nil }
+        if let kept = try? await KeepTalkingCallParameters.find(messageID, on: kt.database) {
+            return kept.parameters
+        }
+        guard let parameters = await openContinuationCallParameters(kt, for: message) else { return nil }
+        await keepCallParameters(parameters, for: messageID)(kt)
+
+        return parameters
+    }
+
+    @KeepTalkingOperation
+    private static func keepCallParameters(
+        _ kt: any KeepTalkingOperationContext,
+        _ parameters: [String: String],
+        for messageID: UUID
+    ) async {
+        // Fails when the message is gone, and its arguments should be too.
+        _ = try? await KeepTalkingCallParameters.firstOrCreate(
+            on: kt.database,
+            matching: { $0.filter(\.$id == messageID) },
+            create: { KeepTalkingCallParameters(messageID: messageID, parameters: parameters) }
+        )
+    }
+
+    private static func openContinuationCallParameters(
         _ kt: any KeepTalkingReceivingContext,
         for message: KeepTalkingContextMessage
     ) async -> [String: String]? {
@@ -105,10 +135,9 @@ extension KeepTalkingActionsActuator {
         else {
             return nil
         }
-        if let requestID = UUID(uuidString: toolCallID),
-            let live = kt.actionCallCoordinator.approval(requestID: requestID)?.parameters
-        {
-            return live.isEmpty ? nil : live
+        let requestID = UUID(uuidString: toolCallID)
+        if let requestID, let live = kt.actionCallCoordinator.approval(requestID: requestID)?.parameters {
+            return live
         }
 
         let envelope = KeepTalkingAsymmetricCipherEnvelope(
@@ -127,14 +156,11 @@ extension KeepTalkingActionsActuator {
                 from: payload
             )
         else {
-            return nil
+            // The caller can't open a host's card, but it made the call.
+            return kt.actionRuns.runs.current.first { $0.call.id == requestID }?.call.parameters
         }
 
-        let parameters = KeepTalkingActionsActuator.displayStrings(
-            from: request.call.arguments
-        )
-
-        return parameters.isEmpty ? nil : parameters
+        return KeepTalkingActionsActuator.displayStrings(from: request.call.arguments)
     }
 
     private static func openAsymmetricPayloadFromEitherEnd(
