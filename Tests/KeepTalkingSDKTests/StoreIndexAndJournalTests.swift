@@ -74,14 +74,14 @@ struct StoreIndexAndJournalTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "state.sqlite")
 
-        let first = try await KeepTalkingModelStore.make(databaseURL: url, journal: .wal)
+        let first = try await KeepTalkingModelStore.make(databaseURL: url, role: .owner, journal: .wal)
         #expect(try await first.journalMode() == "wal")
         // Migrating again is a no-op, journal included.
         try await first.migrate()
         #expect(try await first.journalMode() == "wal")
         await first.shutdown()
 
-        let reopened = try await KeepTalkingModelStore.make(databaseURL: url, journal: .unchanged)
+        let reopened = try await KeepTalkingModelStore.make(databaseURL: url, role: .owner, journal: .unchanged)
         #expect(try await reopened.journalMode() == "wal")
         await reopened.shutdown()
     }
@@ -93,7 +93,7 @@ struct StoreIndexAndJournalTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appending(path: "state.sqlite")
 
-        let store = try await KeepTalkingModelStore.make(databaseURL: url, journal: .unchanged)
+        let store = try await KeepTalkingModelStore.make(databaseURL: url, role: .owner, journal: .unchanged)
         #expect(try await store.journalMode() == "delete")
     }
 }

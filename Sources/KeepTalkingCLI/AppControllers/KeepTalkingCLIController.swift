@@ -73,7 +73,7 @@ final class KeepTalkingCLIController {
         databaseURL: URL?
     ) async throws -> any KeepTalkingLocalStore {
         if let databaseURL {
-            return try await KeepTalkingModelStore.make(databaseURL: databaseURL)
+            return try await KeepTalkingModelStore.make(databaseURL: databaseURL, role: .owner)
         }
         return try await KeepTalkingClient.makeDefaultLocalStore()
     }

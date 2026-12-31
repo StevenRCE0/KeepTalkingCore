@@ -4,8 +4,8 @@ import NIOConcurrencyHelpers
 import NIOCore
 import SQLKit
 
-/// Reports the rows each Fluent write touches, a transaction's together once it commits. Writes made as raw SQL are
-/// not seen.
+/// Reports the rows each Fluent write touches, a transaction's together once it commits. Raw SQL has to be registered
+/// with `KeepTalkingRowLog.register(_:)`.
 struct RowRecordingDatabase: Database, SQLDatabase {
     let base: any Database & SQLDatabase
     let record: @Sendable (KeepTalkingRowChanges) -> Void
@@ -80,13 +80,6 @@ struct RowRecordingDatabase: Database, SQLDatabase {
         _ closure: @escaping @Sendable (any SQLDatabase) async throws -> R
     ) async throws -> R {
         try await base.withSession(closure)
-    }
-}
-
-extension KeepTalkingRowChanges {
-    mutating func merge(_ other: Self) {
-        for (table, change) in other.tables { insert(change, in: table) }
-        deletedFrom.formUnion(other.deletedFrom)
     }
 }
 

@@ -93,8 +93,23 @@ safe to call freely. ``KeepTalkingStored/isLoaded`` says whether the first read 
 published, and ``KeepTalkingStored/value(for:lane:)`` returns one entry once it has been
 read.
 
-Two kinds of write are not seen: raw SQL, and writes from another process. A table that
-a deletion cascades into is read whole.
+A table that a deletion cascades into is read whole.
+
+### Writes from elsewhere
+
+Every write reaches the signals through one place, ``KeepTalkingRowLog/register(_:)``. Fluent
+writes to a store are registered for you. Two other kinds need a word:
+
+- **Another process, or a second store on the same file.** Say who a store is when opening
+  it: the running app's is the ``KeepTalkingStoreRole/owner``, and one opened for a moment by
+  an extension or a clean-up is a ``KeepTalkingStoreRole/guest``. A guest leaves the owner a
+  note of the rows it wrote. The owner takes it in at once, or on its next read if it was
+  suspended.
+- **Raw SQL.** Register the rows once the write is committed:
+
+```swift
+store.rowLog.register(.rows([messageID], of: KeepTalkingContextMessage.self))
+```
 
 ### Message windows
 

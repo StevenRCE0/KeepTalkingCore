@@ -80,7 +80,7 @@ Domain models are retrofitted onto this protocol by extensions in `Envelope/Mode
 
 `Migrations/` holds the ordered schema migration list — mostly one create per table, plus the additive and drop steps the schema has accumulated since. They are internal by design: the schema is not part of the SDK's API. ``KeepTalkingModelStore`` registers that list and installs the message and attachment touch middleware that forward-only advances a context's `updatedAt` when a child row is written.
 
-Construction and migration are deliberately separate. ``KeepTalkingModelStore/init(databaseURL:databaseFileName:databaseID:journal:logger:)`` is synchronous and does no I/O; ``KeepTalkingModelStore/migrate()`` applies the migrations and must complete before the store is queried. Splitting them means a caller that cannot `await` never has to bridge with a semaphore. Callers already in an async context use ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)``, which does both. Hosts that need a different backing store conform to ``KeepTalkingLocalStore`` instead; ``KeepTalkingInMemoryStore`` is the non-persistent equivalent used by tests and previews.
+Construction and migration are deliberately separate. ``KeepTalkingModelStore/init(databaseURL:role:databaseFileName:databaseID:journal:logger:)`` is synchronous and does no I/O; ``KeepTalkingModelStore/migrate()`` applies the migrations and must complete before the store is queried. Splitting them means a caller that cannot `await` never has to bridge with a semaphore. Callers already in an async context use ``KeepTalkingModelStore/make(databaseURL:role:databaseFileName:databaseID:journal:logger:)``, which does both. Hosts that need a different backing store conform to ``KeepTalkingLocalStore`` instead; ``KeepTalkingInMemoryStore`` is the non-persistent equivalent used by tests and previews.
 
 ## The concurrency model
 
@@ -111,7 +111,7 @@ let host = KeepTalkingIrohTransportHost(
 )
 
 let config = KeepTalkingConfig(contextID: contextID, node: nodeID)
-let store = try await KeepTalkingModelStore.make()
+let store = try await KeepTalkingModelStore.make(role: .owner)
 let identity = KeepTalkingIdentity(node: nodeID, localStore: store)
 let client = KeepTalkingClient(config: config, identity: identity)
 let conversations = KeepTalkingFollowedConversations(

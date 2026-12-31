@@ -54,7 +54,7 @@ Two local stores ship with the SDK. ``KeepTalkingModelStore`` is the SQLite-back
 
 Construction and migration are deliberately separate. Both initializers are synchronous and do no database I/O — they register the database, middleware, and migration list, and nothing more. Applying the migrations is ``KeepTalkingLocalStore/migrate()``, which is async, and a store **must** be migrated before it is queried. The split exists because a construction that also migrated forced callers who could not `await` to bridge with a semaphore, and that bridge deadlocks: under parallel tests it fills the cooperative pool with waiters, and in an app the bridged work can hop to a main actor that is already blocked on it.
 
-From an async context, prefer the one-step factories — ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)`` and ``KeepTalkingInMemoryStore/make()`` — which construct and migrate together. ``KeepTalkingClient/makeDefaultLocalStore()`` is the async convenience that tries the SQLite store and falls back to the in-memory one when it cannot be opened.
+From an async context, prefer the one-step factories — ``KeepTalkingModelStore/make(databaseURL:role:databaseFileName:databaseID:journal:logger:)`` and ``KeepTalkingInMemoryStore/make()`` — which construct and migrate together. ``KeepTalkingClient/makeDefaultLocalStore()`` is the async convenience that tries the SQLite store and falls back to the in-memory one when it cannot be opened.
 
 Nothing builds a store for you. `localStore` is a required parameter of the identity, precisely because constructing a store is async and a Swift default argument cannot `await`. Build the store first, then inject it.
 
@@ -127,7 +127,7 @@ import KeepTalkingSDK
 // 1. Storage. `make` constructs *and* migrates in one step — a store that has
 //    not been migrated must not be queried. The in-memory keychain forgets
 //    group secrets on exit; an app passes its own durable store.
-let store = try await KeepTalkingModelStore.make()
+let store = try await KeepTalkingModelStore.make(role: .owner)
 let keychain = KeepTalkingInMemoryKeychainStore()
 
 // 2. The transport: one per process, shared by every client. It binds
@@ -198,7 +198,7 @@ Once messaging works, the natural next steps are enabling AI with ``KeepTalkingC
 - ``KeepTalkingLocalStore/migrate()``
 - ``KeepTalkingLocalStore/shutdown()``
 - ``KeepTalkingModelStore``
-- ``KeepTalkingModelStore/make(databaseURL:databaseFileName:databaseID:journal:logger:)``
+- ``KeepTalkingModelStore/make(databaseURL:role:databaseFileName:databaseID:journal:logger:)``
 - ``KeepTalkingInMemoryStore``
 - ``KeepTalkingInMemoryStore/make()``
 - ``KeepTalkingKeychainStore``

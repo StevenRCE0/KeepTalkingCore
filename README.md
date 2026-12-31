@@ -206,7 +206,7 @@ import Foundation
 import KeepTalkingSDK
 
 // 1. Storage. `make` constructs *and* migrates — an unmigrated store must not be queried.
-let store = try await KeepTalkingModelStore.make()
+let store = try await KeepTalkingModelStore.make(role: .owner)
 
 // 2. The transport: one per process, shared by every client.
 let host = KeepTalkingIrohTransportHost(configuration: .init(relayURL: "https://relay.example/"))

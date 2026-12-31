@@ -447,7 +447,7 @@ public final class KeepTalkingClient: @unchecked Sendable {
         -> any KeepTalkingLocalStore
     {
         do {
-            return try await KeepTalkingModelStore.make()
+            return try await KeepTalkingModelStore.make(role: .owner)
         } catch {
             return try await KeepTalkingInMemoryStore.make()
         }

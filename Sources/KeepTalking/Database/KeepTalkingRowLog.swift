@@ -1,8 +1,9 @@
 import FluentKit
 import Foundation
+import Logging
 import NIOConcurrencyHelpers
 
-enum KeepTalkingRowChange: Sendable, Equatable {
+enum KeepTalkingRowChange: Sendable, Equatable, Codable {
     case rows(Set<UUID>)
     case all
 
@@ -14,11 +15,42 @@ enum KeepTalkingRowChange: Sendable, Equatable {
     }
 }
 
-struct KeepTalkingRowChanges: Sendable, Equatable {
+/// Which rows of which tables were written.
+public struct KeepTalkingRowChanges: Sendable, Equatable, Codable {
     private(set) var tables: [String: KeepTalkingRowChange] = [:]
+    /// Tables a row was deleted from, whose deletion can cascade into others.
     var deletedFrom: Set<String> = []
+    private(set) var isEverything = false
 
-    var isEmpty: Bool { tables.isEmpty }
+    var isEmpty: Bool { tables.isEmpty && !isEverything }
+
+    /// Any row of any table.
+    public static let everything: Self = {
+        var changes = Self()
+        changes.isEverything = true
+        return changes
+    }()
+
+    public static func rows(_ ids: Set<UUID>, of model: any Model.Type, deleted: Bool = false) -> Self {
+        Self(.rows(ids), of: model, deleted: deleted)
+    }
+
+    public static func all(of model: any Model.Type, deleted: Bool = false) -> Self {
+        Self(.all, of: model, deleted: deleted)
+    }
+
+    init() {}
+
+    private init(_ change: KeepTalkingRowChange, of model: any Model.Type, deleted: Bool) {
+        insert(change, in: model.schema)
+        if deleted { deletedFrom = [model.schema] }
+    }
+
+    mutating func merge(_ other: Self) {
+        for (table, change) in other.tables { insert(change, in: table) }
+        deletedFrom.formUnion(other.deletedFrom)
+        isEverything = isEverything || other.isEverything
+    }
 
     subscript(_ model: any Model.Type) -> KeepTalkingRowChange { tables[model.schema] ?? .rows([]) }
 
@@ -28,8 +60,8 @@ struct KeepTalkingRowChanges: Sendable, Equatable {
     }
 }
 
-/// Which rows each committed write touched, kept so that `KeepTalkingStored` can ask what it has missed. Nothing else
-/// reads it.
+/// Which rows each committed write touched, kept so that `KeepTalkingStored` can ask what it has missed. Every write
+/// gets here through `register(_:)`: Fluent's on their own, and a guest store's through the owner's mailbox.
 public final class KeepTalkingRowLog: Sendable {
     enum Written: Sendable, Equatable {
         case tables(Set<String>)
@@ -63,16 +95,33 @@ public final class KeepTalkingRowLog: Sendable {
     let writes = KeepTalkingSignal<Written>()
     private let state = NIOLockedValueBox(State())
     private let rowLimit: Int
+    private let role: KeepTalkingStoreRole
+    private let mailbox: KeepTalkingMutationMailbox?
 
-    init(rowLimit: Int = 512) {
+    init(rowLimit: Int = 512, role: KeepTalkingStoreRole = .owner, mailbox: KeepTalkingMutationMailbox? = nil) {
         self.rowLimit = rowLimit
+        self.role = role
+        self.mailbox = mailbox
+    }
+
+    /// Takes in what guests write from now on, and what they wrote while nobody was listening.
+    func listenToGuests() throws {
+        guard role == .owner, let mailbox else { return }
+        try mailbox.onPost { [weak self] in self?.takeInGuestWrites() }
+        takeInGuestWrites()
+    }
+
+    private func takeInGuestWrites() {
+        guard role == .owner else { return }
+        mailbox?.take(add)
     }
 
     func missed(
         in tables: Set<String>,
         since cursor: Cursor?
     ) -> (changes: KeepTalkingRowChanges, cursor: Cursor) {
-        state.withLockedValue { state in
+        takeInGuestWrites()
+        return state.withLockedValue { state in
             var changes = KeepTalkingRowChanges()
             for name in tables {
                 guard let cursor, cursor.version >= state.everythingVersion else {
@@ -95,18 +144,28 @@ public final class KeepTalkingRowLog: Sendable {
         state.withLockedValue { $0.dependents = dependents }
     }
 
-    func recordEverything() {
-        state.withLockedValue { state in
-            state.version += 1
-            state.everythingVersion = state.version
-            state.tables = [:]
-            writes.send(.everything)
+    /// Tells every signal that these rows were written, once the write has been committed. Fluent writes to this store
+    /// are registered already; call it for one made any other way, such as raw SQL.
+    public func register(_ changes: KeepTalkingRowChanges) {
+        guard !changes.isEmpty else { return }
+        add(changes)
+        guard role == .guest else { return }
+        do {
+            try mailbox?.post(changes)
+        } catch {
+            Logger(label: "KeepTalking.RowLog").error("the owner won't hear of a write: \(error)")
         }
     }
 
-    func record(_ changes: KeepTalkingRowChanges) {
-        guard !changes.isEmpty else { return }
+    private func add(_ changes: KeepTalkingRowChanges) {
         state.withLockedValue { state in
+            guard !changes.isEverything else {
+                state.version += 1
+                state.everythingVersion = state.version
+                state.tables = [:]
+                writes.send(.everything)
+                return
+            }
             let changes = Self.addingDependents(to: changes, of: state.dependents)
             state.version += 1
             for (name, change) in changes.tables {

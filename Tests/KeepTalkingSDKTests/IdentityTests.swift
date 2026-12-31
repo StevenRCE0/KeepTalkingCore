@@ -37,13 +37,15 @@ struct IdentityTests {
     func samePathSameIdentity() async throws {
         let url = temporaryDatabase()
         let node = UUID()
-        async let one = KeepTalkingIdentity.open(node: node, databaseURL: url, keychain: CountingKeychain())
-        async let two = KeepTalkingIdentity.open(node: node, databaseURL: url, keychain: CountingKeychain())
+        async let one = KeepTalkingIdentity.open(
+            node: node, databaseURL: url, role: .owner, keychain: CountingKeychain())
+        async let two = KeepTalkingIdentity.open(
+            node: node, databaseURL: url, role: .owner, keychain: CountingKeychain())
         let (first, second) = try await (one, two)
         #expect(first === second)
         #expect(first.runtime === second.runtime)
         let other = try await KeepTalkingIdentity.open(
-            node: UUID(), databaseURL: temporaryDatabase(), keychain: CountingKeychain())
+            node: UUID(), databaseURL: temporaryDatabase(), role: .owner, keychain: CountingKeychain())
         #expect(other !== first)
     }
 
@@ -53,11 +55,12 @@ struct IdentityTests {
         weak var released: KeepTalkingIdentity?
         do {
             let identity = try await KeepTalkingIdentity.open(
-                node: UUID(), databaseURL: url, keychain: CountingKeychain())
+                node: UUID(), databaseURL: url, role: .owner, keychain: CountingKeychain())
             released = identity
         }
         #expect(released == nil)
-        let again = try await KeepTalkingIdentity.open(node: UUID(), databaseURL: url, keychain: CountingKeychain())
+        let again = try await KeepTalkingIdentity.open(
+            node: UUID(), databaseURL: url, role: .owner, keychain: CountingKeychain())
         #expect(try await KeepTalkingContext.query(on: again.database).count() == 0)
     }
 

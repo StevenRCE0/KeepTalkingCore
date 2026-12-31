@@ -330,19 +330,19 @@ struct KeepTalkingStoredSignalTests {
         #expect(notes.current.isEmpty)
     }
 
-    @Test("recordEverything wakes even untouched tables, and keeps waking on repeated calls")
-    func recordEverythingWakesAllTables() async throws {
+    @Test("registering everything wakes even untouched tables, and keeps waking on repeated calls")
+    func everythingWakesAllTables() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
         let reads = SignalRecorder<KeepTalkingRowChange>()
         let table = Self.contexts(in: store, reads: reads, settle: .milliseconds(20))
         try await table.caughtUp()
         #expect(reads.snapshot == [.all])
 
-        store.rowLog.recordEverything()
+        store.rowLog.register(.everything)
         await reads.waitForCount(2)
         #expect(reads.snapshot == [.all, .all])
 
-        store.rowLog.recordEverything()
+        store.rowLog.register(.everything)
         await reads.waitForCount(3)
         #expect(reads.snapshot == [.all, .all, .all])
     }

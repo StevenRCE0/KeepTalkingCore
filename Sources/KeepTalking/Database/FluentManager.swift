@@ -10,7 +10,7 @@ public final class FluentManager: Sendable {
     /// The process's own threads, however many stores are open.
     private let eventLoopGroup = MultiThreadedEventLoopGroup.singleton
     let gate: DatabaseGate
-    let rowLog = KeepTalkingRowLog()
+    let rowLog: KeepTalkingRowLog
     private let migrationLogLevelBox: NIOLockedValueBox<Logger.Level>
     private let logger: Logger
 
@@ -23,10 +23,15 @@ public final class FluentManager: Sendable {
         set { self.migrationLogLevelBox.withLockedValue { $0 = newValue } }
     }
 
-    public init(
+    public convenience init(
         logger: Logger = Logger(label: "FluentManager"),
         migrationLogLevel: Logger.Level = .info
     ) {
+        self.init(logger: logger, migrationLogLevel: migrationLogLevel, rowLog: KeepTalkingRowLog())
+    }
+
+    init(logger: Logger, migrationLogLevel: Logger.Level = .info, rowLog: KeepTalkingRowLog) {
+        self.rowLog = rowLog
         self.gate = DatabaseGate(
             connections: eventLoopGroup.makeIterator().reduce(0) { count, _ in count + 1 }
         )
@@ -54,7 +59,7 @@ public final class FluentManager: Sendable {
             fatalError("Database \(id?.string ?? "default") is not an SQLDatabase")
         }
         return ActivityReportingDatabase(
-            base: RowRecordingDatabase(base: sqlDatabase, record: rowLog.record),
+            base: RowRecordingDatabase(base: sqlDatabase, record: rowLog.register),
             gate: gate
         )
     }

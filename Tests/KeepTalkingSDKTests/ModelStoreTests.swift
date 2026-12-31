@@ -28,7 +28,7 @@ struct ModelStoreTests {
             try? fm.removeItem(at: URL(fileURLWithPath: databaseURL.path + "-wal"))
         }
 
-        let store = try await KeepTalkingModelStore.make(databaseURL: databaseURL)
+        let store = try await KeepTalkingModelStore.make(databaseURL: databaseURL, role: .owner)
 
         // A side note exercises the columns the version migration adds, and
         // proves the backfill left them readable rather than NULL.
@@ -133,7 +133,7 @@ struct ModelStoreTests {
             )
         }
 
-        let store = try await KeepTalkingModelStore.make(databaseURL: databaseURL)
+        let store = try await KeepTalkingModelStore.make(databaseURL: databaseURL, role: .owner)
         let node = KeepTalkingNode(id: UUID())
 
         try await node.save(on: store.database)
@@ -163,7 +163,7 @@ struct ModelStoreTests {
 
         let unreachableDBURL = blockerFile.appendingPathComponent("nested/store.sqlite")
         #expect(throws: Error.self) {
-            _ = try KeepTalkingModelStore(databaseURL: unreachableDBURL)
+            _ = try KeepTalkingModelStore(databaseURL: unreachableDBURL, role: .owner)
         }
     }
 }

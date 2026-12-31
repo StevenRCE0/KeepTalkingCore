@@ -129,6 +129,7 @@ extension KeepTalkingIdentity {
     public static func open(
         node: UUID,
         databaseURL: URL,
+        role: KeepTalkingStoreRole,
         keychain: any KeepTalkingKeychainStore,
         primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
         blobsHeldElsewhere: @escaping @Sendable () async throws -> Set<String> = { [] },
@@ -141,7 +142,7 @@ extension KeepTalkingIdentity {
             let opening = Task {
                 let identity = KeepTalkingIdentity(
                     node: node,
-                    localStore: try await KeepTalkingModelStore.make(databaseURL: path),
+                    localStore: try await KeepTalkingModelStore.make(databaseURL: path, role: role),
                     keychain: keychain,
                     primitiveRegistry: primitiveRegistry,
                     blobsHeldElsewhere: blobsHeldElsewhere,

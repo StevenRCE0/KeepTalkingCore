@@ -113,7 +113,7 @@ enum QueryCommand {
     private static func execute(_ config: Config) async throws {
         let store: any KeepTalkingLocalStore
         if let url = config.databaseURL {
-            store = try await KeepTalkingModelStore.make(databaseURL: url)
+            store = try await KeepTalkingModelStore.make(databaseURL: url, role: .guest)
         } else {
             store = try await KeepTalkingClient.makeDefaultLocalStore()
         }

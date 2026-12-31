@@ -54,6 +54,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
     /// Use `make(...)` when you are already in an async context.
     public init(
         databaseURL: URL? = nil,
+        role: KeepTalkingStoreRole,
         databaseFileName: String? = nil,
         databaseID: DatabaseID = .sqlite,
         journal: KeepTalkingStoreJournal = .platformDefault,
@@ -66,7 +67,8 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         self.journal = journal
         self.logger = logger
         self.manager = FluentManager(
-            logger: .init(label: "KeepTalking.FluentManager")
+            logger: .init(label: "KeepTalking.FluentManager"),
+            rowLog: KeepTalkingRowLog(role: role, mailbox: KeepTalkingMutationMailbox(besides: resolvedURL))
         )
         Self.configure(
             manager: manager,
@@ -79,6 +81,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
     /// context.
     public static func make(
         databaseURL: URL? = nil,
+        role: KeepTalkingStoreRole,
         databaseFileName: String? = nil,
         databaseID: DatabaseID = .sqlite,
         journal: KeepTalkingStoreJournal = .platformDefault,
@@ -86,6 +89,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
     ) async throws -> KeepTalkingModelStore {
         let store = try KeepTalkingModelStore(
             databaseURL: databaseURL,
+            role: role,
             databaseFileName: databaseFileName,
             databaseID: databaseID,
             journal: journal,
@@ -109,6 +113,11 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
         let logger = self.logger
         try await KeepTalkingUndecodableActionSweep.run(on: database) {
             logger.notice("\($0)")
+        }
+        do {
+            try manager.rowLog.listenToGuests()
+        } catch {
+            logger.error("guests' writes are only seen on the next read: \(error)")
         }
     }
 
@@ -190,7 +199,7 @@ public final class KeepTalkingModelStore: KeepTalkingLocalStore,
     public func reset() async throws {
         try await self.manager.autoRevert()
         try await self.manager.autoMigrate()
-        manager.rowLog.recordEverything()
+        manager.rowLog.register(.everything)
     }
 
     public static func defaultDatabaseURL(for fileName: String? = nil) -> URL {
@@ -374,6 +383,6 @@ public final class KeepTalkingInMemoryStore: KeepTalkingLocalStore,
     public func reset() async throws {
         try await manager.autoRevert()
         try await manager.autoMigrate()
-        manager.rowLog.recordEverything()
+        manager.rowLog.register(.everything)
     }
 }
