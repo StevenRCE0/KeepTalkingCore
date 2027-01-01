@@ -38,6 +38,7 @@ public final class KeepTalkingActionRuntime: Sendable {
         stdioTransportLauncher: (any MCPStdioTransportLaunching)? = DefaultMCPStdioTransportLauncher.current,
         skillScriptExecutor: (any SkillScriptExecuting)? = DefaultSkillScriptExecutor.current,
         primitiveRegistry: KeepTalkingPrimitiveRegistry? = nil,
+        actionHealth: KeepTalkingStateSignal<[UUID: MCPActionHealth]> = KeepTalkingStateSignal([:]),
         onLog: (@Sendable (String) -> Void)? = nil
     ) {
         self.onLog = onLog
@@ -47,7 +48,8 @@ public final class KeepTalkingActionRuntime: Sendable {
         mcpManager = MCPManager(
             nodeConfig: config,
             stdioTransportLauncher: stdioTransportLauncher,
-            credentialStore: mcpCredentialStore
+            credentialStore: mcpCredentialStore,
+            actionHealth: actionHealth
         )
         #if !os(iOS) && !os(tvOS) && !os(watchOS) && !os(visionOS)
         KeepTalkingLoginShellEnvironment.prewarm()

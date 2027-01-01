@@ -9,6 +9,7 @@ public final class KeepTalkingStoredSignals: Sendable {
     public let mappings: KeepTalkingTableSignal<KeepTalkingMapping>
     public let actions: KeepTalkingTableSignal<KeepTalkingAction>
     public let grants: KeepTalkingTableSignal<KeepTalkingNodeRelationActionRelation>
+    public let tagGrants: KeepTalkingTableSignal<KeepTalkingNodeRelationAliasRelation>
     public let peerIntents: KeepTalkingTableSignal<KeepTalkingPeerIntent>
     public let sideNotes: KeepTalkingTableSignal<KeepTalkingSideNote>
     /// Each conversation's thread boundaries, read for the conversations that are asked for.
@@ -24,6 +25,7 @@ public final class KeepTalkingStoredSignals: Sendable {
         mappings = .table(in: store) { $0.filter(\.$deletedAt == nil) }
         actions = .table(in: store)
         grants = .table(in: store)
+        tagGrants = .table(in: store)
         peerIntents = .table(in: store) { $0.sort(\.$createdAt, .descending) }
         sideNotes = .table(in: store)
         threadBoundaries = .entries(

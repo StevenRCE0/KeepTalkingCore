@@ -50,3 +50,14 @@ public final class KeepTalkingNodeRelationAliasRelation: Model,
         approvingContext?.applicable(in: context) ?? false
     }
 }
+
+extension KeepTalkingNodeRelationAliasRelation: Equatable {
+    public static func == (
+        lhs: KeepTalkingNodeRelationAliasRelation,
+        rhs: KeepTalkingNodeRelationAliasRelation
+    ) -> Bool {
+        lhs.id == rhs.id && lhs.$relation.id == rhs.$relation.id && lhs.$alias.id == rhs.$alias.id
+            && lhs.approvingContext == rhs.approvingContext
+            && lhs.permission == rhs.permission && lhs.allowRemoteConfirmation == rhs.allowRemoteConfirmation
+    }
+}

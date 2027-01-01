@@ -13,6 +13,7 @@ public final class KeepTalkingIdentity: Sendable {
     public let stored: KeepTalkingStoredSignals
     public let actionRuns = KeepTalkingActionRunPool()
     public let conversationStatuses = KeepTalkingBatchSignal<UUID, KeepTalkingConversationStatus>()
+    public let actionHealth = KeepTalkingStateSignal<[UUID: MCPActionHealth]>([:])
     public let grantCommits = KeepTalkingSignal<[KeepTalkingGrantCommit]>()
     /// Why this device's shared state changed, for whoever tells others.
     public let localNodeChanges = KeepTalkingSignal<String>()
@@ -56,6 +57,7 @@ public final class KeepTalkingIdentity: Sendable {
         queues = KeepTalkingQueues(localStore: localStore)
         stored = KeepTalkingStoredSignals(store: localStore)
         threadWorkspaces = KeepTalkingThreadWorkspaceManager.makeDefault(for: localStore)
+        let actionHealth = self.actionHealth
         makeRuntime = {
             KeepTalkingActionRuntime(
                 node: node,
@@ -64,6 +66,7 @@ public final class KeepTalkingIdentity: Sendable {
                 stdioTransportLauncher: stdioTransportLauncher,
                 skillScriptExecutor: skillScriptExecutor,
                 primitiveRegistry: primitiveRegistry,
+                actionHealth: actionHealth,
                 onLog: onLog
             )
         }

@@ -322,7 +322,7 @@ public actor MCPManager {
     private var stdioProcessesByActionID: [UUID: StdioProcessHandle] = [:]
     private var virtualToolNamesByActionID: [UUID: [String]] = [:]
     private var healthByActionID: [UUID: MCPActionHealth] = [:]
-    nonisolated public let actionHealth = KeepTalkingStateSignal<[UUID: MCPActionHealth]>([:])
+    nonisolated public let actionHealth: KeepTalkingStateSignal<[UUID: MCPActionHealth]>
     private var onActionToolsChanged: (@Sendable (UUID) async -> Void)?
     private var onLog: (@Sendable (String) -> Void)?
     private var authorizerProvider: (@Sendable (UUID, URL) async -> (any HTTPClientAuthorizer)?)?
@@ -336,7 +336,8 @@ public actor MCPManager {
         credentialStore: KeepTalkingMCPCredentialStore? = nil,
         connectTimeoutSeconds: TimeInterval = 10,
         toolCallGraceSeconds: TimeInterval = 10,
-        toolCallPollSeconds: TimeInterval = 5
+        toolCallPollSeconds: TimeInterval = 5,
+        actionHealth: KeepTalkingStateSignal<[UUID: MCPActionHealth]> = KeepTalkingStateSignal([:])
     ) {
         self.nodeConfig = nodeConfig
         self.stdioTransportLauncher = stdioTransportLauncher
@@ -344,6 +345,7 @@ public actor MCPManager {
         self.connectTimeoutSeconds = connectTimeoutSeconds
         self.toolCallGraceSeconds = toolCallGraceSeconds
         self.toolCallPollSeconds = toolCallPollSeconds
+        self.actionHealth = actionHealth
     }
 
     /// Sets a callback invoked when a registered action's tool list changes.
