@@ -24,6 +24,7 @@ public final class KeepTalkingIdentity: Sendable {
     let threadingGate = KeepTalkingSerialGate()
     let messageDeletionGate = KeepTalkingSerialGate()
     let outboxGate = KeepTalkingSerialGate()
+    let blobChunkGate = KeepTalkingSerialGate()
     let blobPulls = KeepTalkingAttachmentPulls()
     let nodeStatusWatermarks = KeepTalkingNodeStatusWatermarks()
     /// Who is in a call, in every conversation.

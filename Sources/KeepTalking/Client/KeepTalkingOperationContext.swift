@@ -93,6 +93,7 @@ public protocol KeepTalkingBlobExchangeContext: AnyObject, KeepTalkingConversati
 
 extension KeepTalkingBlobExchangeContext {
     var blobPulls: KeepTalkingAttachmentPulls { identity.blobPulls }
+    var blobChunkGate: KeepTalkingSerialGate { identity.blobChunkGate }
 
     @discardableResult
     func trackBackgroundTask(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {

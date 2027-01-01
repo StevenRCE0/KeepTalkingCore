@@ -265,6 +265,34 @@ struct AliasSharingWireTests {
         }
     }
 
+    @Test("chunks that land together all count, and the blob is stored once they're in")
+    func chunksLandTogether() async throws {
+        let bob = try await makeNode()
+        let alice = UUID()
+        try await saveNodes([alice], on: bob.database)
+        try await bob.client.activate(on: FakeMultiplexer())
+        let size = KeepTalkingAttachmentPulls.chunkSize
+        for round in 0..<60 {
+            let data = Data(repeating: UInt8(round), count: size + 1)
+            let blobID = KeepTalkingTransferActuator.hexDigest(for: data)
+            await KeepTalkingTransferActuator.handleBlobTransferEnvelope(
+                KeepTalkingBlobTransferEnvelope(
+                    context: contextID, sender: alice, recipient: bob.nodeID,
+                    step: .offer([.init(item: .attachment(blobID: blobID), byteCount: data.count)]))
+            )(bob.client)
+            await withTaskGroup(of: Void.self) { group in
+                for index in 0..<2 {
+                    let chunk = KeepTalkingBlobChunkEnvelope(
+                        context: contextID, sender: alice, recipient: bob.nodeID,
+                        item: .attachment(blobID: blobID), offset: index * size,
+                        data: data.dropFirst(index * size).prefix(size))
+                    group.addTask { await KeepTalkingTransferActuator.handleBlobChunk(chunk)(bob.client) }
+                }
+            }
+            #expect(try await KeepTalkingTransferActuator.isBlobReady(blobID: blobID)(bob.client), "round \(round)")
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeNode() async throws -> Node {

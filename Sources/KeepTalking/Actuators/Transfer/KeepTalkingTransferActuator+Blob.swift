@@ -457,6 +457,13 @@ extension KeepTalkingTransferActuator {
         _ kt: any KeepTalkingBlobExchangeContext,
         _ chunk: KeepTalkingBlobChunkEnvelope
     ) async {
+        try? await kt.blobChunkGate.run(for: kt.node) { await storeBlobChunk(kt, chunk) }
+    }
+
+    private static func storeBlobChunk(
+        _ kt: any KeepTalkingBlobExchangeContext,
+        _ chunk: KeepTalkingBlobChunkEnvelope
+    ) async {
         guard chunk.sender != kt.node, chunk.recipient == kt.node,
             case .attachment(let blobID) = chunk.item
         else { return }
