@@ -1,5 +1,5 @@
 #if canImport(CoreBluetooth) && (os(iOS) || os(macOS))
-import CoreBluetooth
+@preconcurrency import CoreBluetooth
 import Foundation
 import NIOConcurrencyHelpers
 
