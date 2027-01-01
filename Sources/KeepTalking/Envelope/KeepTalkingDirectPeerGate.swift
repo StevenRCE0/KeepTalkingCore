@@ -19,12 +19,12 @@ extension KeepTalkingEnvelopeKind {
                 .oneTimeBlob, .oneTimeBlobChunk, .planShare:
                 return .anyTrusted
             case .ownedContextJoinRequest, .ownedContextJoinBundle, .directTransactionSync, .ownedDeviceState,
-                .ownedDeviceExecutions, .remoteAction:
+                .ownedDeviceExecutions, .remoteAction, .blobTransfer, .blobChunk:
                 return .ownerOnly
             case .message, .attachment, .node, .nodeStatus, .encryptedNodeStatus, .contextSync,
                 .encryptedAgentTurnContinuationResponse,
                 .voiceCallStarted,
-                .voiceCallEnded, .voiceCallTranscriptLine, .blobTransfer, .blobChunk, .workspaceDelta,
+                .voiceCallEnded, .voiceCallTranscriptLine, .workspaceDelta,
                 .workspaceStage, .workspaceViewport, .workspaceCatalog, .workspaceResources, .peerInvite:
                 return nil
         }

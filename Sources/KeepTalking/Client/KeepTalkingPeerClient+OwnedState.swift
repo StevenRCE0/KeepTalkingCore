@@ -55,6 +55,7 @@ extension KeepTalkingPeerClient {
                 "owned state from \(Self.short(nodeID)): \(incoming.actions.count) action(s), "
                     + "\(incoming.grants.count) grant(s), \(incoming.trustedNodes.count) trusted node(s)"
             )
+            await requestImages(of: incoming.alias?.appearance)
         } catch {
             log("owned state from \(Self.short(nodeID)) failed to merge: \(error.localizedDescription)")
         }

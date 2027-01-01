@@ -28,7 +28,8 @@ struct DirectPeerGateTests {
             #expect(kind.directPeerGate == .anyTrusted)
         }
         #expect(KeepTalkingEnvelopeKind.message.directPeerGate == nil)
-        #expect(KeepTalkingEnvelopeKind.blobTransfer.directPeerGate == nil)
+        #expect(KeepTalkingEnvelopeKind.blobTransfer.directPeerGate == .ownerOnly)
+        #expect(KeepTalkingEnvelopeKind.blobChunk.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.ownedContextJoinRequest.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.ownedContextJoinBundle.directPeerGate == .ownerOnly)
         #expect(KeepTalkingEnvelopeKind.directTransactionSync.directPeerGate == .ownerOnly)
@@ -795,6 +796,154 @@ struct PeerClientTests {
 
         await alice.stop()
         await bob.stop()
+    }
+
+    private static func photo(_ seed: UInt8, on node: Node) async throws -> String {
+        try await KeepTalkingTransferActuator.storeBlob(
+            Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) &+ seed }),
+            mimeType: "image/png",
+            pathExtension: "png",
+            blobStore: node.executor.blobStore
+        )(node.store.database)
+    }
+
+    private static func holds(_ blobID: String, _ node: Node) async throws -> Bool {
+        try await withKeepTalkingClient(node.executor) { kt in
+            try await KeepTalkingTransferActuator.isBlobReady(blobID: blobID)(kt)
+        }
+    }
+
+    private static func look(_ blobID: String) -> KeepTalkingAliasChange.Field {
+        .appearance(KeepTalkingMappingAppearance(avatar: .init(blobID: blobID)))
+    }
+
+    @Test(
+        "an alias's image reaches the other owner device with no conversation between them, peer to peer or relayed",
+        arguments: [true, false])
+    func aliasImageFollowsOwner(peerToPeer: Bool) async throws {
+        let sfu = FakePairSFU()
+        let addresses = peerToPeer ? KeepTalkingIrohDirectAddressBook() : nil
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(on: sfu, addressBook: addresses)
+        let carol = UUID()
+        for node in [alice, bob] { try await KeepTalkingNode.findOrCreate(carol, on: node.store.database) }
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+
+        let first = try await Self.photo(1, on: alice)
+        try await Self.change(Self.look(first), for: .node(carol), on: alice)
+        #expect(try await eventually { try await Self.holds(first, bob) })
+
+        let own = try await Self.photo(2, on: alice)
+        try await KeepTalkingNodesActuator.setAppearance(
+            KeepTalkingMappingAppearance(avatar: .init(blobID: own)), for: .node(alice.id))(alice.store.database)
+        alice.client.localStateChanged()
+        #expect(try await eventually { try await Self.holds(own, bob) })
+
+        let pruned = try await KeepTalkingTransferActuator.pruneAllStrayBlobs(blobStore: bob.executor.blobStore)(
+            bob.store.database)
+        #expect(pruned.isEmpty)
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test("an alias's image its holder couldn't send yet is asked for again at the next link")
+    func aliasImageIsAskedForAgain() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(on: sfu, addressBook: addresses)
+        let carol = UUID()
+        for node in [alice, bob] { try await KeepTalkingNode.findOrCreate(carol, on: node.store.database) }
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+
+        let blobID = try await Self.photo(3, on: alice)
+        try await KeepTalkingBlobRecord.find(blobID, on: alice.store.database)?.delete(on: alice.store.database)
+        try await Self.change(Self.look(blobID), for: .node(carol), on: alice)
+        #expect(
+            try await eventually {
+                try await KeepTalkingNodesActuator.appearance(for: .node(carol))(bob.store.database) != nil
+            }
+        )
+        #expect(try await !Self.holds(blobID, bob))
+
+        await bob.stop()
+        _ = try await Self.photo(3, on: alice)
+        let back = try await bob.restarted(on: sfu, addressBook: addresses)
+        #expect(try await eventually { try await Self.holds(blobID, back) })
+
+        await alice.stop()
+        await back.stop()
+    }
+
+    @Test("a device keeps only what something on it claims, whatever the other one offers")
+    func unclaimedBlobsArePruned() async throws {
+        let sfu = FakePairSFU()
+        let addresses = KeepTalkingIrohDirectAddressBook()
+        let alice = try await Node.started(on: sfu, addressBook: addresses)
+        let bob = try await Node.started(on: sfu, addressBook: addresses)
+        let carol = UUID()
+        for node in [alice, bob] { try await KeepTalkingNode.findOrCreate(carol, on: node.store.database) }
+        try await alice.trust(bob, as: .owner)
+        try await bob.trust(alice, as: .owner)
+
+        let stray = try await Self.photo(4, on: alice)
+        try alice.client.send(
+            KeepTalkingBlobTransferEnvelope(
+                context: KeepTalkingPeerClient.noContext, sender: alice.id, recipient: bob.id,
+                step: .offer([.init(item: .attachment(blobID: stray), byteCount: 300_000)])))
+        let first = try await Self.photo(5, on: alice)
+        try await Self.change(Self.look(first), for: .node(carol), on: alice)
+        #expect(try await eventually { try await Self.holds(first, bob) })
+        #expect(
+            try await eventually { try await KeepTalkingBlobRecord.find(stray, on: bob.store.database) == nil })
+
+        let second = try await Self.photo(6, on: alice)
+        try await Self.change(Self.look(second), for: .node(carol), on: alice)
+        #expect(try await eventually { try await Self.holds(second, bob) })
+        #expect(
+            try await eventually { try await KeepTalkingBlobRecord.find(first, on: bob.store.database) == nil })
+
+        let late = try await Self.photo(7, on: bob)
+        bob.client.blobArrived(late, in: bob.client.contextID)
+        bob.client.blobArrived(second, in: bob.client.contextID)
+        #expect(
+            try await eventually { try await KeepTalkingBlobRecord.find(late, on: bob.store.database) == nil })
+        #expect(try await Self.holds(second, bob))
+
+        await alice.stop()
+        await bob.stop()
+    }
+
+    @Test("blobs are refused to a trusted person, and from a device naming another sender")
+    func blobsStayAmongOwners() async throws {
+        let sfu = FakePairSFU()
+        let alice = try await Node.started(on: sfu)
+        let bob = try await Node.started(on: sfu)
+        try await alice.trust(bob)
+        try await bob.trust(alice)
+        func wanted(of node: Node, by sender: UUID) -> KeepTalkingBlobTransferEnvelope {
+            .init(
+                context: KeepTalkingPeerClient.noContext, sender: sender, recipient: node.id,
+                step: .wanted([.attachment(blobID: "a-photo")]))
+        }
+
+        try alice.client.send(wanted(of: bob, by: alice.id))
+        #expect(await bob.lines.waitFor { $0.contains("refused blobTransfer") && $0.contains("relationship") })
+
+        await alice.stop()
+        await bob.stop()
+
+        let mac = try await Node.started(on: sfu)
+        let phone = try await Node.started(on: sfu)
+        try await mac.trust(phone, as: .owner)
+        try await phone.trust(mac, as: .owner)
+        try mac.client.send(wanted(of: phone, by: UUID()))
+        #expect(await phone.lines.waitFor { $0.contains("refused blob transfer") && $0.contains("mismatched") })
+        await mac.stop()
+        await phone.stop()
     }
 
     @Test(

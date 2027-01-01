@@ -173,14 +173,21 @@ struct BlobPullTests {
         #expect(await pulls.stats.gaveUp == 0)
     }
 
-    @Test("A wanted blob is announced once per interval, and not while it's being pulled")
+    @Test("A wanted blob is announced once per interval in each conversation, and not while it's being pulled")
     func announcements() async {
         let pulls = Pulls()
         let start = Date()
-        #expect(await pulls.dueForAnnouncement(["a", "b", "a"], now: start) == ["a", "b"])
-        #expect(await pulls.dueForAnnouncement(["a"], now: start.addingTimeInterval(5)) == [])
+        let conversation = UUID()
+        let direct = UUID()
+        #expect(await pulls.dueForAnnouncement(["a", "b", "a"], in: conversation, now: start) == ["a", "b"])
+        #expect(await pulls.dueForAnnouncement(["a"], in: conversation, now: start.addingTimeInterval(5)) == [])
+        #expect(await pulls.dueForAnnouncement(["a"], in: direct, now: start.addingTimeInterval(5)) == ["a"])
+        await pulls.forgetAnnouncements(in: direct)
+        #expect(await pulls.dueForAnnouncement(["a"], in: direct, now: start.addingTimeInterval(7)) == ["a"])
+        #expect(await pulls.dueForAnnouncement(["a"], in: conversation, now: start.addingTimeInterval(7)) == [])
         _ = await pulls.begin("b", info: Self.offer(10), from: UUID(), total: 1)
-        #expect(await pulls.dueForAnnouncement(["a", "b"], now: start.addingTimeInterval(11)) == ["a"])
+        #expect(
+            await pulls.dueForAnnouncement(["a", "b"], in: conversation, now: start.addingTimeInterval(11)) == ["a"])
     }
 
     @Test("The outbox snapshots the file and serves it only to its recipient until it expires")

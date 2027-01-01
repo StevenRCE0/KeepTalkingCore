@@ -9,7 +9,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func upsertBlobRecord(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobContext,
         blobID: String,
         relativePath: String?,
         availability: KeepTalkingBlobAvailability,
@@ -129,7 +129,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func requestBlobsIfMissing(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ blobIDs: some Sequence<String> & Sendable,
         in contextID: UUID
     ) async {
@@ -156,17 +156,17 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func announceWantedBlobs(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ blobIDs: [String],
         in contextID: UUID
     ) async throws {
         guard !blobIDs.isEmpty else { return }
-        let due = await kt.blobPulls.dueForAnnouncement(blobIDs)
+        let due = await kt.blobPulls.dueForAnnouncement(blobIDs, in: contextID)
         guard !due.isEmpty else { return }
         try sendEnvelope(
             KeepTalkingBlobTransferEnvelope(
                 context: contextID,
-                sender: kt.config.node,
+                sender: kt.node,
                 recipient: nil,
                 step: .wanted(due.map { .attachment(blobID: $0) })
             )
@@ -221,11 +221,11 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func handleBlobTransferEnvelope(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ envelope: KeepTalkingBlobTransferEnvelope
     ) async {
-        guard envelope.sender != kt.config.node else { return }
-        if let recipient = envelope.recipient, recipient != kt.config.node { return }
+        guard envelope.sender != kt.node else { return }
+        if let recipient = envelope.recipient, recipient != kt.node { return }
         switch envelope.step {
             case .wanted(let items):
                 await offerHeldBlobs(
@@ -262,7 +262,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func offerHeldBlobs(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ items: [KeepTalkingBlobTransferEnvelope.Item],
         to requester: UUID,
         in contextID: UUID
@@ -285,7 +285,7 @@ extension KeepTalkingTransferActuator {
         try? sendEnvelope(
             KeepTalkingBlobTransferEnvelope(
                 context: contextID,
-                sender: kt.config.node,
+                sender: kt.node,
                 recipient: requester,
                 step: .offer(offered)
             )
@@ -293,7 +293,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func pullOffered(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ offered: [KeepTalkingBlobTransferEnvelope.Offered],
         from holder: UUID,
         in contextID: UUID
@@ -323,7 +323,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func beginPull(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ blobID: String,
         offer: KeepTalkingBlobTransferEnvelope.Offered,
         from holder: UUID,
@@ -348,7 +348,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func requestBlobWindow(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ item: KeepTalkingBlobTransferEnvelope.Item,
         _ window: KeepTalkingAttachmentPulls.Window,
         from holder: UUID,
@@ -358,7 +358,7 @@ extension KeepTalkingTransferActuator {
             try sendEnvelope(
                 KeepTalkingBlobTransferEnvelope(
                     context: contextID,
-                    sender: kt.config.node,
+                    sender: kt.node,
                     recipient: holder,
                     step: .pull(item, offset: window.first * KeepTalkingAttachmentPulls.chunkSize, count: window.count)
                 )
@@ -369,7 +369,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func watchBlobPull(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ blobID: String,
         item: KeepTalkingBlobTransferEnvelope.Item,
         from holder: UUID,
@@ -395,7 +395,7 @@ extension KeepTalkingTransferActuator {
         }
     }
 
-    static func partialByteCount(_ kt: any KeepTalkingReceivingContext, blobID: String) -> Int {
+    static func partialByteCount(_ kt: any KeepTalkingBlobExchangeContext, blobID: String) -> Int {
         guard let url = try? kt.blobStore.partialFileURL(for: blobID),
             let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         else { return 0 }
@@ -404,7 +404,7 @@ extension KeepTalkingTransferActuator {
     }
 
     private static func servePull(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ item: KeepTalkingBlobTransferEnvelope.Item,
         offset: Int,
         count: Int,
@@ -419,7 +419,7 @@ extension KeepTalkingTransferActuator {
             try? sendEnvelope(
                 KeepTalkingBlobTransferEnvelope(
                     context: contextID,
-                    sender: kt.config.node,
+                    sender: kt.node,
                     recipient: requester,
                     step: .unavailable(item)
                 )
@@ -437,7 +437,7 @@ extension KeepTalkingTransferActuator {
                 try sendEnvelope(
                     KeepTalkingBlobChunkEnvelope(
                         context: contextID,
-                        sender: kt.config.node,
+                        sender: kt.node,
                         recipient: requester,
                         item: item,
                         offset: first + index * KeepTalkingAttachmentPulls.chunkSize,
@@ -454,10 +454,10 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func handleBlobChunk(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ chunk: KeepTalkingBlobChunkEnvelope
     ) async {
-        guard chunk.sender != kt.config.node, chunk.recipient == kt.config.node,
+        guard chunk.sender != kt.node, chunk.recipient == kt.node,
             case .attachment(let blobID) = chunk.item
         else { return }
         let chunkSize = KeepTalkingAttachmentPulls.chunkSize
@@ -499,7 +499,7 @@ extension KeepTalkingTransferActuator {
             )(kt)
             let step = max(chunkSize, byteCount / 100)
             if previous == 0 || received / step != previous / step {
-                kt.blobArrived(blobID, in: kt.config.contextID)
+                kt.blobArrived(blobID, in: kt.contextID)
             }
             if let next = receipt.next {
                 requestBlobWindow(kt, chunk.item, next, from: chunk.sender, in: chunk.context)

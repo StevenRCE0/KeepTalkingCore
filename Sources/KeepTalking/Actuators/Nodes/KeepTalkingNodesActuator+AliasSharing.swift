@@ -113,7 +113,7 @@ extension KeepTalkingNodesActuator {
         return true
     }
 
-    @KeepTalkingOperation(.public)
+    @KeepTalkingOperation
     private static func requestMissingAvatars(_ kt: any KeepTalkingReceivingContext) async {
         guard let avatars = try? await missingAvatarBlobIDs()(kt), !Task.isCancelled else { return }
         await KeepTalkingTransferActuator.requestBlobsIfMissing(avatars, in: kt.config.contextID)(kt)

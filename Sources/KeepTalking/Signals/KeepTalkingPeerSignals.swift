@@ -31,8 +31,8 @@ public final class KeepTalkingPeerSignals: Sendable {
     public let ownedContextChanges = KeepTalkingSignal<KeepTalkingOwnedContextChange>()
     /// Another of the user's devices changed a shared setting.
     public let preferenceChanges = KeepTalkingSignal<Void>()
-    /// Another of the user's devices changed what something is called or how it looks.
-    public let aliasChanges = KeepTalkingSignal<KeepTalkingAliasChange>()
+    /// A blob another of the user's devices is sending, each time more of it is stored.
+    public let blobArrivals = KeepTalkingSignal<String>()
     public let connections = KeepTalkingSignal<KeepTalkingPeerConnection>()
     public let invites = KeepTalkingStateSignal<KeepTalkingPeerInviteState>(.empty)
     public let inviteFailures = KeepTalkingSignal<KeepTalkingPeerInviteFailure>()

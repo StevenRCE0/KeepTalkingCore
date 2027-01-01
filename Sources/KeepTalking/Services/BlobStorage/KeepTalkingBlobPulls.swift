@@ -67,7 +67,7 @@ actor KeepTalkingBlobPulls<Key: Hashable & Sendable, Info: Sendable> {
     static var avoidStalledHolder: TimeInterval { 120 }
 
     private var pulls: [Key: Pull] = [:]
-    private var lastWanted: [Key: Date] = [:]
+    private var lastWanted: [Key: [UUID: Date]] = [:]
     private var stalled: [Key: (holder: UUID, until: Date)] = [:]
     private var counters = KeepTalkingBlobPullStats()
 
@@ -77,18 +77,22 @@ actor KeepTalkingBlobPulls<Key: Hashable & Sendable, Info: Sendable> {
         return stats
     }
 
-    /// The keys worth announcing as wanted now: not being pulled, and not
-    /// announced within `wantedInterval`. Marks them announced.
-    func dueForAnnouncement(_ keys: [Key], now: Date = Date()) -> [Key] {
+    /// The keys worth announcing as wanted in `contextID` now: not being pulled, and not
+    /// announced there within `wantedInterval`. Marks them announced.
+    func dueForAnnouncement(_ keys: [Key], in contextID: UUID, now: Date = Date()) -> [Key] {
         var due: [Key] = []
         var seen = Set<Key>()
         for key in keys where seen.insert(key).inserted {
             if pulls[key] != nil { continue }
-            if let last = lastWanted[key], now.timeIntervalSince(last) < Self.wantedInterval { continue }
-            lastWanted[key] = now
+            if let last = lastWanted[key]?[contextID], now.timeIntervalSince(last) < Self.wantedInterval { continue }
+            lastWanted[key, default: [:]][contextID] = now
             due.append(key)
         }
         return due
+    }
+
+    func forgetAnnouncements(in contextID: UUID) {
+        for key in lastWanted.keys { lastWanted[key]?[contextID] = nil }
     }
 
     /// Whether `holder` stalled on `key` recently, so an offer from someone

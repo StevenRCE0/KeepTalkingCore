@@ -328,6 +328,7 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                     await client.sendOwnedState(to: nodeID)
                     await client.syncTransactions(with: nodeID)
                     await client.processUnappliedTransactions()
+                    await client.requestMissingAliasImages()
                 }
             case .closed(let nodeID, let reason):
                 log("\(Self.short(nodeID)) direct link closed: \(reason)")
@@ -401,6 +402,18 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
                 }
             case let chunk as KeepTalkingOneTimeBlobChunk:
                 spawn { await $0.runtime.receiveOneTimeBlobChunk(chunk, from: nodeID) }
+            case let transfer as KeepTalkingBlobTransferEnvelope:
+                guard transfer.context == contextID, transfer.sender == nodeID else {
+                    log("refused blob transfer from \(Self.short(nodeID)): mismatched nodes")
+                    return
+                }
+                spawn { await KeepTalkingTransferActuator.handleBlobTransferEnvelope(transfer)($0) }
+            case let chunk as KeepTalkingBlobChunkEnvelope:
+                guard chunk.context == contextID, chunk.sender == nodeID else {
+                    log("refused blob chunk from \(Self.short(nodeID)): mismatched nodes")
+                    return
+                }
+                spawn { await KeepTalkingTransferActuator.handleBlobChunk(chunk)($0) }
             case let request as KeepTalkingOwnedContextJoinRequest:
                 spawn { await $0.answerJoinRequest(request, from: nodeID) }
             case let bundle as KeepTalkingOwnedContextJoinBundle:
@@ -535,15 +548,18 @@ public final class KeepTalkingPeerClient: @unchecked Sendable {
         dropActionRuns(exceptFrom: online)
     }
 
-    func spawn(_ operation: @escaping @Sendable (KeepTalkingPeerClient) async -> Void) {
+    @discardableResult
+    func spawn(_ operation: @escaping @Sendable (KeepTalkingPeerClient) async -> Void) -> Task<Void, Never> {
         state.withLockedValue { state in
-            guard !state.stopped else { return }
+            guard !state.stopped else { return Task {} }
             let id = UUID()
-            state.work[id] = Task { [weak self] in
+            let task = Task { [weak self] in
                 guard let self else { return }
                 await operation(self)
                 _ = self.state.withLockedValue { $0.work.removeValue(forKey: id) }
             }
+            state.work[id] = task
+            return task
         }
     }
 

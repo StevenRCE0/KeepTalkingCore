@@ -5,7 +5,7 @@ public enum KeepTalkingTransferActuator {
     /// Sends to the context's room, or to `envelope.targetPeerNodeID` alone.
     @KeepTalkingOperation
     private static func sendEnvelope(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingConversationContext,
         _ envelope: any KeepTalkingEnvelope
     ) throws {
         try kt.send(envelope)

@@ -4,7 +4,7 @@ import Foundation
 
 extension KeepTalkingTransferActuator {
     static func storeReceivedBlob(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobExchangeContext,
         _ blobID: String,
         offer: KeepTalkingBlobTransferEnvelope.Offered
     ) async throws {
@@ -31,7 +31,7 @@ extension KeepTalkingTransferActuator {
                     byteCount: byteCount,
                     receivedBytes: 0
                 )(kt)
-                kt.blobArrived(blobID, in: kt.config.contextID)
+                kt.blobArrived(blobID, in: kt.contextID)
                 throw KeepTalkingBlobStoreError.blobNotFound(blobID)
             }
             stored = try kt.blobStore.promotePartial(blobID: blobID, pathExtension: pathExtension)
@@ -44,7 +44,7 @@ extension KeepTalkingTransferActuator {
             byteCount: byteCount,
             receivedBytes: byteCount
         )(kt)
-        kt.blobArrived(blobID, in: kt.config.contextID)
+        kt.blobArrived(blobID, in: kt.contextID)
     }
 
     static func recentAttachments(
@@ -71,7 +71,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func blobRecord(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobContext,
         for blobID: String
     ) async throws -> KeepTalkingBlobRecord? {
         try await KeepTalkingBlobRecord.query(on: kt.database)
@@ -81,7 +81,7 @@ extension KeepTalkingTransferActuator {
 
     @KeepTalkingOperation
     private static func isBlobReady(
-        _ kt: any KeepTalkingReceivingContext,
+        _ kt: any KeepTalkingBlobContext,
         blobID: String
     ) async throws -> Bool {
         guard let blobRecord = try await blobRecord(for: blobID)(kt),

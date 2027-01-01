@@ -70,7 +70,7 @@ struct EnvelopeDeliveryTests {
         #expect(decoded as? KeepTalkingBlobChunkEnvelope == chunk)
         #expect(chunk.targetPeerNodeID == puller)
         #expect(chunk.kind.lane == .bulk)
-        #expect(chunk.kind.directPeerGate == nil)
+        #expect(chunk.kind.directPeerGate == .ownerOnly)
     }
 
     @Test("One-time blob pulls and chunks survive the envelope packet; chunks ride the bulk lane")

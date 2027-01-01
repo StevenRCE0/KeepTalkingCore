@@ -172,7 +172,7 @@ extension KeepTalkingPeerClient {
                 blobStore: identity.blobStore
             )(localStore.database)
         else { return }
-        signals.aliasChanges.send(change)
+        if case .appearance(let appearance) = change.field { await requestImages(of: appearance) }
     }
 
     /// An alias can arrive before the conversation it belongs to. Those are tried again when one is stored.

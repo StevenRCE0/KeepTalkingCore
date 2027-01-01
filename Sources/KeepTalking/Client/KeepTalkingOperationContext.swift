@@ -80,13 +80,8 @@ public func withKeepTalkingClient<Context, T>(
     try body(client)
 }
 
-/// For operations that store what a conversation receives and keep it in sync.
-public protocol KeepTalkingReceivingContext: AnyObject, KeepTalkingConversationContext, KeepTalkingBlobContext,
-    KeepTalkingActionContext
-{
-    var config: KeepTalkingConfig { get }
-    var signals: KeepTalkingClientSignals { get }
-    var sync: KeepTalkingSyncExchange { get }
+/// For the blob exchange, in a conversation or over the direct links to the user's other devices.
+public protocol KeepTalkingBlobExchangeContext: AnyObject, KeepTalkingConversationContext, KeepTalkingBlobContext {
     var onLog: KeepTalkingClient.LogHandler? { get }
 
     @discardableResult
@@ -94,6 +89,26 @@ public protocol KeepTalkingReceivingContext: AnyObject, KeepTalkingConversationC
         priority: TaskPriority?, _ operation: @escaping @Sendable () async -> Void
     ) -> Task<Void, Never>
     func blobArrived(_ blobID: String, in contextID: UUID)
+}
+
+extension KeepTalkingBlobExchangeContext {
+    var blobPulls: KeepTalkingAttachmentPulls { identity.blobPulls }
+
+    @discardableResult
+    func trackBackgroundTask(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+        trackBackgroundTask(priority: nil, operation)
+    }
+
+    func debug(_ message: String) {
+        onLog?("[\(contextID.uuidString.prefix(8))] \(message)")
+    }
+}
+
+/// For operations that store what a conversation receives and keep it in sync.
+public protocol KeepTalkingReceivingContext: KeepTalkingBlobExchangeContext, KeepTalkingActionContext {
+    var config: KeepTalkingConfig { get }
+    var signals: KeepTalkingClientSignals { get }
+    var sync: KeepTalkingSyncExchange { get }
     /// Members online now, this node included.
     func onlineNodeIDs() -> Set<UUID>
     /// Threads what a sync brought in. A conversation without a client leaves
@@ -111,16 +126,10 @@ extension KeepTalkingReceivingContext {
     var threadingGate: KeepTalkingSerialGate { identity.threadingGate }
     var messageDeletionGate: KeepTalkingSerialGate { identity.messageDeletionGate }
     var outboxGate: KeepTalkingSerialGate { identity.outboxGate }
-    var blobPulls: KeepTalkingAttachmentPulls { identity.blobPulls }
     var threadWorkspaces: KeepTalkingThreadWorkspaceManager { identity.threadWorkspaces }
     var nodeStatusWatermarks: KeepTalkingNodeStatusWatermarks { identity.nodeStatusWatermarks }
     var orphanAttachments: NIOLockedValueBox<BoundedMap<UUID, [KeepTalkingContextAttachmentDTO]>> {
         identity.orphanAttachments
-    }
-
-    @discardableResult
-    func trackBackgroundTask(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
-        trackBackgroundTask(priority: nil, operation)
     }
 
     func isNodeReachable(_ node: UUID) -> Bool {
@@ -129,10 +138,6 @@ extension KeepTalkingReceivingContext {
 
     func notifyContextSync(_ event: KeepTalkingContextSyncEvent) {
         signals.contextSyncEvents.send(event)
-    }
-
-    func debug(_ message: String) {
-        onLog?("[\(config.contextID.uuidString.prefix(8))] \(message)")
     }
 }
 

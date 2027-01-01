@@ -68,6 +68,10 @@ public final class KeepTalkingBlobClaim: Model, @unchecked Sendable {
         return claimed
     }
 
+    static func claimedByMappings(on database: any Database) async throws -> Set<String> {
+        Set(try await query(on: database).filter(\.$mapping.$id != nil).all(\.$blobID))
+    }
+
     static func backfill(on database: any Database) async throws {
         for attachment in try await KeepTalkingContextAttachment.query(on: database).all() {
             try await reconcile(
