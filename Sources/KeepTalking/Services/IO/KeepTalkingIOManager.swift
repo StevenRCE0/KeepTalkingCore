@@ -217,10 +217,9 @@ final class KeepTalkingIOManager {
         from senderNodeID: UUID
     ) async {
         for ref in refs {
-            let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-                .appendingPathComponent(
-                    "kt-otb-out-\(ref.transferID.uuidString.lowercased())",
-                    isDirectory: true)
+            let dir = KeepTalkingTransferTempDirectory.subdirectory(
+                "kt-otb-out-\(ref.transferID.uuidString.lowercased())"
+            )
             guard
                 let url = try? await KeepTalkingTransferActuator.materializeOneTimeBlob(
                     ref, from: senderNodeID, into: dir)(client)

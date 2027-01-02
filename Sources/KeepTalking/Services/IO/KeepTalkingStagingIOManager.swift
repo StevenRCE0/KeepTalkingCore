@@ -239,13 +239,18 @@ final class KeepTalkingStagingIOManager {
     }
 
     /// Builds a unique temp dir under `$TMPDIR` (or `NSTemporaryDirectory`)
-    /// named `<prefix>-<uuid>`. Used for both attachment and OTB scratch dirs.
+    /// isolated in this process's run folder. Used for both attachment and OTB scratch dirs.
     private func scratchDirectory(prefix: String, id: UUID) -> URL {
         let envTemp = ProcessInfo.processInfo.environment["TMPDIR"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let tempRoot = envTemp?.isEmpty == false ? envTemp! : NSTemporaryDirectory()
-        return URL(fileURLWithPath: tempRoot, isDirectory: true)
-            .appendingPathComponent("\(prefix)-\(id.uuidString.lowercased())", isDirectory: true)
+        let tempBase =
+            envTemp?.isEmpty == false
+            ? URL(fileURLWithPath: envTemp!, isDirectory: true)
+            : KeepTalkingTransferTempDirectory.defaultBaseTempURL()
+        return KeepTalkingTransferTempDirectory.subdirectory(
+            "\(prefix)-\(id.uuidString.lowercased())",
+            in: tempBase
+        )
     }
 
     /// Sanitizes a user/peer-supplied filename to a single path component,

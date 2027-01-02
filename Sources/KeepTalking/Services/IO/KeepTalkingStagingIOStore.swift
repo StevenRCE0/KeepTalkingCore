@@ -37,8 +37,7 @@ actor KeepTalkingStagingIOStore {
     ) {
         self.baseDirectory =
             baseDirectory
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kt-staged-files", isDirectory: true)
+            ?? KeepTalkingTransferTempDirectory.subdirectory("kt-staged-files")
         self.ttl = ttl
         self.maxEntries = maxEntries
         self.maxTotalBytes = maxTotalBytes

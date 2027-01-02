@@ -286,10 +286,6 @@ public final class KeepTalkingClient: @unchecked Sendable {
         let signals = KeepTalkingClientSignals()
         self.signals = signals
         self.onLog = { [log = signals.log] in log.send($0) }
-        // Clear any decrypted/ciphertext OTB temp dirs orphaned by a prior run.
-        // Once per process: the sweep deletes shared roots, so a later client
-        // doing it again would delete staged bytes the existing clients own.
-        KeepTalkingTransferActuator.pruneStaleOneTimeBlobTempDirsOnce()
         identity.startUpkeep()
     }
 

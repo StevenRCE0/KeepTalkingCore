@@ -116,11 +116,9 @@ extension KeepTalkingTransferActuator {
 
         var filesystemResult = result
         filesystemResult.outputTransfers = filesystemTransfers
-        let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent(
-                "kt-otb-recv-\(result.requestID.uuidString.lowercased())",
-                isDirectory: true
-            )
+        let directory = KeepTalkingTransferTempDirectory.subdirectory(
+            "kt-otb-recv-\(result.requestID.uuidString.lowercased())"
+        )
         return try await materializingIncomingFilesystemTransfers(
             filesystemResult,
             from: senderNodeID,
@@ -143,30 +141,6 @@ extension KeepTalkingTransferActuator {
             return (op, call.arguments)
         }
         return (nil, call.arguments)
-    }
-
-    // MARK: - One-time blob lifecycle
-
-    static func pruneStaleOneTimeBlobTempDirsOnce() {
-        _ = pruneOnce
-    }
-
-    private static let pruneOnce: Void = {
-        pruneStaleOneTimeBlobTempDirs()
-    }()
-
-    static func pruneStaleOneTimeBlobTempDirs() {
-        let fileManager = FileManager.default
-        let tempBase = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-        let prefixes = [
-            "kt-otb-recv-", "kt-otb-fsin-", "kt-otb-skillin-", "kt-otb-inbound", "kt-otb-outbox",
-            "kt-attach-", "kt-staged-files",
-        ]
-        guard let entries = try? fileManager.contentsOfDirectory(atPath: tempBase.path)
-        else { return }
-        for name in entries where prefixes.contains(where: { name.hasPrefix($0) }) {
-            try? fileManager.removeItem(at: tempBase.appendingPathComponent(name))
-        }
     }
 
     @KeepTalkingOperation

@@ -90,8 +90,11 @@ public final class KeepTalkingIdentity: Sendable {
     func startUpkeep() -> Task<Void, Never> {
         upkeep.withLockedValue { upkeep in
             if let upkeep { return upkeep }
-            let task = Task { [database, threadWorkspaces] in
-                await KeepTalkingWorkspaceActuator.reapOrphanThreadWorkspaces(of: threadWorkspaces)(database)
+            let task = Task.detached(priority: .utility) { [database, threadWorkspaces] in
+                await KeepTalkingMaintenance.runStartup(
+                    database: database,
+                    threadWorkspaces: threadWorkspaces
+                )
             }
             upkeep = task
             return task

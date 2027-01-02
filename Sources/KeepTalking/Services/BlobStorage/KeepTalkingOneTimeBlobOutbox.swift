@@ -26,8 +26,7 @@ actor KeepTalkingOneTimeBlobOutbox {
     init(directory: URL? = nil) {
         self.directory =
             directory
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kt-otb-outbox", isDirectory: true)
+            ?? KeepTalkingTransferTempDirectory.subdirectory("kt-otb-outbox")
     }
 
     /// Snapshots `fileURL` for `recipient` under a fresh transfer id.

@@ -205,12 +205,8 @@ public enum KeepTalkingActionsActuator {
                     }
                 case .filesystem:
                     let isLocalExecution = request.callerNodeID == kt.config.node
-                    let inputStagingDir = URL(
-                        fileURLWithPath: NSTemporaryDirectory(),
-                        isDirectory: true
-                    ).appendingPathComponent(
-                        "kt-otb-fsin-\(request.id.uuidString.lowercased())",
-                        isDirectory: true
+                    let inputStagingDir = KeepTalkingTransferTempDirectory.subdirectory(
+                        "kt-otb-fsin-\(request.id.uuidString.lowercased())"
                     )
                     defer { try? FileManager.default.removeItem(at: inputStagingDir) }
                     var inputFiles: [URL] = []

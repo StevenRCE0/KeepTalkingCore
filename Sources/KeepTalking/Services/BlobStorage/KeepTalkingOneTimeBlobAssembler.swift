@@ -44,8 +44,7 @@ actor KeepTalkingOneTimeBlobAssembler {
     ) {
         self.baseDirectory =
             baseDirectory
-            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("kt-otb-inbound", isDirectory: true)
+            ?? KeepTalkingTransferTempDirectory.subdirectory("kt-otb-inbound")
         self.maxConcurrentTransfers = maxConcurrentTransfers
         self.maxTransferBytes = maxTransferBytes
     }
