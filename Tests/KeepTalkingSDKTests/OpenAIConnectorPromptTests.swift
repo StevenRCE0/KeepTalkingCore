@@ -91,6 +91,44 @@ struct OpenAIConnectorPromptTests {
         )
     }
 
+    @Test("system prompt documents self-contained block/inline HTML and app CSS classes/variables")
+    func inlineHTMLPresentationIsIncluded() {
+        let normalPrompt = OpenAIConnector.keepTalkingSystemPrompt(
+            OrchestrationPromptFactor.groupChat(
+                tools: KeepTalkingOrchestrationActuator.promptToolNames,
+                contextTranscript: "",
+                currentDate: "2027-01-02T00:00:00Z",
+                platform: "macOS"
+            )
+        )
+        let conversationOnlyPrompt = OpenAIConnector.keepTalkingSystemPrompt(
+            OrchestrationPromptFactor.groupChat(
+                tools: KeepTalkingOrchestrationActuator.promptToolNames,
+                contextTranscript: "",
+                currentDate: "2027-01-02T00:00:00Z",
+                platform: "macOS",
+                modelProfile: AIModelProfile(supportsToolCalling: false)
+            )
+        )
+
+        for prompt in [normalPrompt, conversationOnlyPrompt] {
+            #expect(prompt.contains("§ Formatting & Inline HTML"))
+            #expect(prompt.contains("no external resources"))
+            #expect(prompt.contains("<link"))
+            #expect(prompt.contains("<iframe>"))
+            #expect(prompt.contains("<script>"))
+            #expect(prompt.contains("kt-block"))
+            #expect(prompt.contains("<div class=\"kt-block\">"))
+            #expect(prompt.contains("kt-pill"))
+            #expect(prompt.contains("kt-positive"))
+            #expect(prompt.contains("kt-muted"))
+            #expect(prompt.contains("--code-block-bg"))
+            #expect(prompt.contains("--fg"))
+            #expect(prompt.contains("--chip-bg"))
+            #expect(prompt.contains("--link"))
+        }
+    }
+
     @Test("a context style decides which sections exist and in what order")
     func factorsAreTheStyle() {
         let tools = KeepTalkingOrchestrationActuator.promptToolNames
