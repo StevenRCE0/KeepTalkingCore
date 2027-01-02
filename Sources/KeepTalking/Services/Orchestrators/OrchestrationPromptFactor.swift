@@ -27,6 +27,7 @@ public enum OrchestrationPromptFactor: Sendable, Equatable {
     case conversationOnly(AIModelProfile)
     case methodology
     case responseLanguages([String])
+    case inlineHTMLPresentation
     case actionRouting(runAction: String, skillMetainfo: String)
     case threadMemory(searchThreads: String)
     case currentPromptAttachments(attachmentListing: String, attachmentReader: String, avoidAutomaticToolUse: Bool)
@@ -67,6 +68,7 @@ extension OrchestrationPromptFactor {
             factors += [
                 .conversationOnly(modelProfile),
                 .responseLanguages(responseLanguages),
+                .inlineHTMLPresentation,
                 .privacy,
             ]
             if !orchestrated {
@@ -88,6 +90,7 @@ extension OrchestrationPromptFactor {
         factors += [
             .methodology,
             .responseLanguages(responseLanguages),
+            .inlineHTMLPresentation,
             .actionRouting(runAction: tools[.runAction], skillMetainfo: tools[.skillMetainfo]),
             .threadMemory(searchThreads: tools[.searchThreads]),
         ]

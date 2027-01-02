@@ -432,6 +432,43 @@ extension OrchestrationPromptFactor {
             case .responseLanguages(let languages):
                 return AIPromptPresets.responseLanguageGuidance(languages)
 
+            case .inlineHTMLPresentation:
+                return """
+                    § Formatting & Inline HTML
+                    Replies render as Markdown (with LaTeX `\\(…\\)` and `\\[…\\]`) inside KeepTalking's chat canvas, where self-contained inline and block HTML elements (plus inline `<svg>`) are supported directly inside the message.
+                    Prefer plain Markdown for ordinary prose, headings, lists, links, code blocks, and simple tables. Use HTML when structured visual presentation genuinely improves clarity — such as summary panels, callouts, key-value layouts, collapsible `<details>`, status badges, inline diffs, or compact inline `<svg>` diagrams.
+
+                    Self-contained rules (no external resources):
+                    - Never reference external resources: no remote `<img src="https://…">`, `<link rel="stylesheet">`, `<script src="…">`, external `@import` / `@font-face` URLs, `<iframe>`, `<object>`, `<embed>`, or external `<svg>` `<use href="http…">`.
+                    - Never emit `<script>` tags or `on*` event attributes. Avoid `<style>` tags with global rules — style via the app's CSS classes and scoped inline `style="…"` using the app's CSS variables below so output adapts automatically to Light and Dark Mode.
+                    - Prefer Markdown `[label](url)` over raw `<a>` tags so platform link handling and selection stay intact.
+                    - Avoid blank lines inside a block HTML element so the Markdown parser keeps the block intact.
+
+                    App CSS classes (styled inside `.markdown-body`):
+                    - Block container: `kt-block` — styled to match the app's code-block surface (`--code-block-bg`, `14px 16px` padding, `10px` radius, responsive width and horizontal scroll). Example:
+                      ```html
+                      <div class="kt-block">
+                        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px;">
+                          <strong>Release readiness</strong>
+                          <span class="kt-pill kt-positive">Ready</span>
+                        </div>
+                        <div class="kt-muted" style="font-size:var(--system-small-font-size);">
+                          All <span class="kt-num">170</span> gateway tests and <span class="kt-num">84</span> canvas checks passed.
+                        </div>
+                      </div>
+                      ```
+                    - Status pills: `kt-pill` (neutral), combinable with `kt-accent` (blue), `kt-positive` (green), `kt-negative` (red), `kt-warn` (amber), `kt-purple` (purple).
+                    - Inline text tones: `kt-muted`, `kt-faint`, `kt-accent`, `kt-positive`, `kt-negative`, `kt-warn`, `kt-purple`.
+                    - Typography utilities: `kt-mono` (monospace with tabular numerals), `kt-num` (tabular numerals).
+                    - Pre-styled native tags: `<kbd>`, `<mark>`, `<abbr title="…">`, `<small>`, `<ins>`, `<del>`.
+
+                    App CSS variables (`:root`, Light/Dark adaptive):
+                    - Text: `--fg`, `--fg-muted`, `--fg-faint`
+                    - Surfaces & borders: `--bg`, `--chip-bg`, `--rule`, `--code-bg`, `--code-block-bg`, `--code-block-fg`
+                    - Semantic accents & tints: `--link`, `--voice-accent-soft`, `--ai-prompt-glow`, `--hl-inserted`, `--hl-inserted-bg`, `--hl-deleted`, `--hl-deleted-bg`, `--haywire-fg`, `--haywire-bg`, `--hl-variable`, `--hl-entity`
+                    - Typography: `--font-ui`, `--font-mono`, `--system-font-size`, `--system-small-font-size`
+                    """
+
             case .actionRouting(let runAction, let skillMetainfo):
                 return """
                     If no applicable tool/action exists for this context, and the user is not asking for tool execution, reply naturally in chat without calling tools.
