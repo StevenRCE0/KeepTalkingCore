@@ -41,8 +41,7 @@ public final class FluentManager: Sendable {
         self.migrationLogLevelBox = .init(migrationLogLevel)
     }
 
-    /// Resolves a database connection by identifier, reporting its work to
-    /// ``KeepTalkingDatabaseActivity``.
+    /// Resolves a database by identifier. Its operations wait for a permit of `gate`.
     public func db(_ id: DatabaseID? = nil, logger: Logger = .init(label: "Fluent")) -> any Database {
         guard
             let db = self.databases.database(
@@ -66,9 +65,6 @@ public final class FluentManager: Sendable {
 
     /// Runs pending forward migrations without prompting.
     public func autoMigrate() async throws {
-        // The migrator resolves its own databases, bypassing `db()`.
-        KeepTalkingDatabaseActivity.begin()
-        defer { KeepTalkingDatabaseActivity.end() }
         let migrator = Migrator(
             databases: self.databases,
             migrations: self.migrations,
@@ -76,9 +72,12 @@ public final class FluentManager: Sendable {
             on: self.eventLoopGroup.any(),
             migrationLogLevel: self.migrationLogLevelBox.withLockedValue { $0 }
         )
-        try await migrator.setupIfNeeded().flatMap {
-            migrator.prepareBatch()
-        }.get()
+        // The migrator resolves its own databases, bypassing `db()`.
+        try await gate.withPermit(isWrite: true) {
+            try await migrator.setupIfNeeded().flatMap {
+                migrator.prepareBatch()
+            }.get()
+        }
     }
 
     func learnDependents(on id: DatabaseID) async throws {
@@ -100,8 +99,6 @@ public final class FluentManager: Sendable {
 
     /// Reverts all applied migration batches without prompting.
     public func autoRevert() async throws {
-        KeepTalkingDatabaseActivity.begin()
-        defer { KeepTalkingDatabaseActivity.end() }
         let migrator = Migrator(
             databases: self.databases,
             migrations: self.migrations,
@@ -109,9 +106,11 @@ public final class FluentManager: Sendable {
             on: self.eventLoopGroup.any(),
             migrationLogLevel: self.migrationLogLevelBox.withLockedValue { $0 }
         )
-        try await migrator.setupIfNeeded().flatMap {
-            migrator.revertAllBatches()
-        }.get()
+        try await gate.withPermit(isWrite: true) {
+            try await migrator.setupIfNeeded().flatMap {
+                migrator.revertAllBatches()
+            }.get()
+        }
     }
 
     public func shutdown() async {

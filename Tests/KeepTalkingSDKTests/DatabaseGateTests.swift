@@ -165,22 +165,92 @@ struct DatabaseGateTests {
     func activityCountsGrantedOnly() async throws {
         let harness = try Harness(connections: 1)
         defer { harness.tearDown() }
-        let flips = harness.activity.flips
 
         let first = harness.read(lane: .interactive)
         await harness.waitUntil { harness.pending == 1 }
         let second = harness.read(lane: .interactive)
         await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
-        #expect(flips.snapshot == [true])
+        #expect(harness.activity.isBusy)
 
         harness.finishOne()
         await harness.waitUntil { harness.gate.snapshot().waiting == 0 }
         try await first.get()
-        #expect(flips.snapshot == [true])
+        #expect(harness.activity.isBusy)
+        #expect(harness.events.snapshot.isEmpty)
 
         try await harness.finish([second])
-        await flips.waitForCount(2)
-        #expect(flips.snapshot == [true, false])
+        await harness.events.waitForCount(1)
+        #expect(harness.events.snapshot == [.idle])
+        #expect(!harness.activity.isBusy)
+    }
+
+    @Test("while paused, what runs finishes and nothing else reaches the database")
+    func pauseHoldsNewOperations() async throws {
+        let harness = try Harness(connections: 4)
+        defer { harness.tearDown() }
+        let running = harness.write(lane: .interactive)
+        await harness.waitUntil { harness.pending == 1 }
+        let queued = harness.write(lane: .interactive)
+        await harness.waitUntil { harness.gate.snapshot().waiting == 1 }
+
+        #expect(!harness.activity.pause())
+        let late = harness.read(lane: .interactive)
+        await harness.waitUntil { harness.gate.snapshot().waiting == 2 }
+        #expect(harness.pending == 1)
+        #expect(harness.events.snapshot == [.waiting])
+
+        harness.finishOne()
+        try await running.get()
+        await harness.events.waitForCount(3)
+        #expect(harness.events.snapshot == [.waiting, .idle, .waiting])
+        #expect(harness.activity.pause())
+        #expect(harness.pending == 0)
+        #expect(harness.gate.snapshot() == .init(waiting: 2))
+
+        harness.activity.resume()
+        await harness.waitUntil { harness.pending == 2 }
+        #expect(harness.gate.snapshot() == .init(interactive: 2, writerHeld: true))
+        try await harness.finish([queued, late])
+    }
+
+    @Test("a transaction that runs when the pause comes finishes all its queries")
+    func pauseLetsTransactionFinish() async throws {
+        let harness = try Harness(connections: 1, defersBlocks: true)
+        defer { harness.tearDown() }
+        let database = harness.database
+        let result = try await database.transaction { db -> EventLoopFuture<Int> in
+            db.eventLoop.makeFutureWithTask {
+                #expect(!harness.activity.pause())
+                let inner: EventLoopFuture<Void> = database.execute(query: harness.writeQuery, onOutput: { _ in })
+                guard harness.pending == 1 else { return -1 }
+                harness.finishAll()
+                try await inner.get()
+                return 7
+            }
+        }.get()
+        #expect(result == 7)
+        await harness.events.waitForCount(1)
+        #expect(harness.activity.pause())
+    }
+
+    @Test("a pause that must not interrupt is refused while something runs")
+    func pauseIfIdle() async throws {
+        let harness = try Harness(connections: 2)
+        defer { harness.tearDown() }
+        let running = harness.read(lane: .interactive)
+        await harness.waitUntil { harness.pending == 1 }
+        #expect(!harness.activity.pauseIfIdle())
+        let other = harness.read(lane: .interactive)
+        await harness.waitUntil { harness.pending == 2 }
+
+        try await harness.finish([running, other])
+        await harness.events.waitForCount(1)
+        #expect(harness.activity.pauseIfIdle())
+        let late = harness.read(lane: .interactive)
+        await harness.events.waitForCount(2)
+        #expect(harness.pending == 0)
+        harness.activity.resume()
+        try await harness.finish([late])
     }
 
     @Test("a mixed burst on a real store all completes")
@@ -284,7 +354,8 @@ struct DatabaseGateTests {
 private final class Harness: @unchecked Sendable {
     let group: MultiThreadedEventLoopGroup
     let manual: ManualDatabase
-    let activity = ActivityRecorder()
+    let activity = KeepTalkingDatabaseActivity()
+    let events = SignalRecorder<KeepTalkingDatabaseActivity.Event>()
     let gate: DatabaseGate
     let database: ActivityReportingDatabase
 
@@ -304,11 +375,8 @@ private final class Harness: @unchecked Sendable {
     init(connections: Int, defersBlocks: Bool = false) throws {
         group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         manual = ManualDatabase(eventLoop: group.next(), defersBlocks: defersBlocks)
-        gate = DatabaseGate(
-            connections: connections,
-            onBegin: activity.begin,
-            onEnd: activity.end
-        )
+        activity.observe(events.record)
+        gate = DatabaseGate(connections: connections, activity: activity)
         database = ActivityReportingDatabase(base: manual, gate: gate)
     }
 
@@ -358,37 +426,6 @@ private final class Harness: @unchecked Sendable {
         let deadline = ContinuousClock.now + .seconds(60)
         while !condition(), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(5))
-        }
-    }
-}
-
-/// A private stand-in for the process-wide activity counter, so a suite
-/// running alongside others sees only its own gate's grants.
-final class ActivityRecorder: @unchecked Sendable {
-    let flips = SignalRecorder<Bool>()
-    private let inFlight = NIOLockedValueBox(0)
-
-    var isBusy: Bool { inFlight.withLockedValue { $0 > 0 } }
-
-    var begin: @Sendable () -> Void {
-        { [self] in
-            if inFlight.withLockedValue({
-                $0 += 1
-                return $0
-            }) == 1 {
-                flips.record(true)
-            }
-        }
-    }
-
-    var end: @Sendable () -> Void {
-        { [self] in
-            if inFlight.withLockedValue({
-                $0 -= 1
-                return $0
-            }) == 0 {
-                flips.record(false)
-            }
         }
     }
 }

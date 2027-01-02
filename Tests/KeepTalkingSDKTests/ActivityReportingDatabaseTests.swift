@@ -40,10 +40,10 @@ struct ActivityReportingDatabaseTests {
         #expect(restored.consumedMarks == [mark])
     }
 
-    @Test("a transaction with several queries flips activity exactly twice")
+    @Test("a transaction with several queries counts as one operation")
     func transactionCountsAsOneOperation() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
-        let (database, activity) = try Self.privatelyCounted(store)
+        let (database, activity, events) = try Self.privatelyCounted(store)
 
         try await database.transaction { db in
             for _ in 0..<3 {
@@ -51,34 +51,34 @@ struct ActivityReportingDatabaseTests {
             }
         }
 
-        #expect(activity.flips.snapshot == [true, false])
+        #expect(events.snapshot == [.idle])
         #expect(!activity.isBusy)
     }
 
     @Test("raw SQL through the wrapper is counted")
     func rawSQLIsCounted() async throws {
         let store = try await KeepTalkingInMemoryStore.make()
-        let (database, activity) = try Self.privatelyCounted(store)
+        let (database, activity, events) = try Self.privatelyCounted(store)
 
         let rows = try await database.raw("SELECT 1 AS one").all()
 
         #expect(rows.count == 1)
-        #expect(activity.flips.snapshot == [true, false])
+        #expect(events.snapshot == [.idle])
         #expect(!activity.isBusy)
     }
 
     /// The store's database re-wrapped over a private gate and counter, so
-    /// suites running alongside cannot flip the flag under the test.
+    /// suites running alongside don't count under the test.
     private static func privatelyCounted(
         _ store: KeepTalkingInMemoryStore
-    ) throws -> (ActivityReportingDatabase, ActivityRecorder) {
+    ) throws -> (
+        ActivityReportingDatabase, KeepTalkingDatabaseActivity, SignalRecorder<KeepTalkingDatabaseActivity.Event>
+    ) {
         let wrapped = try #require(store.database as? ActivityReportingDatabase)
-        let activity = ActivityRecorder()
-        let gate = DatabaseGate(
-            connections: 2,
-            onBegin: activity.begin,
-            onEnd: activity.end
-        )
-        return (ActivityReportingDatabase(base: wrapped.base, gate: gate), activity)
+        let activity = KeepTalkingDatabaseActivity()
+        let events = SignalRecorder<KeepTalkingDatabaseActivity.Event>()
+        activity.observe(events.record)
+        let gate = DatabaseGate(connections: 2, activity: activity)
+        return (ActivityReportingDatabase(base: wrapped.base, gate: gate), activity, events)
     }
 }

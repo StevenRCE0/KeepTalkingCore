@@ -3,6 +3,7 @@ import NIOConcurrencyHelpers
 
 /// Admission gate for a single store: caps concurrent operations per lane,
 /// serializes writers, and dispatches waiting requests highest-urgency-first.
+/// While `activity` is paused it grants nothing.
 final class DatabaseGate: Sendable {
     enum HeldPermit: Sendable {
         case read
@@ -81,21 +82,20 @@ final class DatabaseGate: Sendable {
     private let nonInteractiveCap: Int
     private let utilityCap: Int
     private let backgroundCap = 1
-    private let onBegin: @Sendable () -> Void
-    private let onEnd: @Sendable () -> Void
+    private let activity: KeepTalkingDatabaseActivity
     private let state = NIOLockedValueBox(State())
 
-    init(
-        connections: Int,
-        onBegin: @escaping @Sendable () -> Void = KeepTalkingDatabaseActivity.begin,
-        onEnd: @escaping @Sendable () -> Void = KeepTalkingDatabaseActivity.end
-    ) {
+    init(connections: Int, activity: KeepTalkingDatabaseActivity = .shared) {
         let count = max(1, connections)
         self.total = count
         self.nonInteractiveCap = max(1, count - 1)
         self.utilityCap = max(1, count / 2)
-        self.onBegin = onBegin
-        self.onEnd = onEnd
+        self.activity = activity
+        activity.onResume(of: gateID) { [weak self] in self?.grantWaiters() }
+    }
+
+    deinit {
+        activity.onResume(of: gateID, nil)
     }
 
     func snapshot() -> Snapshot {
@@ -106,13 +106,17 @@ final class DatabaseGate: Sendable {
         }
     }
 
+    func withPermit<T>(
+        isWrite: Bool,
+        _ operation: () async throws -> T
+    ) async rethrows -> T {
+        let permit = await acquire(lane: .current, isWrite: isWrite)
+        defer { release(permit) }
+        return try await withHeldPermit(isWrite: isWrite) { try await operation() }
+    }
+
     func tryAcquire(lane: KeepTalkingDatabaseLane, isWrite: Bool) -> Permit? {
-        let permit = state.withLockedValue { state -> Permit? in
-            guard canRun(lane: lane, isWrite: isWrite, in: state.snapshot) else { return nil }
-            return grant(lane: lane, isWrite: isWrite, in: &state.snapshot)
-        }
-        if permit != nil { onBegin() }
-        return permit
+        state.withLockedValue { grant(lane: lane, isWrite: isWrite, in: &$0.snapshot) }
     }
 
     func acquire(lane: KeepTalkingDatabaseLane, isWrite: Bool) async -> Permit {
@@ -121,8 +125,8 @@ final class DatabaseGate: Sendable {
         }
         return await withCheckedContinuation { continuation in
             let immediate = state.withLockedValue { state -> Permit? in
-                if canRun(lane: lane, isWrite: isWrite, in: state.snapshot) {
-                    return grant(lane: lane, isWrite: isWrite, in: &state.snapshot)
+                if let permit = grant(lane: lane, isWrite: isWrite, in: &state.snapshot) {
+                    return permit
                 }
                 state.waiters.append(
                     Waiter(lane: lane, isWrite: isWrite, continuation: continuation)
@@ -130,34 +134,39 @@ final class DatabaseGate: Sendable {
                 return nil
             }
             if let immediate {
-                onBegin()
                 continuation.resume(returning: immediate)
+            } else {
+                activity.reportWaiting()
             }
         }
     }
 
     func release(_ permit: Permit) {
-        let grants = state.withLockedValue { state -> [(Waiter, Permit)] in
+        let leavesWaiters = grantWaiters { state in
             state.snapshot.adjust(permit.lane, delta: -1)
             if permit.isWrite { state.snapshot.writerHeld = false }
+        }
+        activity.end()
+        if leavesWaiters { activity.reportWaiting() }
+    }
 
+    @discardableResult
+    private func grantWaiters(after change: (inout State) -> Void = { _ in }) -> Bool {
+        let (grants, leavesWaiters) = state.withLockedValue { state in
+            change(&state)
             var ready: [(Waiter, Permit)] = []
             while let index = nextEligibleWaiterIndex(in: state) {
-                let waiter = state.waiters.remove(at: index)
-                let granted = grant(
-                    lane: waiter.lane,
-                    isWrite: waiter.isWrite,
-                    in: &state.snapshot
-                )
-                ready.append((waiter, granted))
+                let waiter = state.waiters[index]
+                guard let permit = grant(lane: waiter.lane, isWrite: waiter.isWrite, in: &state.snapshot) else { break }
+                state.waiters.remove(at: index)
+                ready.append((waiter, permit))
             }
-            return ready
+            return (ready, !state.waiters.isEmpty)
         }
-        for _ in grants { onBegin() }
-        for (waiter, granted) in grants {
-            waiter.continuation.resume(returning: granted)
+        for (waiter, permit) in grants {
+            waiter.continuation.resume(returning: permit)
         }
-        onEnd()
+        return leavesWaiters
     }
 
     private func laneCap(_ lane: KeepTalkingDatabaseLane) -> Int {
@@ -186,7 +195,8 @@ final class DatabaseGate: Sendable {
         lane: KeepTalkingDatabaseLane,
         isWrite: Bool,
         in snapshot: inout Snapshot
-    ) -> Permit {
+    ) -> Permit? {
+        guard canRun(lane: lane, isWrite: isWrite, in: snapshot), activity.begin() else { return nil }
         snapshot.adjust(lane, delta: 1)
         if isWrite { snapshot.writerHeld = true }
         return Permit(lane: lane, isWrite: isWrite)

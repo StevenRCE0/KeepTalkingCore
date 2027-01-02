@@ -3,43 +3,90 @@ import NIOConcurrencyHelpers
 import NIOCore
 import SQLKit
 
-/// Tracks whether any database operation holds an active permit across the process,
-/// so hosts (especially iOS) can guard shared SQLite locks against suspension (`0xdead10cc`).
-public enum KeepTalkingDatabaseActivity {
+/// Counts the operations running against the process's stores, and lets a host keep new ones from starting: iOS kills an
+/// app it suspends while SQLite holds a file lock (`0xdead10cc`).
+public final class KeepTalkingDatabaseActivity: Sendable {
+    public enum Event: Sendable, Equatable {
+        /// The last running operation ended.
+        case idle
+        /// An operation waits for ``resume()``.
+        case waiting
+    }
+
     private struct State: Sendable {
-        var inFlight = 0
-        var observer: (@Sendable () -> Void)?
+        var running = 0
+        var isPaused = false
+        var observer: (@Sendable (Event) -> Void)?
+        var resumed: [ObjectIdentifier: @Sendable () -> Void] = [:]
     }
 
-    private static let state = NIOLockedValueBox(State())
+    public static let shared = KeepTalkingDatabaseActivity()
 
-    public static var isBusy: Bool {
-        state.withLockedValue { $0.inFlight > 0 }
-    }
+    private let state = NIOLockedValueBox(State())
 
-    /// Installs `observer`, called synchronously when `isBusy` transitions.
-    public static func observe(_ observer: (@Sendable () -> Void)?) {
+    public init() {}
+
+    public var isBusy: Bool { state.withLockedValue { $0.running > 0 } }
+
+    /// Installs `observer`, called on whichever thread caused the event. An event can be out of date by the time it
+    /// arrives; ``pause()`` tells for certain whether anything still runs.
+    public func observe(_ observer: (@Sendable (Event) -> Void)?) {
         state.withLockedValue { $0.observer = observer }
     }
 
-    static func begin() {
-        let observer = state.withLockedValue { state in
-            state.inFlight += 1
-            return state.inFlight == 1 ? state.observer : nil
+    /// Keeps operations from starting until ``resume()``. Those already running finish, a transaction with all its
+    /// queries.
+    ///
+    /// - Returns: Whether nothing runs. If something does, ``Event/idle`` follows.
+    @discardableResult
+    public func pause() -> Bool {
+        state.withLockedValue { state in
+            state.isPaused = true
+            return state.running == 0
         }
-        observer?()
     }
 
-    static func end() {
-        let observer = state.withLockedValue { state -> (@Sendable () -> Void)? in
-            guard state.inFlight > 0 else {
-                assertionFailure("KeepTalkingDatabaseActivity.end() called with inFlight == 0")
-                return nil
-            }
-            state.inFlight -= 1
-            return state.inFlight == 0 ? state.observer : nil
+    /// Like ``pause()``, but does nothing while an operation runs.
+    public func pauseIfIdle() -> Bool {
+        state.withLockedValue { state in
+            guard state.running == 0 else { return false }
+            state.isPaused = true
+            return true
         }
-        observer?()
+    }
+
+    public func resume() {
+        let resumed = state.withLockedValue { state in
+            state.isPaused = false
+            return Array(state.resumed.values)
+        }
+        for handle in resumed { handle() }
+    }
+
+    func onResume(of owner: ObjectIdentifier, _ handle: (@Sendable () -> Void)?) {
+        state.withLockedValue { $0.resumed[owner] = handle }
+    }
+
+    func begin() -> Bool {
+        state.withLockedValue { state in
+            guard !state.isPaused else { return false }
+            state.running += 1
+            return true
+        }
+    }
+
+    func end() {
+        let observer = state.withLockedValue { state in
+            assert(state.running > 0, "A database operation ended twice")
+            state.running -= 1
+            return state.running == 0 ? state.observer : nil
+        }
+        observer?(.idle)
+    }
+
+    func reportWaiting() {
+        let observer = state.withLockedValue { $0.isPaused ? $0.observer : nil }
+        observer?(.waiting)
     }
 }
 
@@ -152,10 +199,6 @@ struct ActivityReportingDatabase: Database, SQLDatabase {
         if gate.hasPermit(forWrite: isWrite) {
             return try await operation()
         }
-        let permit = await gate.acquire(lane: .current, isWrite: isWrite)
-        defer { gate.release(permit) }
-        return try await gate.withHeldPermit(isWrite: isWrite) {
-            try await operation()
-        }
+        return try await gate.withPermit(isWrite: isWrite, operation)
     }
 }

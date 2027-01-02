@@ -294,5 +294,8 @@ whole-context scans run on `background`; a page the user is looking at runs on
 `interactive` and never queues behind them.
 
 A transaction holds one permit for its whole block and hands its closure the
-raw connection. ``KeepTalkingDatabaseActivity`` reports granted operations
-only, so a host's suspension guard sees held locks, not queued work.
+raw connection. ``KeepTalkingDatabaseActivity`` counts granted operations
+only, so a host sees held locks, not queued work. iOS kills an app it suspends
+while SQLite holds a lock, so before that can happen the host calls
+``KeepTalkingDatabaseActivity/pause()``: what runs finishes, and everything else
+waits for ``KeepTalkingDatabaseActivity/resume()``.
