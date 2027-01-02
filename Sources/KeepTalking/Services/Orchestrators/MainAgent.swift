@@ -515,7 +515,7 @@ public struct AIOrchestrator: Sendable {
         )
     }
 
-    static let rowPerCallHints: Set<IntermediateMessageHints> = [.searchingWeb, .readingWeb]
+    static let rowPerCallHints: Set<IntermediateMessageHints> = [.searchingWeb, .readingWeb, .inspecting]
 
     static func toolHints(
         for toolCalls: [ToolCall],

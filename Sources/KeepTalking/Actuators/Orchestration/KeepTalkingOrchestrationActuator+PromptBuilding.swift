@@ -69,11 +69,7 @@ extension KeepTalkingOrchestrationActuator {
             return ""
         }
         if name == runActionToolFunctionName {
-            let args = (try? decodeToolArguments(toolCall.argumentsJSON)) ?? [:]
-            if let actionIDString = args["action_id"]?.stringValue,
-                let actionID = UUID(uuidString: actionIDString),
-                let stub = runtimeCatalog.actionStubs.first(where: { $0.actionID == actionID })
-            {
+            if let stub = calledAction(in: toolCall, of: runtimeCatalog) {
                 return friendlyToolCallPhrase(
                     toolName: stub.name,
                     ownerNodeID: stub.ownerNodeID,
@@ -96,9 +92,23 @@ extension KeepTalkingOrchestrationActuator {
         )
     }
 
+    private static func calledAction(
+        in toolCall: AIToolCall,
+        of runtimeCatalog: KeepTalkingActionRuntimeCatalog
+    ) -> KeepTalkingActionStub? {
+        let args = (try? decodeToolArguments(toolCall.argumentsJSON)) ?? [:]
+        guard let token = args["action_id"]?.stringValue else { return nil }
+        let stubs = runtimeCatalog.actionStubs
+        return switch UUIDFriendlyName.resolve(token, among: stubs.map(\.actionID)) {
+            case .resolved(let id), .corrected(let id, _, _): stubs.first { $0.actionID == id }
+            case .ambiguous, .unknown: nil
+        }
+    }
+
     static func publishedToolHint(
         for toolCall: AIToolCall,
-        stage: AIStage
+        stage: AIStage,
+        runtimeCatalog: KeepTalkingActionRuntimeCatalog
     ) -> AIOrchestrator.ToolHintContext? {
         let name = toolCall.name
         if name == markTurningPointToolFunctionName || name == markChitterChatterToolFunctionName {
@@ -107,8 +117,7 @@ extension KeepTalkingOrchestrationActuator {
 
         if name == runActionToolFunctionName {
             let args = (try? decodeToolArguments(toolCall.argumentsJSON)) ?? [:]
-            let actionID: UUID? = args["action_id"]?.stringValue.flatMap { UUID(uuidString: $0) }
-            let targetNodeID: UUID? = args["node_id"]?.stringValue.flatMap { UUID(uuidString: $0) }
+            let stub = calledAction(in: toolCall, of: runtimeCatalog)
 
             let reservedKeys: Set<String> = ["action_id", "node_id"]
             var params: [String: String] = [:]
@@ -118,9 +127,9 @@ extension KeepTalkingOrchestrationActuator {
 
             return .init(
                 hint: .inspecting,
-                targetNodeID: targetNodeID,
-                actionID: actionID,
-                actionName: nil,
+                targetNodeID: stub?.ownerNodeID,
+                actionID: stub?.actionID,
+                actionName: stub?.name,
                 parameters: params.isEmpty ? nil : params
             )
         }

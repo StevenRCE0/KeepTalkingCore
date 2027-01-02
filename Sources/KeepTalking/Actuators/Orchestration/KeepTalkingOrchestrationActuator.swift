@@ -378,23 +378,7 @@ public enum KeepTalkingOrchestrationActuator {
                         )
                     },
                     toolHintResolver: { toolCall, stage in
-                        guard var ctx = publishedToolHint(for: toolCall, stage: stage) else {
-                            return nil
-                        }
-                        if let actionID = ctx.actionID,
-                            let stub = runtimeCatalog.actionStubs.first(where: {
-                                $0.actionID == actionID
-                            })
-                        {
-                            ctx = .init(
-                                hint: ctx.hint,
-                                targetNodeID: ctx.targetNodeID ?? stub.ownerNodeID,
-                                actionID: ctx.actionID,
-                                actionName: stub.name,
-                                parameters: ctx.parameters
-                            )
-                        }
-                        return ctx
+                        publishedToolHint(for: toolCall, stage: stage, runtimeCatalog: runtimeCatalog)
                     }
                 ),
                 configuration: .init(maxTurns: maxAgentTurns)
